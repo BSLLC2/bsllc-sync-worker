@@ -4,6 +4,7 @@
  * id and figure is invented.
  */
 import { MetaAdapter } from "./ads/meta-adapter.js";
+import { evaluate, type AuditInput } from "./ads/rules.js";
 import { budgetMoveRefusal, adsetPauseRefusal } from "./ads/meta-apply-guards.js";
 
 let failed = 0;
@@ -97,6 +98,35 @@ async function main() {
     const state = { "300": { name: "D", status: "ACTIVE" }, "301": { name: "E", status: "PAUSED" } };
     const r = await mk(state, []).apply("adset_status", [{ adsetId: "300", status: "PAUSED" }, { adsetId: "301", status: "PAUSED" }]);
     check("partial failure returns applied priors for undo", !r.ok && Array.isArray(r.priorValues) && r.priorValues.length === 1);
+  }
+
+  // rules.ts -> applier: what the rules propose must be accepted by the applier
+  {
+    const camp = {
+      id: "555", name: "Leads - Core", channelType: "OUTCOME_LEADS", resourceName: null,
+      bidStrategyType: "MANUAL_CPC", hasBidTarget: false,
+      dailyBudgetMicros: 80_000_000, budgetResourceName: null,
+      costMicros: 2_400_000_000, clicks: 1180, impressions: 41000, conversions: 36,
+      impressionShare: 0.42, budgetLostShare: 0.31, rankLostShare: 0.27,
+    };
+    const base = { accountId: "1", windowStart: "2026-06-13", windowEnd: "2026-09-10", campaigns: [camp],
+      searchTerms: [], keywords: [], ads: [], existingNegatives: null, protectedPatterns: [], negativesByCampaign: new Map(), tracking: { status: "CONVERSION_TRACKING_MANAGED_BY_SELF", actions: [{ id: "500", name: "Contact form", status: "ENABLED", category: "SUBMIT_LEAD_FORM", actionType: "WEBPAGE", primaryForGoal: true, countsIntoConversionsColumn: true, conversionsInWindow: 40, defaultValue: null, alwaysUseDefaultValue: null }] } } as unknown as AuditInput;
+    const budgetOf = (platform: "meta" | "google_ads") =>
+      evaluate({ ...base, platform, campaigns: [{ ...camp, budgetResourceName: platform === "meta" ? null : "customers/1/campaignBudgets/9" }] }).find((f) => f.changePayload?.op === "budgets")?.changePayload;
+    const mp = budgetOf("meta");
+    const gp = budgetOf("google_ads");
+    check("meta budget finding is proposed", mp != null);
+    const item = (mp?.body as any[] | undefined)?.[0];
+    check("meta payload carries campaignId and fromDailyMinor", item?.campaignId === "555" && item?.fromDailyMinor === 8000, JSON.stringify(item));
+    check("meta raise is at most +20%", item != null && budgetMoveRefusal(item.fromDailyMinor, Math.round(item.newDailyUsd * 100)) === null);
+    const state = { "555": { name: "Leads - Core", daily_budget: "8000" } };
+    const a = mk(state, []);
+    const v = mp ? await a.validate("budgets", mp.body) : { ok: false };
+    check("applier accepts the rules' meta proposal", v.ok);
+    const r = mp ? await a.apply("budgets", mp.body) : { ok: false } as any;
+    check("applier applies it", r.ok && state["555"].daily_budget === "9600");
+    const gItem = (gp?.body as any[] | undefined)?.[0];
+    check("google payload unchanged (+25%, by name)", gItem?.campaign === "Leads - Core" && gItem?.newDailyUsd === 100 && gItem?.campaignId === undefined, JSON.stringify(gItem));
   }
   check("unknown op refused", !(await mk({}, []).apply("targeting", [])).ok);
   check("empty rollback record refused", !(await mk({}, []).rollback([{ junk: 1 }])).ok);
