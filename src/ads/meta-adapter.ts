@@ -57,6 +57,8 @@ const GRAPH = META_GRAPH;
  *  types carry a plain number; the importer keeps the null. */
 const toMicros = (v: unknown) => metaSpendToMicros(v) ?? 0;
 
+import { budgetMoveRefusal, adsetPauseRefusal, type AdsetPauseItem } from "./meta-apply-guards.js";
+
 export interface MetaConfig {
   /** System-user access token with ads_read (+ ads_management to mutate). */
   accessToken: string | null;
@@ -74,6 +76,8 @@ export class MetaAdapter implements PlatformAdapter {
   constructor(
     private readonly cfg: MetaConfig,
     private readonly onLog: (s: string) => void = console.log,
+    /** Injected by the guard script so no test touches the network. */
+    private readonly fetchImpl: typeof fetch = (...a) => fetch(...a),
   ) {}
 
   bindAccount(accountId: string) { this.accountForOps = accountId; }
@@ -96,10 +100,10 @@ export class MetaAdapter implements PlatformAdapter {
         finalUrls: false,           // the destination lives on the creative
         assetDetach: false,
       },
-      guardedOps: this.cfg.accessToken ? ["budgets"] : [],
+      guardedOps: this.cfg.accessToken ? ["budgets", "adset_status"] : [],
       notes: [
         this.cfg.accessToken
-          ? "Credentialed. Only budget changes have a guarded path."
+          ? "Credentialed. Guarded paths: campaign daily budget (within 20% either way) and pausing an ad set."
           : "DORMANT — no META_ACCESS_TOKEN. Reads return empty and every mutation is refused.",
         "No keywords or negatives exist on Meta, so the search-term and keyword findings never apply here. Meta findings are budget, delivery and creative shaped.",
         "Advantage+ treats audience inputs as signals to the delivery model, not constraints — a targeting change cannot be verified the way a Google negative can, so targeting is always a vendor brief.",
@@ -114,7 +118,7 @@ export class MetaAdapter implements PlatformAdapter {
   private async graph(path: string, params: Record<string, string> = {}): Promise<any> {
     if (!this.cfg.accessToken) throw new Error("Meta is not credentialed (META_ACCESS_TOKEN unset).");
     const qs = new URLSearchParams({ ...params, access_token: this.cfg.accessToken });
-    const resp = await fetch(`${GRAPH}/${path}?${qs}`);
+    const resp = await this.fetchImpl(`${GRAPH}/${path}?${qs}`);
     const body = (await resp.json().catch(() => ({}))) as { error?: { message?: string } };
     if (!resp.ok) {
       const msg = body?.error?.message ?? `HTTP ${resp.status}`;
@@ -314,104 +318,112 @@ export class MetaAdapter implements PlatformAdapter {
     return { ...empty, campaigns, adSets };
   }
 
+  /** POST a write. validateOnly asks Meta to check the payload and change nothing. */
+  private async post(id: string, params: Record<string, string>, validateOnly = false): Promise<{ ok: boolean; message: string; body: any }> {
+    const qs = new URLSearchParams({ ...params, access_token: this.cfg.accessToken! });
+    if (validateOnly) qs.set("execution_options", JSON.stringify(["validate_only"]));
+    const resp = await this.fetchImpl(`${GRAPH}/${id}`, { method: "POST", body: qs });
+    const body = (await resp.json().catch(() => ({}))) as { error?: { message?: string } };
+    if (!resp.ok) return { ok: false, message: `Meta API: ${body?.error?.message ?? resp.status}`, body };
+    return { ok: true, message: "ok", body };
+  }
+
+  private fail(message: string, result: unknown = null): ApplyResult {
+    return { ok: false, message, result, priorValues: null, rollbackPlan: [] };
+  }
+
   async validate(op: string, body: unknown): Promise<ValidationResult> {
     if (!this.cfg.accessToken) {
       return { ok: false, serverValidated: false, message: "Meta is dormant — no META_ACCESS_TOKEN on the worker." };
     }
-    if (op !== "budgets") {
+    if (op !== "budgets" && op !== "adset_status") {
       return { ok: false, serverValidated: false, message: `Meta adapter has no guarded path for "${op}". It belongs in a vendor brief.` };
     }
-    // Meta has no validate_only. Say so rather than implying a server dry run
-    // happened: the honest answer is that we checked the shape ourselves and
-    // the platform has not seen it.
     const items = Array.isArray(body) ? body : [];
+    if (!items.length) return { ok: false, serverValidated: false, message: "The change has no items." };
+    if (op === "adset_status") {
+      for (const it of items as AdsetPauseItem[]) {
+        const bad = adsetPauseRefusal(it);
+        if (bad) return { ok: false, serverValidated: false, message: bad };
+        // Meta's validate_only runs the write checks server side and changes nothing.
+        const r = await this.post(String(it.adsetId), { status: "PAUSED" }, true);
+        if (!r.ok) return { ok: false, serverValidated: false, message: `Meta rejected the pause of ad set ${it.adsetId}: ${r.message}` };
+      }
+      return { ok: true, serverValidated: true, message: `${items.length} ad set pause(s) passed Meta's validate_only check.` };
+    }
     for (const it of items as { campaignId?: string; newDailyUsd?: number; fromDailyMinor?: number }[]) {
       if (!it.campaignId) return { ok: false, serverValidated: false, message: "Each budget change needs a campaignId." };
       if (!(Number(it.newDailyUsd) > 0)) return { ok: false, serverValidated: false, message: "newDailyUsd must be positive." };
-      // The staleness guard's input, checked here as well as at apply, so a
-      // change set with no recorded starting budget is refused before anybody
-      // presses Approve rather than after.
+      // The staleness guard's input, checked here as well as at apply.
       if (it.fromDailyMinor == null) {
         return {
           ok: false, serverValidated: false,
           message: `Budget change on ${it.campaignId} carries no recorded starting budget, so nothing can tell a current proposal from a stale one. Re-run the findings audit so it is worked out from today's number.`,
         };
       }
+      const bad = budgetMoveRefusal(it.fromDailyMinor, Math.round(Number(it.newDailyUsd) * 100));
+      if (bad) return { ok: false, serverValidated: false, message: `Budget change on ${it.campaignId} ${bad}.` };
+      const r = await this.post(it.campaignId, { daily_budget: String(Math.round(Number(it.newDailyUsd) * 100)) }, true);
+      if (!r.ok) return { ok: false, serverValidated: false, message: `Meta rejected the budget change on ${it.campaignId}: ${r.message}` };
     }
-    return {
-      ok: true, serverValidated: false,
-      message: `${items.length} budget change(s) look well-formed. Meta has no validate_only endpoint, so this is a local check only — the platform has not seen the payload.`,
-    };
+    return { ok: true, serverValidated: true, message: `${items.length} budget change(s) passed Meta's validate_only check.` };
   }
 
   async apply(op: string, body: unknown): Promise<ApplyResult> {
-    if (!this.cfg.accessToken) {
-      return { ok: false, message: "Meta is dormant — no META_ACCESS_TOKEN on the worker.", result: null, priorValues: null, rollbackPlan: [] };
-    }
-    if (op !== "budgets") {
-      return { ok: false, message: `Meta adapter has no guarded path for "${op}".`, result: null, priorValues: null, rollbackPlan: [] };
-    }
-    const items = (Array.isArray(body) ? body : []) as { campaignId: string; newDailyUsd: number; fromDailyMinor?: number; reason?: string }[];
-    const priorValues: { campaignId: string; dailyBudgetMinor: number }[] = [];
+    if (!this.cfg.accessToken) return this.fail("Meta is dormant — no META_ACCESS_TOKEN on the worker.");
+    if (op !== "budgets" && op !== "adset_status") return this.fail(`Meta adapter has no guarded path for "${op}".`);
+    const items = Array.isArray(body) ? body : [];
+    // Prior values for every item are kept, so a rollback can undo each one.
+    const priorValues: ({ campaignId: string; dailyBudgetMinor: number } | { adsetId: string; status: string })[] = [];
     const rollbackPlan: string[] = [];
     const results: unknown[] = [];
+    // A partial failure still returns what was done, so it can be undone.
+    const partial = (msg: string, result: unknown = null): ApplyResult =>
+      priorValues.length
+        ? { ok: false, message: `${msg} (${priorValues.length} earlier change(s) in this set WERE applied and can be rolled back.)`, result, priorValues: [...priorValues], rollbackPlan }
+        : this.fail(msg, result);
 
-    for (const it of items) {
-      // Read the current value FIRST. No prior value, no change — the same rule
-      // the Google path enforces.
+    if (op === "adset_status") {
+      for (const it of items as AdsetPauseItem[]) {
+        const bad = adsetPauseRefusal(it);
+        if (bad) return partial(bad);
+        const cur = await this.graph(String(it.adsetId), { fields: "id,name,status" });
+        const priorStatus = String(cur?.status ?? "");
+        if (!priorStatus) return partial(`Ad set ${it.adsetId} has no readable status, so there is no prior value to keep. Refusing.`);
+        if (priorStatus !== "ACTIVE") return partial(`Ad set ${it.adsetId} is ${priorStatus}, not ACTIVE. Nothing to pause; refusing rather than guessing.`);
+        const r = await this.post(String(it.adsetId), { status: "PAUSED" });
+        if (!r.ok) return partial(r.message, r.body);
+        priorValues.push({ adsetId: String(it.adsetId), status: priorStatus });
+        rollbackPlan.push(`Meta ad set ${it.adsetId} ("${cur?.name ?? "?"}"): set status back to ${priorStatus}.`);
+        results.push(r.body);
+        this.onLog(`  ✅ Meta ad set: ${it.adsetId} ${priorStatus} → PAUSED — APPLIED`);
+      }
+      return { ok: priorValues.length > 0, message: `${priorValues.length} Meta ad set pause(s) applied.`, result: results, priorValues: priorValues.length ? priorValues : null, rollbackPlan };
+    }
+
+    for (const it of items as { campaignId: string; newDailyUsd: number; fromDailyMinor?: number; reason?: string }[]) {
+      // Read the current value FIRST. No prior value, no change.
       const cur = await this.graph(it.campaignId, { fields: "id,name,daily_budget" });
       const priorMinor = Number(cur?.daily_budget ?? 0);
       if (!(priorMinor > 0)) {
-        return {
-          ok: false,
-          message: `Campaign ${it.campaignId} has no daily budget to change (it may use a lifetime or ad-set budget). Refusing rather than guessing.`,
-          result: null, priorValues: null, rollbackPlan: [],
-        };
+        return partial(`Campaign ${it.campaignId} has no daily budget to change (it may use a lifetime or ad-set budget). Refusing rather than guessing.`);
       }
-      // ── The staleness guard, mirroring the Google apply path ────────────
-      // `newDailyUsd` is a frozen dollar figure rather than a delta, so without
-      // the budget it was worked out FROM there is nothing that can tell a
-      // current +25% step from a week-old one somebody has since overtaken.
-      // Enforced here rather than inherited from a shared helper, because this
-      // is a different API and a shared helper would hide that.
-      //
-      // ABSENT IS REFUSED, not waved through — the same rule the Google path
-      // lives by. A proposal with no recorded starting point cannot prove it is
-      // current, and re-running the audit rewrites the payload in place.
+      // Staleness guard: the proposal must still match the live budget.
       if (it.fromDailyMinor == null) {
-        return {
-          ok: false,
-          message: `Campaign ${it.campaignId} carries no recorded starting budget, so this proposal cannot be shown to be current. Re-run the findings audit and approve the fresh one.`,
-          result: null, priorValues: null, rollbackPlan: [],
-        };
+        return partial(`Campaign ${it.campaignId} carries no recorded starting budget, so this proposal cannot be shown to be current. Re-run the findings audit and approve the fresh one.`);
       }
-      // A cent of tolerance, because the platform normalises what it stores.
       if (Math.abs(priorMinor - it.fromDailyMinor) > 1) {
-        return {
-          ok: false,
-          message: `Campaign ${it.campaignId} was ${it.fromDailyMinor / 100}/day when this was worked out and is ${priorMinor / 100}/day now. Somebody has moved it since, and applying ${it.newDailyUsd} would overwrite their change with a stale figure. Refusing.`,
-          result: null, priorValues: null, rollbackPlan: [],
-        };
+        return partial(`Campaign ${it.campaignId} was ${it.fromDailyMinor / 100}/day when this was worked out and is ${priorMinor / 100}/day now. Somebody has moved it since, and applying ${it.newDailyUsd} would overwrite their change with a stale figure. Refusing.`);
       }
       const nextMinor = Math.round(it.newDailyUsd * 100);
-      // Same guard rails as the Google path, enforced here rather than inherited,
-      // because this is a different API and a shared helper would hide that.
-      if (nextMinor > priorMinor * 2) {
-        return { ok: false, message: `Guard: ${priorMinor / 100} → ${nextMinor / 100} on ${it.campaignId} exceeds 2×.`, result: null, priorValues: null, rollbackPlan: [] };
-      }
-      if ((nextMinor - priorMinor) / 100 > 100) {
-        return { ok: false, message: `Guard: ${priorMinor / 100} → ${nextMinor / 100} on ${it.campaignId} exceeds $100/day.`, result: null, priorValues: null, rollbackPlan: [] };
-      }
+      const bad = budgetMoveRefusal(priorMinor, nextMinor);
+      if (bad) return partial(`Guard: ${priorMinor / 100} → ${nextMinor / 100} on ${it.campaignId} ${bad}.`);
 
-      const qs = new URLSearchParams({ daily_budget: String(nextMinor), access_token: this.cfg.accessToken! });
-      const resp = await fetch(`${GRAPH}/${it.campaignId}`, { method: "POST", body: qs });
-      const out = (await resp.json().catch(() => ({}))) as { error?: { message?: string } };
-      if (!resp.ok) {
-        return { ok: false, message: `Meta API: ${out?.error?.message ?? resp.status}`, result: out, priorValues: null, rollbackPlan: [] };
-      }
+      const r = await this.post(it.campaignId, { daily_budget: String(nextMinor) });
+      if (!r.ok) return partial(r.message, r.body);
       priorValues.push({ campaignId: it.campaignId, dailyBudgetMinor: priorMinor });
       rollbackPlan.push(`Meta campaign ${it.campaignId} ("${cur?.name ?? "?"}"): set daily_budget back to ${priorMinor} (minor units).`);
-      results.push(out);
+      results.push(r.body);
       this.onLog(`  ✅ Meta budget: ${it.campaignId} ${priorMinor / 100} → ${nextMinor / 100}/day — APPLIED`);
     }
 
@@ -419,21 +431,23 @@ export class MetaAdapter implements PlatformAdapter {
   }
 
   async rollback(priorValues: unknown): Promise<ApplyResult> {
-    if (!this.cfg.accessToken) {
-      return { ok: false, message: "Meta is dormant — no META_ACCESS_TOKEN on the worker.", result: null, priorValues: null, rollbackPlan: [] };
-    }
-    const pv = (Array.isArray(priorValues) ? priorValues : []) as { campaignId: string; dailyBudgetMinor: number }[];
+    if (!this.cfg.accessToken) return this.fail("Meta is dormant — no META_ACCESS_TOKEN on the worker.");
+    const pv = (Array.isArray(priorValues) ? priorValues : []) as { campaignId?: string; dailyBudgetMinor?: number; adsetId?: string; status?: string }[];
     const restored: string[] = [];
     for (const p of pv) {
-      const qs = new URLSearchParams({ daily_budget: String(p.dailyBudgetMinor), access_token: this.cfg.accessToken });
-      const resp = await fetch(`${GRAPH}/${p.campaignId}`, { method: "POST", body: qs });
-      if (!resp.ok) {
-        const out = (await resp.json().catch(() => ({}))) as { error?: { message?: string } };
-        return { ok: false, message: `Meta API: ${out?.error?.message ?? resp.status}`, result: null, priorValues: null, rollbackPlan: [] };
+      if (p.adsetId && (p.status === "ACTIVE" || p.status === "PAUSED")) {
+        const r = await this.post(p.adsetId, { status: p.status });
+        if (!r.ok) return this.fail(r.message);
+        restored.push(`ad set ${p.adsetId} → ${p.status}`);
+      } else if (p.campaignId && Number(p.dailyBudgetMinor) > 0) {
+        const r = await this.post(p.campaignId, { daily_budget: String(p.dailyBudgetMinor) });
+        if (!r.ok) return this.fail(r.message);
+        restored.push(`${p.campaignId} → ${p.dailyBudgetMinor} minor units/day`);
+      } else {
+        return this.fail("A prior value in the rollback record is unreadable. Nothing further was restored.");
       }
-      restored.push(`${p.campaignId} → ${p.dailyBudgetMinor} minor units/day`);
     }
-    return { ok: true, message: `Restored ${restored.length} Meta budget(s).`, result: { restored }, priorValues: null, rollbackPlan: [] };
+    return { ok: true, message: `Restored ${restored.length} Meta change(s).`, result: { restored }, priorValues: null, rollbackPlan: [] };
   }
 
   async verify(_entityType: string, entityId: string, windowStart: string, windowEnd: string): Promise<VerifyMetrics> {
