@@ -41,6 +41,8 @@ export const ATTRIBUTABLE_UTM_WORDS = new Set([
 
 /** A `web_inquiries` row, reduced to what a match needs. No name, no email. */
 export interface LeadRow {
+  /** web_inquiries.id. Optional: only the intake-reason step reads it. */
+  id?: string;
   phone: string | null;
   dob: string | null;
   lastName: string | null;
@@ -62,6 +64,8 @@ export interface LeadRow {
 export type LeadEvidence = "gclid" | "utm" | "call" | "none";
 
 export interface Lead {
+  /** web_inquiries.id, when the row carried one. */
+  id?: string;
   submittedAt: Date;
   /** What the row observed about the channel. "none" can never attribute. */
   evidence: LeadEvidence;
@@ -101,6 +105,7 @@ export function buildLeadIndex(rows: LeadRow[]): LeadIndex {
     const callWords = (row.callLabel ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
     const callAttributable = !!row.isCall && callWords.some((w) => ATTRIBUTABLE_UTM_WORDS.has(w));
     const lead: Lead = {
+      ...(row.id ? { id: row.id } : {}),
       submittedAt: row.submittedAt,
       // A typed-in row asserts no channel even when its columns carry one: the
       // export it came from never held a click. Excluded BY PROVENANCE, not by
