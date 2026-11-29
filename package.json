@@ -53,6 +53,7 @@
     "snapshot-mrr": "tsx src/snapshot-mrr.ts",
     "send-notifications": "tsx src/send-notifications.ts",
     "send-outbound-emails": "tsx src/send-outbound-emails.ts",
+    "verify-morning-html": "tsx src/verify-morning-html.ts",
     "send-push": "tsx src/send-push.ts",
     "send-team-notifications": "tsx src/send-team-notifications.ts",
     "send-task-digest": "tsx src/send-task-digest.ts",

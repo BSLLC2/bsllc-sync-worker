@@ -116,6 +116,8 @@ jobs:
         run: npm run verify-tracker
       - name: Reply-To header guard
         run: npm run verify-reply-to
+      - name: Morning report HTML guard
+        run: npm run verify-morning-html
       - name: GA4 per-channel import guard
         run: npm run verify-ga4-channels
       - name: QuickBooks invoice reconciliation guard
