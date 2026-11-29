@@ -1799,7 +1799,11 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       // budget stopped capping it. THIS IS SPEND, NOT A BENEFIT — see below.
       const upliftMicros = Math.round(c.costMicros * budgetLost * BUDGET_CAPTURE_RATE);
       const upliftSpendCents = microsToCents(upliftMicros);
-      const newDailyUsd = Math.round((c.dailyBudgetMicros / 1_000_000) * 1.25 * 100) / 100;
+      // Meta's applier refuses any move past +/-20% (meta-apply-guards.ts), so a
+      // Meta proposal steps 20%; every other platform keeps its +25%.
+      const isMeta = input.platform === "meta";
+      const stepPct = isMeta ? 20 : 25;
+      const newDailyUsd = Math.round((c.dailyBudgetMicros / 1_000_000) * (1 + stepPct / 100) * 100) / 100;
 
       // ── What the extra budget is actually worth ──────────────────────────
       // Until this version the impact on a budget-capped campaign WAS the
@@ -1847,7 +1851,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
           approvedMonthlyCents: approvedBudgetMonthlyCents as number,
         });
       }
-      const propose = converting && !overTarget && biddingAllowsBudget && Boolean(c.budgetResourceName) && !routedToClient;
+      const propose = converting && !overTarget && biddingAllowsBudget && (Boolean(c.budgetResourceName) || isMeta) && !routedToClient;
 
       const headline = routedToClient
         ? `"${c.name}" is capped at the budget the client approved — more is the client's decision`
@@ -1966,9 +1970,11 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
               // without the starting point the apply path cannot tell whether
               // it is still the +25% step this claims to be. See the staleness
               // guard in apply-ads-changes.ts.
-              body: [{ campaign: c.name, newDailyUsd, fromDailyMicros: c.dailyBudgetMicros, reason: `Budget-capped: losing ${pct(budgetLost)} of impressions to budget while converting${underTarget ? " under target" : ""}.` }],
-              plainEnglish: `Raise "${c.name}" from ${usd(c.dailyBudgetMicros)}/day to $${newDailyUsd.toFixed(2)}/day (+25%).`,
-              guard: `Budget guard: refuses any move above 2× the current budget or more than $100/day in one run. A 25% step is well inside both. It also refuses outright if the budget has changed since this was worked out — if somebody has already moved it, this figure is out of date.`,
+              // Meta's applier takes the campaign id and the starting budget in
+              // minor units (cents), not a name; same op, its own shape.
+              body: [{ ...(isMeta ? { campaignId: c.id, fromDailyMinor: Math.round(c.dailyBudgetMicros / 10_000) } : { campaign: c.name }), newDailyUsd, fromDailyMicros: c.dailyBudgetMicros, reason: `Budget-capped: losing ${pct(budgetLost)} of impressions to budget while converting${underTarget ? " under target" : ""}.` }],
+              plainEnglish: `Raise "${c.name}" from ${usd(c.dailyBudgetMicros)}/day to $${newDailyUsd.toFixed(2)}/day (+${stepPct}%).`,
+              guard: `Budget guard: refuses any move above 2× the current budget or more than $100/day in one run. A ${stepPct}% step is well inside both. It also refuses outright if the budget has changed since this was worked out — if somebody has already moved it, this figure is out of date.`,
             }
           : null,
         guardNote: propose
