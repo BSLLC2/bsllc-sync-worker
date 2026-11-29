@@ -81,6 +81,27 @@ export interface SerpOrganic { position: number; url: string; domain: string; ti
 /** How many organic results a capture keeps. OURS: the first page of results, which is what a rewrite competes with. */
 export const SERP_ORGANIC_KEPT = 10;
 
+/**
+ * THE 2026-11 CAUSE OF EVERY POSITION CHECK READING "NOT FOUND". From mid-October the provider began listing organic results with
+ * `url` = "https://google.com/goto?url=<opaque>" and `domain` = "google.com"; the real site is only in `breadcrumb`
+ * ("https://www.jasperengines.com › ..."). The matcher compared the tracked site with `domain` and `url`, so no result ever matched:
+ * ranked fell from 100% of tracked searches (10-12) to 0 on every account by 11-05 as the wrapping rolled out. The worker's own
+ * debug run of 2026-11-05 (dpg-backlinks) printed the sample.
+ */
+const bareHost = (c: string): string => c.replace(/^https?:\/\//i, "").replace(/^www\./i, "").split(/[\/\s\u203a?#]/)[0]!.toLowerCase();
+const isGoogleWrap = (u: unknown): boolean => /^(https?:\/\/)?(www\.)?google\.[a-z.]+\/(goto|url)\b/i.test(String(u ?? ""));
+
+/** The site an organic result belongs to, read past a Google redirect wrapper. Empty where no field names a site. */
+export function organicHost(it: any): string {
+  const direct = it?.url && !isGoogleWrap(it.url) ? bareHost(String(it.url)) : "";
+  if (direct && /\./.test(direct)) return direct;
+  const cands = [it?.domain, it?.breadcrumb, it?.website_name, it?.cache_url].map((x: any) => String(x ?? "")).filter(Boolean);
+  const real = cands.map(bareHost).find((h) => /\./.test(h) && h !== "google.com");
+  return real ?? "";
+}
+/** The result's own address, only where it is not a Google redirect. */
+const directUrl = (it: any): string | undefined => (it?.url && !isGoogleWrap(it.url) ? String(it.url) : undefined);
+
 const hostOnly = (u: string): string => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return ""; } };
 
 /**
@@ -96,7 +117,7 @@ export function topOrganic(items: readonly any[]): SerpOrganic[] {
     const url = cleanRankingUrl(it.url);
     const position = typeof it.rank_absolute === "number" ? it.rank_absolute : (typeof it.rank_group === "number" ? it.rank_group : null);
     if (!url || position == null) continue;
-    const domain = hostOnly(url) || String(it.domain ?? "").toLowerCase().replace(/^www\./, "");
+    const domain = organicHost(it) || hostOnly(url) || String(it.domain ?? "").toLowerCase().replace(/^www\./, "");
     if (!domain) continue;
     const title = typeof it.title === "string" ? it.title.replace(/\s+/g, " ").trim().slice(0, 200) || null : null;
     out.push({ position, url, domain, title });
@@ -148,6 +169,17 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T)
 }
 
 /**
+ * A failure worth asking again: the provider's own server trouble (5xxxx), its rate limit (40202, 429) or a dropped connection.
+ * A rejected place, a bad login and a balance problem are not: asking again changes nothing and spends units.
+ */
+export function isTransientDfs(statusCode: number | null | undefined, message: string | null | undefined): boolean {
+  if (typeof statusCode === "number" && (statusCode === 40202 || (statusCode >= 50000 && statusCode < 60000))) return true;
+  return /\b(429|50[0-9]|timeout|timed out|econnreset|etimedout|socket|fetch failed|rate limit)\b/i.test(String(message ?? ""));
+}
+const TRANSIENT_TRIES = 3;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
  * Look up organic rank for one keyword at a time — the live/advanced endpoint
  * only processes a SINGLE task per call despite accepting an array (multi-task
  * batching is a standard-queue/task_post feature, not live). Sending N tasks in
@@ -166,14 +198,25 @@ export async function serpRanks(
   if (!tasks.length) return [];
   return mapWithConcurrency(tasks, 8, async (t): Promise<SerpResult> => {
     try {
-      const resp = await post(creds, "/serp/google/organic/live/advanced", [{
-        keyword: t.keyword,
-        location_name: t.locationName,
-        language_name: t.languageName || "English",
-        device: t.device || "desktop",
-        depth: 100,
-      }]);
-      const rt = Array.isArray(resp?.tasks) ? resp.tasks[0] : null;
+      let resp: any = null;
+      let rt: any = null;
+      for (let attempt = 1; attempt <= TRANSIENT_TRIES; attempt++) {
+        try {
+          resp = await post(creds, "/serp/google/organic/live/advanced", [{
+            keyword: t.keyword,
+            location_name: t.locationName,
+            language_name: t.languageName || "English",
+            device: t.device || "desktop",
+            depth: 100,
+          }]);
+        } catch (e) {
+          if (attempt < TRANSIENT_TRIES && isTransientDfs(null, e instanceof Error ? e.message : String(e))) { await sleep(1500 * attempt); continue; }
+          throw e;
+        }
+        rt = Array.isArray(resp?.tasks) ? resp.tasks[0] : null;
+        if (rt && rt.status_code !== 20000 && attempt < TRANSIENT_TRIES && isTransientDfs(rt.status_code, rt.status_message)) { await sleep(1500 * attempt); continue; }
+        break;
+      }
       if (!rt || rt.status_code !== 20000) {
         return { keyword: t.keyword, rank: null, aiOverview: false, error: rt?.status_message || "no task result" };
       }
@@ -184,11 +227,11 @@ export async function serpRanks(
       let aiOverview = false;
       for (const it of items) {
         if (it?.type === "ai_overview") aiOverview = true;
-        if (it?.type === "organic" && rank == null && domainMatches(domain, it.domain, it.url)) {
+        if (it?.type === "organic" && rank == null && domainMatches(domain, organicHost(it), directUrl(it))) {
           rank = typeof it.rank_absolute === "number" ? it.rank_absolute : (typeof it.rank_group === "number" ? it.rank_group : null);
           // The same result that gave the position gave the address. It used to be
           // thrown away; it is the page that should be improved.
-          rankingUrl = cleanRankingUrl(it.url);
+          rankingUrl = cleanRankingUrl(directUrl(it));
         }
       }
       const organicCount = items.filter((it) => it?.type === "organic").length;

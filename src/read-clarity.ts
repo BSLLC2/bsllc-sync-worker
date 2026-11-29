@@ -2,7 +2,7 @@
 import "dotenv/config";
 import { appendFileSync } from "node:fs";
 import pg from "pg";
-import { readClarity, parseTokens, recentlyRead, CLARITY_ROW_LIMIT } from "./page-behaviour/clarity.js";
+import { readClarity, parseTokens, recentlyRead, hostsDetail, CLARITY_ROW_LIMIT } from "./page-behaviour/clarity.js";
 import { realFetch, safeMessage } from "./page-behaviour/http.js";
 import { CLARITY_KEEP_DAYS, DELETE_OLD_CLARITY, writeClarity, writeRun } from "./page-behaviour/store.js";
 import { addDays, ymd } from "./page-behaviour/paths.js";
@@ -75,8 +75,8 @@ async function main() {
         const parsed = await readClarity(realFetch, token, day);
         read += 1;
         const out: RunOut = parsed.rows.length === 0
-          ? { source: "clarity", status: "no_data", detail: "Clarity listed no pages for the day.", rows: 0, capped: false, totalFound: parsed.urlsSeen, windowEnd: day }
-          : { source: "clarity", status: parsed.capped ? "capped" : "ok", detail: parsed.capped ? `Clarity returned its row limit of ${CLARITY_ROW_LIMIT} pages, so quieter pages are missing.` : null, rows: parsed.rows.length, capped: parsed.capped, totalFound: parsed.urlsSeen, windowEnd: day };
+          ? { source: "clarity", status: "no_data", detail: ["Clarity listed no pages for the day. The tag is not recording, or the project has no traffic.", hostsDetail(parsed.hosts)].filter(Boolean).join("; "), rows: 0, capped: false, totalFound: parsed.urlsSeen, windowEnd: day }
+          : { source: "clarity", status: parsed.capped ? "capped" : "ok", detail: [parsed.capped ? `Clarity returned its row limit of ${CLARITY_ROW_LIMIT} pages, so quieter pages are missing.` : null, hostsDetail(parsed.hosts)].filter(Boolean).join("; ") || null, rows: parsed.rows.length, capped: parsed.capped, totalFound: parsed.urlsSeen, windowEnd: day };
         console.log(`${dryRun ? "(dry run) " : ""}${m.name}: ${parsed.rows.length} pages for ${day}`);
         if (dryRun) continue;
         await writeClarity(c, m.client_id, parsed.rows, now);
