@@ -6,13 +6,30 @@
  * sheet's formatted cell gave "5/6/1990" (→ 561990), so lastname|dob never
  * matched anything.
  */
+import { createHash } from "node:crypto";
+
+// ── R108 / handoff 150: OCH identifiers are hashed before they are written ──
+// The block from `digits` to `lastNameOf` is the app's copy in
+// shared/admission-close-rate.ts ("copied from bsllc-sync-worker/src/lead-keys.ts"),
+// byte for byte; change both together. The keys are SHA-256 hex, so a clear
+// value and its stored hash meet on the same key. sha256Hex is node:crypto,
+// which gives the same output as the app's shared/sha256.ts (verify-identifier-hash).
+const sha256Hex = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+export const isKeyHash = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 
 export const digits = (s: unknown): string => String(s ?? "").replace(/[^0-9]/g, "");
 
-/** Last 10 digits, or null when there aren't 10 — never a partial number. */
+/** R108 (OCH patient identifiers are stored hashed): a value is a match key when it is a SHA-256 already, and a stored value
+ *  the scrub could not key starts "u:" and is never a key. Both are told apart from clear text here, so a clear row and a
+ *  scrubbed row meet on the same key and every figure reads the same before and after the scrub. */
+const isUnkeyed = (s: unknown): boolean => typeof s === "string" && /^u:[0-9a-f]{64}$/.test(s);
+/** The phone's matching key: SHA-256 of "+1" and the last 10 digits (E.164), or null when there aren't 10 digits. A value
+ *  that is already a hash is its own key. Was the bare 10 digits before R108; callers only compare keys. */
 export function phone10(s: unknown): string | null {
+  if (isKeyHash(s)) return s;
+  if (isUnkeyed(s)) return null;
   const d = digits(s).slice(-10);
-  return d.length === 10 ? d : null;
+  return d.length === 10 ? sha256Hex(`+1${d}`) : null;
 }
 
 /** Canonical YYYY-MM-DD for a DOB in any of the shapes we see: an HTML date
@@ -37,15 +54,75 @@ export function normalizeDob(raw: unknown): string | null {
 
 /** "lastname|YYYYMMDD" or null — the secondary match key when phone is absent. */
 export function lastDobKey(lastName: unknown, dob: unknown): string | null {
-  const last = String(lastName ?? "").trim().toLowerCase();
+  const last = isKeyHash(lastName) ? lastName : isUnkeyed(lastName) ? "" : String(lastName ?? "").trim().toLowerCase();
+  if (!last) return null;
+  if (isKeyHash(dob)) return `${isKeyHash(last) ? last : sha256Hex(last)}|${dob}`;
+  if (isUnkeyed(dob)) return null;
   const d = digits(normalizeDob(dob));
-  return last && d.length === 8 ? `${last}|${d}` : null;
+  return d.length === 8 ? `${isKeyHash(last) ? last : sha256Hex(last)}|${sha256Hex(d)}` : null;
 }
 
 /** Last word of a full name, lowercased — what the sheet's single Name column
  *  yields; the webhook stores last_name separately. */
 export function lastNameOf(fullName: unknown): string {
-  return String(fullName ?? "").trim().split(/\s+/).pop()?.toLowerCase() ?? "";
+  const v = String(fullName ?? "").trim();
+  // A scrubbed admission name is "<hash of the full name>|<hash of the surname>": the surname's hash is the key part.
+  const keyed = v.match(/^[0-9a-f]{64}\|([0-9a-f]{64})$/);
+  if (keyed) return keyed[1]!;
+  if (/^[0-9a-f]{64}$/.test(v) || isUnkeyed(v)) return "";
+  return v.split(/\s+/).pop()?.toLowerCase() ?? "";
+}
+
+// ── ported from the app's shared/identifier-hash.ts (R108) ──────────────────
+// The stored form of each OCH identifier. One function, no second variant.
+
+export type IdentifierKind = "email" | "phone" | "firstName" | "surname" | "dob" | "admissionName";
+
+const UNKEYED = /^u:[0-9a-f]{64}$/;
+const NAME_PAIR = /^[0-9a-f]{64}\|[0-9a-f]{64}$/;
+
+/** True for a value that is already scrubbed: a hash, an unkeyed hash ("u:...") or an admission name pair. */
+export function isScrubbed(v: unknown): boolean {
+  return typeof v === "string" && (isKeyHash(v) || UNKEYED.test(v) || NAME_PAIR.test(v));
+}
+
+export function normalizeEmailKey(raw: string): string {
+  const e = raw.trim().toLowerCase();
+  const at = e.lastIndexOf("@");
+  if (at < 1) return e;
+  let local = e.slice(0, at);
+  const host = e.slice(at + 1);
+  if (host === "gmail.com" || host === "googlemail.com") local = local.split("+")[0]!.replace(/\./g, "");
+  return `${local}@${host}`;
+}
+
+/** E.164 for a US number as the matcher reads it, or null when there are not 10 digits. */
+export function phoneE164(raw: string): string | null {
+  const d = digits(raw).slice(-10);
+  return d.length === 10 ? `+1${d}` : null;
+}
+
+const norm = (s: string): string => s.trim().toLowerCase().replace(/\s+/g, " ");
+
+/** The stored form of one identifier. Empty and null stay as they are (a null is unanswered). Idempotent. */
+export function hashIdentifier(kind: IdentifierKind, raw: string | null | undefined): string | null {
+  if (raw == null) return null;
+  if (isScrubbed(raw)) return raw;
+  if (!raw.trim()) return "";
+  switch (kind) {
+    case "email": return sha256Hex(normalizeEmailKey(raw));
+    case "phone": { const e = phoneE164(raw); return e ? sha256Hex(e) : `u:${sha256Hex(norm(raw))}`; }
+    case "firstName": case "surname": return sha256Hex(norm(raw));
+    case "dob": { const d = digits(normalizeDob(raw)); return d.length === 8 ? sha256Hex(d) : `u:${sha256Hex(norm(raw))}`; }
+    case "admissionName": return `${sha256Hex(norm(raw))}|${sha256Hex(lastNameOf(raw))}`;
+  }
+}
+
+/** A page address without its query string or fragment (where a form can put a name or a number). */
+export function stripQuery(url: string | null): string | null {
+  if (url == null) return url;
+  const cut = url.search(/[?#]/);
+  return cut < 0 ? url : url.slice(0, cut);
 }
 
 /** A sheet date cell → a UTC Date at midnight, or null. Explicit M/D/YYYY

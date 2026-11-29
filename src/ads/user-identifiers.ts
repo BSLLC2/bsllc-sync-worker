@@ -66,10 +66,19 @@ export type UserIdentifier = { emailAddress: string } | { phoneNumber: string };
 /** The hashed identifiers for one person. Empty when neither value normalises. Goes straight into a request body. */
 export function hashedIdentifiers(person: { phone?: unknown; email?: unknown }): UserIdentifier[] {
   const out: UserIdentifier[] = [];
-  const e = normaliseEmail(person.email);
-  if (e) out.push({ emailAddress: sha256Hex(e) });
-  const p = normalisePhoneE164(person.phone);
-  if (p) out.push({ phoneNumber: sha256Hex(p) });
+  // R108 (handoff 150): an OCH value stored as a SHA-256 of the normalised
+  // email or E.164 phone is already what Google accepts: pass it through, never
+  // hash it again or read a "number" out of its digits. Still gated by
+  // identifierGate (OCH stays off until the owner signs it off).
+  const hashed = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+  const e = hashed(person.email) ? null : normaliseEmail(person.email);
+  if (hashed(person.email)) out.push({ emailAddress: person.email });
+  else if (e) out.push({ emailAddress: sha256Hex(e) });
+  if (hashed(person.phone)) out.push({ phoneNumber: person.phone });
+  else {
+    const p = normalisePhoneE164(person.phone);
+    if (p) out.push({ phoneNumber: sha256Hex(p) });
+  }
   return out;
 }
 

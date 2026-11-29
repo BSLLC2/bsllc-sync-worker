@@ -2,7 +2,8 @@
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { normalizeDob, phone10 } from "./lead-keys.js";
+import { normalizeDob, phone10, digits, hashIdentifier } from "./lead-keys.js";
+import { OCH_SLUG } from "./ads/user-identifiers.js";
 import { ochSheetId } from "./och-sheet-target.js";
 import { accessToken, sheetsBase, sheetsFetch } from "./och-google.js";
 
@@ -205,7 +206,7 @@ async function main() {
 
   if (args.dryRun) {
     for (const p of parsed.slice(0, 20)) {
-      console.log(`  ${p.submittedAt?.toISOString().slice(0, 10) ?? "?"} · ${p.email ?? "(no email)"} · gclid=${p.gclid ? "yes" : "no"} · ${p.utmSource ?? "-"}/${p.utmCampaign ?? "-"}`);
+      console.log(`  ${p.submittedAt?.toISOString().slice(0, 10) ?? "?"} · ${args.client === OCH_SLUG ? (p.email ? "email: yes" : "email: no") : p.email ?? "(no email)"} · gclid=${p.gclid ? "yes" : "no"} · ${p.utmSource ?? "-"}/${p.utmCampaign ?? "-"}`);
     }
     if (parsed.length > 20) console.log(`  … and ${parsed.length - 20} more`);
     console.log("Dry run — no rows written.");
@@ -222,8 +223,24 @@ async function main() {
     for (const p of parsed) {
       // Skip anyone the webhook (or an earlier run) already stored: same
       // email — or same phone when the row has no email — with the same gclid.
+      // R108 (handoff 150): for OCH, names, email, phone and birth date are
+      // hashed before the insert (same key as the app's shared/identifier-hash.ts)
+      // and raw_json is null, so clear text never lands. The clear email and
+      // last 10 digits are only compared against rows written before the scrub,
+      // never stored. Other clients are unchanged.
+      const och = args.client === OCH_SLUG;
       const emailKey = p.email?.trim().toLowerCase() || null;
-      const phoneKey = phone10(p.phone);
+      const d10 = digits(p.phone).slice(-10);
+      const phoneDigits = d10.length === 10 ? d10 : null;
+      const emailHash = och ? hashIdentifier("email", p.email?.trim() || null) || null : null;
+      const phoneHash = och ? phone10(p.phone) : null;
+      const row = och
+        ? {
+            firstName: hashIdentifier("firstName", p.firstName), lastName: hashIdentifier("surname", p.lastName),
+            email: hashIdentifier("email", p.email), phone: hashIdentifier("phone", p.phone), dob: hashIdentifier("dob", p.dob),
+            rawJson: null as string | null,
+          }
+        : { firstName: p.firstName, lastName: p.lastName, email: p.email, phone: p.phone, dob: p.dob, rawJson: JSON.stringify({ source: "sheet:Web Inquiries" }) };
       const res = await client.query(
         `INSERT INTO web_inquiries
            (id, client_slug, first_name, last_name, email, phone, dob, gclid,
@@ -234,16 +251,16 @@ async function main() {
              WHERE w.client_slug = $2
                AND coalesce(w.gclid, '') = coalesce($8, '')
                AND (
-                 ($16::text IS NOT NULL AND lower(coalesce(w.email, '')) = $16::text)
+                 ($16::text IS NOT NULL AND (lower(coalesce(w.email, '')) = $16::text OR w.email = $18::text))
                  OR ($16::text IS NULL AND $17::text IS NOT NULL
-                     AND right(regexp_replace(coalesce(w.phone, ''), '[^0-9]', '', 'g'), 10) = $17::text)
+                     AND (right(regexp_replace(coalesce(w.phone, ''), '[^0-9]', '', 'g'), 10) = $17::text OR w.phone = $19::text))
                )
           )`,
         [
-          randomUUID(), args.client, p.firstName, p.lastName, p.email, p.phone, p.dob, p.gclid,
+          randomUUID(), args.client, row.firstName, row.lastName, row.email, row.phone, row.dob, p.gclid,
           p.utmSource, p.utmMedium, p.utmCampaign, p.utmContent, p.utmTerm,
-          JSON.stringify({ source: "sheet:Web Inquiries" }), p.submittedAt,
-          emailKey, phoneKey,
+          row.rawJson, p.submittedAt,
+          emailKey, phoneDigits, emailHash, phoneHash,
         ],
       );
       if (res.rowCount && res.rowCount > 0) inserted++;

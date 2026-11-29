@@ -2,7 +2,7 @@
 import "dotenv/config";
 import pg from "pg";
 import { runDashboardSync, type SyncEntry, type AdmissionRecord } from "./emit.js";
-import { phone10, lastDobKey, lastNameOf, parseSheetDate, ym as ymOf, isAdmittedStatus, reportUnrecognizedStatuses } from "./lead-keys.js";
+import { phone10, lastDobKey, lastNameOf, hashIdentifier, parseSheetDate, ym as ymOf, isAdmittedStatus, reportUnrecognizedStatuses } from "./lead-keys.js";
 // The rescue: an admission intake labelled with a word our list does not
 // know can still be ours if a lead we captured carries the same phone (or
 // surname + DOB). It is the only path that catches those, so it is pure and
@@ -399,9 +399,13 @@ async function main() {
     admissionRecords.push({
       client_id: args.client,
       admitted_on: admittedOn.toISOString().slice(0, 10),
-      name: nameCol >= 0 ? (row[nameCol] ?? "").toString().trim() || null : null,
-      phone: phoneCol >= 0 ? (row[phoneCol] ?? "").toString().trim() || null : null,
-      dob: dobCol >= 0 ? (row[dobCol] ?? "").toString().trim() || null : null,
+      // R108 (handoff 150): the person's name, phone and birth date are hashed
+      // here, before the upsert, so clear text never lands. Same key as the
+      // app's shared/identifier-hash.ts; (client_slug, admitted_on, phone, name)
+      // stays one row per person.
+      name: nameCol >= 0 ? hashIdentifier("admissionName", (row[nameCol] ?? "").toString().trim() || null) : null,
+      phone: phoneCol >= 0 ? hashIdentifier("phone", (row[phoneCol] ?? "").toString().trim() || null) : null,
+      dob: dobCol >= 0 ? hashIdentifier("dob", (row[dobCol] ?? "").toString().trim() || null) : null,
       referent: ref === "(blank)" ? null : ref,
       attributable,
       attribution_source: referentSaysYes ? "referent" : webInquiryMatchedGclid ? "web_inquiry_gclid" : webInquiryMatchVia,

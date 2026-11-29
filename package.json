@@ -19,6 +19,7 @@
     "upload-offline-conversions": "tsx src/upload-offline-conversions.ts",
     "verify-data-manager": "tsx src/verify-data-manager.ts",
     "verify-enhanced-identifiers": "tsx src/verify-enhanced-identifiers.ts",
+    "verify-identifier-hash": "tsx src/verify-identifier-hash.ts",
     "verify-och-sheet": "tsx src/verify-och-sheet.ts",
     "import-dpg-tracker": "tsx src/import-dpg-tracker.ts",
     "import-tracker": "tsx src/import-tracker.ts",
