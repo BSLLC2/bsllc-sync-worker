@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { JWT } from "google-auth-library";
 import pg from "pg";
+import { buildMailboxList, fetchAllMailboxes, backfillNewMailboxes } from "./email-mailboxes.js";
+import { runBackfill } from "./backfill-email-bodies.js";
 
 /**
  * Gmail → dashboard email-activity import. The worker holds the Google
@@ -22,8 +24,13 @@ import pg from "pg";
  *   service account's client_id with scope
  *     https://www.googleapis.com/auth/gmail.readonly
  *
- * Mailboxes: EMAIL_LOG_MAILBOXES (comma-separated) if set, else every
- * @bsllc.biz address in the dashboard `users` table.
+ * Mailboxes: read from the OS database on every run, not from a secret: every
+ * @bsllc.biz user whose `offboarded_at` is null. EMAIL_LOG_MAILBOXES
+ * (comma-separated), if set, is ADDED to that list, never a replacement.
+ * `--mailboxes=` still replaces the whole list. A mailbox whose delegation
+ * fails logs `could not read <mailbox>: delegation` and is skipped; the run
+ * carries on. The first time a mailbox is read, its email bodies are
+ * backfilled once (table email_mailbox_backfills).
  *
  * What each message carries: From, To, Cc, Subject, Date, the RFC Message-ID
  * (same in every mailbox that holds a copy, so the dashboard logs one row per
@@ -279,11 +286,34 @@ async function mailboxesFromDb(databaseUrl: string): Promise<string[]> {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    const { rows } = await client.query<{ email: string }>("SELECT email FROM users WHERE email IS NOT NULL");
-    return rows.map((r) => r.email.trim().toLowerCase()).filter((e) => e.endsWith("@bsllc.biz"));
+    const { rows } = await client.query<{ email: string | null; offboarded_at: Date | null }>(
+      "SELECT email, offboarded_at FROM users WHERE email IS NOT NULL AND offboarded_at IS NULL",
+    );
+    return buildMailboxList(rows, process.env.EMAIL_LOG_MAILBOXES);
   } finally {
     await client.end();
   }
+}
+
+const BACKFILL_TABLE = `CREATE TABLE IF NOT EXISTS public.email_mailbox_backfills (
+  mailbox TEXT PRIMARY KEY, backfilled_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+
+async function withDb<T>(databaseUrl: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+  const c = new pg.Client({ connectionString: databaseUrl });
+  await c.connect();
+  try { return await fn(c); } finally { await c.end(); }
+}
+
+/** Plan (dashboard) then fetch + import (this repo) for the given new mailboxes. */
+async function backfillBodiesFor(mailboxes: string[], databaseUrl: string, dashboardDir: string): Promise<boolean> {
+  const manifest = join(mkdtempSync(join(tmpdir(), "emailbackfill-plan-")), "plan.json");
+  const plan = spawnSync("npm", ["run", "email:backfill-plan", "--", `--out=${manifest}`], {
+    cwd: dashboardDir, stdio: "inherit", env: { ...process.env, DATABASE_URL: databaseUrl },
+  });
+  if (plan.error || plan.status !== 0) return false;
+  const code = await runBackfill({ manifest, dryRun: false, limit: null, mailboxes });
+  return code === 0;
 }
 
 /**
@@ -337,69 +367,80 @@ async function main() {
   const databaseUrl = reqEnv("DATABASE_URL");
   const dashboardDir = reqEnv("DASHBOARD_DIR");
 
-  const mailboxes = args.mailboxes ?? (process.env.EMAIL_LOG_MAILBOXES
-    ? process.env.EMAIL_LOG_MAILBOXES.split(",").map((s) => s.trim()).filter(Boolean)
-    : await mailboxesFromDb(databaseUrl));
-  if (!mailboxes.length) throw new Error("No mailboxes to sync (set EMAIL_LOG_MAILBOXES or add @bsllc.biz users).");
+  // A failed database read throws here and fails the run: there is no list.
+  const mailboxes = args.mailboxes ?? (await mailboxesFromDb(databaseUrl));
+  if (!mailboxes.length) throw new Error("No mailboxes to sync (no active @bsllc.biz users and EMAIL_LOG_MAILBOXES is empty).");
 
   console.log(`Email import — ${mailboxes.length} mailbox(es): ${mailboxes.join(", ")} · last ${args.days}d${args.days > PAGE_BY_DAY_OVER ? " (paged by day)" : ""}${args.backfill ? " · BACKFILL" : ""}${args.dryRun ? " (dry-run)" : ""}`);
-  const messages: FetchedMessage[] = [];
-  for (const mailbox of mailboxes) {
-    try {
-      const token = await tokenFor(sa, mailbox);
-      const msgs = await fetchMailbox(token, mailbox, args.days);
-      const sent = msgs.filter((m) => m.labelIds.includes("SENT")).length;
-      const withBody = msgs.filter((m) => m.bodyText || m.bodyHtml).length;
-      console.log(`  ${mailbox}: ${msgs.length} messages (${sent} carry Gmail's SENT label · ${withBody} carry a body)`);
-      messages.push(...msgs);
-    } catch (e) {
-      const status = (e as any).status;
-      if (status === 401 || status === 403) {
-        console.error(`  ${mailbox}: ${status} — check domain-wide delegation (gmail.readonly) is authorized for this service account.`);
-      } else {
-        console.error(`  ${mailbox}: ${e instanceof Error ? e.message : e}`);
-      }
+  const run = await fetchAllMailboxes<FetchedMessage>(mailboxes, async (mailbox) => {
+    const token = await tokenFor(sa, mailbox);
+    const msgs = await fetchMailbox(token, mailbox, args.days);
+    const sent = msgs.filter((m) => m.labelIds.includes("SENT")).length;
+    const withBody = msgs.filter((m) => m.bodyText || m.bodyHtml).length;
+    console.log(`  ${mailbox}: ${msgs.length} messages (${sent} carry Gmail's SENT label · ${withBody} carry a body)`);
+    return msgs;
+  }, { info: console.log, error: console.error });
+  const messages = run.items;
+
+  let status = 0;
+  if (!messages.length) {
+    console.log("No messages fetched — nothing to import.");
+  } else {
+    // Optional alias → user map (EMAIL_ALIASES="sales@bsllc.biz=ben@bsllc.biz,…")
+    // rides along; the dashboard also reads users.email_aliases itself.
+    const aliases: Record<string, string> = {};
+    for (const pair of (process.env.EMAIL_ALIASES ?? "").split(",")) {
+      const [alias, user] = pair.split("=").map((s) => s?.trim().toLowerCase());
+      if (alias && user) aliases[alias] = user;
+    }
+    const dir = mkdtempSync(join(tmpdir(), "emailimport-"));
+    const file = join(dir, "emails.json");
+    writeFileSync(file, JSON.stringify({ messages, aliases }, null, 2));
+
+    if (args.dryRun) {
+      console.log(`\n(dry-run) Wrote ${messages.length} messages to ${file}; NOT invoking email-import. Inspect the file to preview.`);
+      process.exit(0);
+    }
+    // Said before handing over, because "nothing expands in the app" is
+    // diagnosed from exactly this number — a run where it is 0 on a mailbox
+    // that clearly has mail means the fetch is not returning bodies.
+    const carried = messages.filter((m) => m.bodyText || m.bodyHtml).length;
+    console.log(`Bodies: ${carried} of ${messages.length} messages carried one.`);
+    console.log(`\n→ Wrote ${messages.length} messages to ${file}; invoking \`npm run email-import\`…`);
+
+    const res = spawnSync("npm", ["run", "email-import", "--", `--input=${file}`], {
+      cwd: dashboardDir,
+      stdio: "inherit",
+      env: { ...process.env, DATABASE_URL: databaseUrl },
+    });
+    if (res.error) {
+      console.error(`Failed to run email-import in ${dashboardDir}:`, res.error.message);
+      status = 1;
+    } else {
+      status = res.status ?? 1;
     }
   }
 
-  if (!messages.length) {
-    console.log("No messages fetched — nothing to import.");
-    process.exit(0);
+  // First-time mailboxes get the body backfill once. Never in a dry run, and a
+  // backfill problem never fails the import (it is retried next run).
+  if (!args.dryRun && run.readable.length) {
+    try {
+      await backfillNewMailboxes(run.readable, {
+        alreadyDone: () => withDb(databaseUrl, async (c) => {
+          await c.query(BACKFILL_TABLE);
+          const { rows } = await c.query<{ mailbox: string }>("SELECT mailbox FROM public.email_mailbox_backfills");
+          return new Set(rows.map((r) => r.mailbox));
+        }),
+        backfill: (m) => backfillBodiesFor(m, databaseUrl, dashboardDir),
+        markDone: (m) => withDb(databaseUrl, async (c) => {
+          await c.query("INSERT INTO public.email_mailbox_backfills (mailbox) VALUES ($1) ON CONFLICT (mailbox) DO NOTHING", [m]);
+        }),
+      }, { info: console.log, error: console.error });
+    } catch (e) {
+      console.error(`Mailbox backfill bookkeeping failed: ${e instanceof Error ? e.message : e}`);
+    }
   }
-
-  // Optional alias → user map (EMAIL_ALIASES="sales@bsllc.biz=ben@bsllc.biz,…")
-  // rides along; the dashboard also reads users.email_aliases itself.
-  const aliases: Record<string, string> = {};
-  for (const pair of (process.env.EMAIL_ALIASES ?? "").split(",")) {
-    const [alias, user] = pair.split("=").map((s) => s?.trim().toLowerCase());
-    if (alias && user) aliases[alias] = user;
-  }
-  const dir = mkdtempSync(join(tmpdir(), "emailimport-"));
-  const file = join(dir, "emails.json");
-  writeFileSync(file, JSON.stringify({ messages, aliases }, null, 2));
-
-  if (args.dryRun) {
-    console.log(`\n(dry-run) Wrote ${messages.length} messages to ${file}; NOT invoking email-import. Inspect the file to preview.`);
-    process.exit(0);
-  }
-  // Said before handing over, because "nothing expands in the app" is
-  // diagnosed from exactly this number — a run where it is 0 on a mailbox
-  // that clearly has mail means the fetch is not returning bodies.
-  const carried = messages.filter((m) => m.bodyText || m.bodyHtml).length;
-  console.log(`Bodies: ${carried} of ${messages.length} messages carried one.`);
-  console.log(`\n→ Wrote ${messages.length} messages to ${file}; invoking \`npm run email-import\`…`);
-
-  const cliArgs = ["run", "email-import", "--", `--input=${file}`];
-  const res = spawnSync("npm", cliArgs, {
-    cwd: dashboardDir,
-    stdio: "inherit",
-    env: { ...process.env, DATABASE_URL: databaseUrl },
-  });
-  if (res.error) {
-    console.error(`Failed to run email-import in ${dashboardDir}:`, res.error.message);
-    process.exit(1);
-  }
-  process.exit(res.status ?? 1);
+  process.exit(status);
 }
 
 const isDirectRun = process.argv[1]?.endsWith("import-email.ts") || process.argv[1]?.endsWith("import-email.js");

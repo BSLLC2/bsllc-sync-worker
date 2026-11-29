@@ -94,7 +94,7 @@ interface ManifestMessage {
   on?: string;
 }
 
-interface Args {
+export interface Args {
   manifest: string | null;
   dryRun: boolean;
   limit: number | null;
@@ -234,12 +234,16 @@ export async function fetchOne(
   return null;
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
+/**
+ * The whole backfill, returning the exit code instead of exiting, so the
+ * 30-minute import can run it for a first-time mailbox. `main` below is the
+ * unchanged CLI: it parses argv and exits with this code.
+ */
+export async function runBackfill(args: Args): Promise<number> {
   if (!args.manifest) {
     console.error("backfill-email-bodies: --manifest=<file> is required. The dashboard writes one:");
     console.error("  npm run email:backfill-plan -- --out=<file>   (in the dashboard repo)");
-    process.exit(1);
+    return 1;
   }
 
   let text: string;
@@ -247,7 +251,7 @@ async function main() {
     text = readFileSync(args.manifest, "utf8");
   } catch (e) {
     console.error(`backfill-email-bodies: cannot read ${args.manifest} — ${e instanceof Error ? e.message : e}`);
-    process.exit(1);
+    return 1;
   }
 
   let parsed: ReturnType<typeof readManifest>;
@@ -255,7 +259,7 @@ async function main() {
     parsed = readManifest(text);
   } catch (e) {
     console.error(`backfill-email-bodies: ${e instanceof Error ? e.message : e}`);
-    process.exit(1);
+    return 1;
   }
 
   const all = parsed.messages;
@@ -267,7 +271,7 @@ async function main() {
     // every contact in scope already has its body — which is what finishing
     // looks like.
     console.log("Nothing to fetch: the dashboard's plan is empty, so every message in scope already has its body stored.");
-    process.exit(0);
+    return 0;
   }
 
   const withHint = messages.filter((m) => m.mailboxHint).length;
@@ -280,7 +284,7 @@ async function main() {
 
   if (args.dryRun) {
     console.log("\n(dry-run) No Gmail call was made and nothing was imported. Drop --dry-run to fetch.");
-    process.exit(0);
+    return 0;
   }
 
   const sa = serviceAccount();
@@ -291,7 +295,7 @@ async function main() {
     : []);
   if (!mailboxes.length) {
     console.error("backfill-email-bodies: no mailboxes. Set EMAIL_LOG_MAILBOXES or pass --mailboxes=a@…,b@…");
-    process.exit(1);
+    return 1;
   }
 
   const tokens: Tokens = new Map();
@@ -330,7 +334,7 @@ async function main() {
 
   if (!fetched.length) {
     console.error("Nothing was fetched — not invoking the dashboard's import.");
-    process.exit(failed > 0 ? 2 : 0);
+    return failed > 0 ? 2 : 0;
   }
 
   const dir = mkdtempSync(join(tmpdir(), "emailbackfill-"));
@@ -350,9 +354,13 @@ async function main() {
   });
   if (res.error) {
     console.error(`Failed to run email-import in ${dashboardDir}:`, res.error.message);
-    process.exit(2);
+    return 2;
   }
-  process.exit(res.status === 0 ? 0 : 2);
+  return res.status === 0 ? 0 : 2;
+}
+
+async function main() {
+  process.exit(await runBackfill(parseArgs(process.argv.slice(2))));
 }
 
 const isDirectRun = process.argv[1]?.endsWith("backfill-email-bodies.ts") || process.argv[1]?.endsWith("backfill-email-bodies.js");

@@ -4,6 +4,12 @@ name: Import email activity
 # email that touches a known CRM contact/company onto that record's timeline,
 # via `npm run email-import`. Gmail + Superhuman both ride the same mailbox.
 # Idempotent (dedup by Gmail message id) and honors the admin "never log" list.
+#
+# MAILBOXES COME FROM THE OS DATABASE, not a secret: every @bsllc.biz user whose
+# offboarded_at is null. EMAIL_LOG_MAILBOXES is now ADDITIVE (extra addresses
+# unioned in, never a replacement). A mailbox without delegation logs
+# "could not read <mailbox>: delegation" and is skipped; the run carries on.
+# A mailbox's first successful read triggers a one-time body backfill.
 on:
   schedule:
     - cron: "*/30 * * * *" # every 30 min — near-real-time team visibility
@@ -59,6 +65,7 @@ jobs:
         working-directory: worker
         env:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          # Optional extras, added to the database list (never replaces it).
           EMAIL_LOG_MAILBOXES: ${{ secrets.EMAIL_LOG_MAILBOXES }}
           # Optional: "alias@bsllc.biz=user@bsllc.biz,…" for send-as addresses
           # not on the user's row in Admin → Users.
