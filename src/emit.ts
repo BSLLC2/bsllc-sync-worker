@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import type { Config } from "./config.js";
+import type { IntakeReasonRecord } from "./och-intake-reasons.js";
 
 /** One entry in the dashboard's sync contract (see SYNC_INTERFACE.md). */
 export interface SyncEntry {
@@ -81,14 +82,16 @@ export function runDashboardSync(
   opts: { dryRun: boolean },
   admissions?: AdmissionRecord[],
   channels?: ChannelMetricRow[],
+  intakeReasons?: IntakeReasonRecord[],
 ): number {
   const dir = mkdtempSync(join(tmpdir(), "adsync-"));
   const file = join(dir, "sync.json");
   const payload: Record<string, unknown> = { syncs };
   if (admissions?.length) payload.admissions = admissions;
   if (channels?.length) payload.channels = channels;
+  if (intakeReasons?.length) payload.intake_reasons = intakeReasons;
   writeFileSync(file, JSON.stringify(payload, null, 2));
-  console.log(`\n→ Wrote ${syncs.length} sync entr${syncs.length === 1 ? "y" : "ies"}${admissions?.length ? ` + ${admissions.length} admission record(s)` : ""}${channels?.length ? ` + ${channels.length} channel row(s)` : ""} to ${file}`);
+  console.log(`\n→ Wrote ${syncs.length} sync entr${syncs.length === 1 ? "y" : "ies"}${admissions?.length ? ` + ${admissions.length} admission record(s)` : ""}${channels?.length ? ` + ${channels.length} channel row(s)` : ""}${intakeReasons?.length ? ` + ${intakeReasons.length} intake reason code(s)` : ""} to ${file}`);
 
   const args = ["run", "sync", "--", `--input=${file}`];
   if (opts.dryRun) args.push("--dry-run");

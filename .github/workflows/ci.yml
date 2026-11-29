@@ -98,6 +98,8 @@ jobs:
         run: npm run verify-och-import
       - name: OCH attribution guard
         run: npm run verify-och-attribution
+      - name: OCH intake reasons guard
+        run: npm run verify-och-intake-reasons
       - name: OCH sheet connection guard
         run: npm run verify-och-sheet
       - name: Data Manager request builder
