@@ -13,6 +13,7 @@ import path from "node:path";
 import { INTAKE_REASON_CODES, isIntakeReason } from "./intake-outcome-reason.js";
 import { findNotesCol, intakeReasonRecord, onePerInquiry, INTAKE_REASON_RECORD_KEYS } from "./och-intake-reasons.js";
 import { buildLeadIndex, matchAdmission } from "./och-lead-match.js";
+import { phone10 } from "./lead-keys.js";
 
 const SRC = path.resolve(import.meta.dirname);
 let failures = 0;
@@ -48,7 +49,7 @@ ok("absent column reads -1 (could not read), not a guess", findNotesCol(["Name",
 
 console.log("Enquiry match carries the web_inquiries id");
 const idx = buildLeadIndex([{ id: "wi_9", phone: "(614) 555-0100", dob: null, lastName: null, gclid: null, utmSource: null, utmMedium: null, rawJson: null, submittedAt: new Date("2026-10-01") }]);
-const v = matchAdmission(idx, { phone: "6145550100", lastDob: null }, new Date("2026-10-02"));
+const v = matchAdmission(idx, { phone: phone10("6145550100"), lastDob: null }, new Date("2026-10-02"));
 ok("a held lead is known with its id, even without channel evidence", v.known?.id === "wi_9" && v.attributing === null);
 
 console.log("Patient-data rule in the importer");
