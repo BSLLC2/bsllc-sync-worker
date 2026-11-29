@@ -2,7 +2,7 @@
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { phone10 } from "./lead-keys.js";
+import { phoneKey as phone10, hashIdentifier } from "./lead-keys.js";
 import { OCH_FORM_LOG, OCH_FORM_LOG_EXPORTED_AT } from "./och-form-log-2026-08.js";
 import { BACKFILL_SOURCES } from "./lead-provenance.js";
 
@@ -60,7 +60,7 @@ async function main() {
     const seenEmail = new Map<string, Date[]>();
     for (const r of existing) {
       const p = phone10(r.phone); if (p) seen.set(p, [...(seen.get(p) ?? []), new Date(r.submitted_at)]);
-      const e = r.email?.trim().toLowerCase(); if (e) seenEmail.set(e, [...(seenEmail.get(e) ?? []), new Date(r.submitted_at)]);
+      const e = hashIdentifier("email", r.email); if (e) seenEmail.set(e, [...(seenEmail.get(e) ?? []), new Date(r.submitted_at)]);
     }
 
     // Rows already backfilled by an earlier run without an email: fill it in.
@@ -70,7 +70,7 @@ async function main() {
       if (!p || !s.email) continue;
       const row = existing.find((r) => phone10(r.phone) === p && !r.email && r.raw_json?.includes(BACKFILL_SOURCE));
       if (!row) continue;
-      if (!dryRun) await c.query(`UPDATE web_inquiries SET email = $1 WHERE id = $2 AND email IS NULL`, [s.email, row.id]);
+      if (!dryRun) await c.query(`UPDATE web_inquiries SET email = $1 WHERE id = $2 AND email IS NULL`, [hashIdentifier("email", s.email), row.id]);
       enriched++;
     }
     if (enriched) console.log(`Filled in email on ${enriched} previously backfilled row(s).`);
@@ -80,20 +80,20 @@ async function main() {
       const p = phone10(s.phone);
       const at = new Date(`${s.date}T16:00:00Z`); // noon ET; the export has dates only
       const near = (dates: Date[] | undefined) => (dates ?? []).some((d) => Math.abs(d.getTime() - at.getTime()) <= 7 * 86_400_000);
-      const emailKey = s.email.trim().toLowerCase() || null;
-      if (!p && !emailKey) { noPhone++; console.log(`  – ${s.date} ${s.name} (${s.via}): no phone or email, not backfilled`); continue; }
+      const emailKey = hashIdentifier("email", s.email) || null;
+      if (!p && !emailKey) { noPhone++; console.log(`  – ${s.date} (${s.via}): no phone or email, not backfilled`); continue; }
       const dupe = (p && near(seen.get(p))) || (emailKey && near(seenEmail.get(emailKey)));
-      if (dupe) { skipped++; console.log(`  = ${s.date} ${s.name} (${s.via}): already in web_inquiries`); continue; }
+      if (dupe) { skipped++; console.log(`  = ${s.date} (${s.via}): already in web_inquiries`); continue; }
       const parts = s.name.trim().split(/\s+/);
       const firstName = parts[0] ?? null;
       const lastName = parts.length > 1 ? parts.slice(1).join(" ") : null;
-      console.log(`  + ${s.date} ${s.name} (${s.via})${dryRun ? " [dry-run]" : ""}`);
+      console.log(`  + ${s.date} (${s.via})${dryRun ? " [dry-run]" : ""}`);
       if (!dryRun) {
         await c.query(
           `INSERT INTO web_inquiries (id, client_slug, first_name, last_name, email, phone, dob, gclid,
              utm_source, utm_medium, utm_campaign, utm_content, utm_term, form_name, page_url, raw_json, submitted_at)
            VALUES ($1,$2,$3,$4,$5,$6,NULL,NULL,NULL,NULL,NULL,NULL,NULL,$7,NULL,$8,$9)`,
-          [randomUUID(), CLIENT, firstName, lastName, s.email || null, s.phone || null, s.via,
+          [randomUUID(), CLIENT, hashIdentifier("firstName", firstName), hashIdentifier("surname", lastName), hashIdentifier("email", s.email) || null, hashIdentifier("phone", s.phone) || null, s.via,
            JSON.stringify({ source: BACKFILL_SOURCE, provenance: "backfilled", exportedAt: OCH_FORM_LOG_EXPORTED_AT, via: s.via }), at],
         );
       }

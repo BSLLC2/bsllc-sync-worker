@@ -7,6 +7,8 @@
  * matched anything.
  */
 
+import { createHash } from "node:crypto";
+
 export const digits = (s: unknown): string => String(s ?? "").replace(/[^0-9]/g, "");
 
 /** Last 10 digits, or null when there aren't 10 — never a partial number. */
@@ -114,3 +116,89 @@ export function reportUnrecognizedStatuses(unrecognized: Set<string>): void {
 
 export const ymd = (d: Date): string => d.toISOString().slice(0, 10);
 export const ym = (d: Date): string => d.toISOString().slice(0, 7);
+
+// ── Handoff 150 (R108): OCH identifiers are stored hashed ───────────────
+// Ported from the app's shared/identifier-hash.ts and the hash-aware keys in
+// shared/admission-close-rate.ts. Same output, byte for byte; do not write a
+// second variant. phone10 / lastDobKey / lastNameOf above stay as they were
+// because other clients' code reads them as clear values (a 10-digit phone is
+// compared in SQL and sent as an enhanced identifier). OCH code uses the
+// *Key forms below, which take a clear value or its hash and meet on one key.
+
+export const sha256Hex = (s: string): string => createHash("sha256").update(s, "utf8").digest("hex");
+export const isKeyHash = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
+const isUnkeyed = (s: unknown): boolean => typeof s === "string" && /^u:[0-9a-f]{64}$/.test(s);
+const NAME_PAIR = /^[0-9a-f]{64}\|[0-9a-f]{64}$/;
+
+export type IdentifierKind = "email" | "phone" | "firstName" | "surname" | "dob" | "admissionName";
+
+/** True for a value that is already scrubbed: a hash, an unkeyed hash ("u:...") or an admission name pair. */
+export function isScrubbed(v: unknown): boolean {
+  return typeof v === "string" && (isKeyHash(v) || isUnkeyed(v) || NAME_PAIR.test(v));
+}
+
+export function normalizeEmailKey(raw: string): string {
+  const e = raw.trim().toLowerCase();
+  const at = e.lastIndexOf("@");
+  if (at < 1) return e;
+  let local = e.slice(0, at);
+  const host = e.slice(at + 1);
+  if (host === "gmail.com" || host === "googlemail.com") local = local.split("+")[0]!.replace(/\./g, "");
+  return `${local}@${host}`;
+}
+
+/** E.164 for a US number as the matcher reads it, or null when there are not 10 digits. */
+export function phoneE164(raw: string): string | null {
+  const d = digits(raw).slice(-10);
+  return d.length === 10 ? `+1${d}` : null;
+}
+
+const norm = (s: string): string => s.trim().toLowerCase().replace(/\s+/g, " ");
+
+/** The stored form of one identifier. Empty and null stay as they are (a null is unanswered). Idempotent. */
+export function hashIdentifier(kind: IdentifierKind, raw: string | null | undefined): string | null {
+  if (raw == null) return null;
+  if (isScrubbed(raw)) return raw;
+  if (!raw.trim()) return "";
+  switch (kind) {
+    case "email": return sha256Hex(normalizeEmailKey(raw));
+    case "phone": { const e = phoneE164(raw); return e ? sha256Hex(e) : `u:${sha256Hex(norm(raw))}`; }
+    case "firstName": case "surname": return sha256Hex(norm(raw));
+    case "dob": { const d = digits(normalizeDob(raw)); return d.length === 8 ? sha256Hex(d) : `u:${sha256Hex(norm(raw))}`; }
+    case "admissionName": return `${sha256Hex(norm(raw))}|${sha256Hex(lastNameOf(raw))}`;
+  }
+}
+
+/** The phone's matching key: SHA-256 of "+1" and the last 10 digits, or null. A hash is its own key. (App: phone10.) */
+export function phoneKey(s: unknown): string | null {
+  if (isKeyHash(s)) return s;
+  if (isUnkeyed(s)) return null;
+  const d = digits(s).slice(-10);
+  return d.length === 10 ? sha256Hex(`+1${d}`) : null;
+}
+
+/** "hash(surname)|hash(YYYYMMDD)" or null: the secondary key when the phone is absent. (App: lastDobKey.) */
+export function lastDobHashKey(lastName: unknown, dob: unknown): string | null {
+  const last = isKeyHash(lastName) ? lastName : isUnkeyed(lastName) ? "" : String(lastName ?? "").trim().toLowerCase();
+  if (!last) return null;
+  if (isKeyHash(dob)) return `${isKeyHash(last) ? last : sha256Hex(last)}|${dob}`;
+  if (isUnkeyed(dob)) return null;
+  const d = digits(normalizeDob(dob));
+  return d.length === 8 ? `${isKeyHash(last) ? last : sha256Hex(last)}|${sha256Hex(d)}` : null;
+}
+
+/** Surname of a clear full name, or the surname hash of a scrubbed name pair. (App: lastNameOf.) */
+export function lastNameKeyOf(fullName: unknown): string {
+  const v = String(fullName ?? "").trim();
+  const keyed = v.match(/^[0-9a-f]{64}\|([0-9a-f]{64})$/);
+  if (keyed) return keyed[1]!;
+  if (/^[0-9a-f]{64}$/.test(v) || isUnkeyed(v)) return "";
+  return v.split(/\s+/).pop()?.toLowerCase() ?? "";
+}
+
+/** A key from older callers ("5135550142", "navarro|19800109") or already a hash key, as the hash key. */
+export function canonLastDobKey(k: string | null): string | null {
+  if (!k) return null;
+  const m = k.match(/^([^|]+)\|(\d{8})$/);
+  return m ? `${isKeyHash(m[1]) ? m[1] : sha256Hex(m[1]!)}|${sha256Hex(m[2]!)}` : k;
+}

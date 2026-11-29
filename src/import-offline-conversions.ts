@@ -3,7 +3,7 @@ import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { GoogleAdsApi } from "google-ads-api";
 import pg from "pg";
-import { phone10, lastDobKey, lastNameOf, parseSheetDate, ymd, isAdmittedStatus, reportUnrecognizedStatuses } from "./lead-keys.js";
+import { phone10, lastDobKey, lastNameOf, phoneKey, lastDobHashKey, lastNameKeyOf, parseSheetDate, ymd, isAdmittedStatus, reportUnrecognizedStatuses } from "./lead-keys.js";
 // One resolver, two callers: this job and import-och read the same tab and
 // must agree about who a row is about. It resolves each column from the
 // heading and, when the client has renamed one, from the data underneath.
@@ -13,7 +13,7 @@ import { accessToken, sheetsBase } from "./och-google.js";
 import { getAccessToken as dmToken, buildIngestBody, chunk, ingest, requestStatus, validationAllows, actionFault, tallyBatch, type DmRow, type DmDestination, type IngestTally } from "./ads/data-manager.js";
 // Enhanced conversions for leads (R25): hashed phone / email ride with each conversion when the gate allows.
 // Raw values and hashes stay in memory; only counts are logged or recorded.
-import { hashedIdentifiers, identifierGate, identifierCounts, identifierSummary, identifierRecord, identifierRecordKey, identifiersCleanWithin, CHECK_SAMPLE_MAX } from "./ads/user-identifiers.js";
+import { OCH_SLUG, hashedIdentifiers, identifierGate, identifierCounts, identifierSummary, identifierRecord, identifierRecordKey, identifiersCleanWithin, CHECK_SAMPLE_MAX } from "./ads/user-identifiers.js";
 
 /**
  * CLOSE-THE-LOOP: real admissions → Google Ads offline conversions.
@@ -159,11 +159,14 @@ async function main() {
         ORDER BY submitted_at DESC`,
       [args.clientSlug],
     );
+    // Handoff 150: OCH's stored identifiers are hashes, so its keys are hash keys on both sides of the match and the
+    // phone and email are never handed on as identifiers (enhanced conversions stay off for OCH). Other clients: as before.
+    const och = args.clientSlug === OCH_SLUG;
     const inquiries: Inquiry[] = inqRows.map((r) => ({
       gclid: r.gclid!.trim(),
-      phone10: phone10(r.phone),
-      email: r.email,
-      lastDob: lastDobKey(r.last_name, r.dob),
+      phone10: och ? phoneKey(r.phone) : phone10(r.phone),
+      email: och ? null : r.email,
+      lastDob: och ? lastDobHashKey(r.last_name, r.dob) : lastDobKey(r.last_name, r.dob),
       firstName: r.first_name,
       submittedAt: new Date(r.submitted_at),
     }));
@@ -227,8 +230,8 @@ async function main() {
       const name = (row[nameCol] ?? "").toString().trim();
       admissions.push({
         name,
-        phone10: phoneCol >= 0 ? phone10(row[phoneCol]) : null,
-        lastDob: dobCol >= 0 ? lastDobKey(lastNameOf(name), row[dobCol]) : null,
+        phone10: phoneCol >= 0 ? (och ? phoneKey(row[phoneCol]) : phone10(row[phoneCol])) : null,
+        lastDob: dobCol >= 0 ? (och ? lastDobHashKey(lastNameKeyOf(name), row[dobCol]) : lastDobKey(lastNameOf(name), row[dobCol])) : null,
         date,
       });
     }
@@ -244,7 +247,7 @@ async function main() {
       let by: "phone" | "name_dob" | null = null;
       if (a.phone10 && byPhone.has(a.phone10)) { inq = pickFor(byPhone.get(a.phone10), a.date); by = "phone"; }
       else if (a.lastDob && byNameDob.has(a.lastDob)) { inq = pickFor(byNameDob.get(a.lastDob), a.date); by = "name_dob"; }
-      if (inq && by) matches.push({ gclid: inq.gclid, date: a.date, matchedBy: by, name: a.name, contactPhone: a.phone10 ?? inq.phone10, contactEmail: inq.email });
+      if (inq && by) matches.push({ gclid: inq.gclid, date: a.date, matchedBy: by, name: a.name, contactPhone: och ? null : (a.phone10 ?? inq.phone10), contactEmail: och ? null : inq.email });
     }
     console.log(`Matched admissions ↔ ad clicks: ${matches.length}`);
     if (matches.length === 0) {
@@ -285,7 +288,7 @@ async function main() {
     }
 
     if (args.dryRun) {
-      for (const m of fresh.slice(0, 25)) console.log(`  ${ymd(m.date)} · ${m.name} · gclid=${m.gclid.slice(0, 12)}… · via ${m.matchedBy} · $${valueDollars.toLocaleString()}`);
+      for (const m of fresh.slice(0, 25)) console.log(`  ${ymd(m.date)} · ${och ? "(name withheld)" : m.name} · gclid=${m.gclid.slice(0, 12)}… · via ${m.matchedBy} · $${valueDollars.toLocaleString()}`);
       console.log("Dry run — no upload, nothing recorded.");
       return;
     }

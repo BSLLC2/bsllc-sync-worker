@@ -7,7 +7,8 @@
  */
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { phone10 } from "./lead-keys.js";
+import { phoneKey, hashIdentifier } from "./lead-keys.js";
+import { isOchSlug, scrubRecordName } from "./och-scrub.js";
 
 export type Bucket = "bsllc" | "other" | "manual" | "unknown";
 export type Stage = "open" | "won" | "lost" | "qualified" | "disqualified";
@@ -71,7 +72,7 @@ export async function loadWebInquiryIndex(c: pg.Client, clientSlug: string, sinc
     const hit: WebInquiryHit = { id: r.id, submittedAt: new Date(r.submitted_at).toISOString().slice(0, 10), gclid: r.gclid?.trim() || null };
     // First submission wins so the match points at the earliest lead we sent.
     if (email && !byEmail.has(email)) byEmail.set(email, hit);
-    const p = phone10(r.phone);
+    const p = phoneKey(r.phone); // hash-aware: an OCH row stores the hash (handoff 150); equal for clear values
     if (p && !byPhone.has(p)) byPhone.set(p, hit);
     if (hit.gclid && !byGclid.has(hit.gclid)) byGclid.set(hit.gclid, hit);
   }
@@ -81,8 +82,14 @@ export async function loadWebInquiryIndex(c: pg.Client, clientSlug: string, sinc
 export interface MatchResult { method: "email" | "phone" | "gclid"; hit: WebInquiryHit }
 /** Email, then phone, then gclid — the same trust order the OCH close-the-loop uses. */
 export function matchWebInquiry(idx: WebInquiryIndex, ident: { emails?: (string | null | undefined)[]; phones?: (string | null | undefined)[]; gclid?: string | null }): MatchResult | null {
-  for (const e of ident.emails ?? []) { const k = (e ?? "").trim().toLowerCase(); if (k && idx.byEmail.has(k)) return { method: "email", hit: idx.byEmail.get(k)! }; }
-  for (const p of ident.phones ?? []) { const k = phone10(p); if (k && idx.byPhone.has(k)) return { method: "phone", hit: idx.byPhone.get(k)! }; }
+  for (const e of ident.emails ?? []) {
+    const k = (e ?? "").trim().toLowerCase();
+    if (k && idx.byEmail.has(k)) return { method: "email", hit: idx.byEmail.get(k)! };
+    // An OCH enquiry stores the email's hash (handoff 150); no other client's row holds one, so this is a miss for them.
+    const kh = k ? hashIdentifier("email", k) : null;
+    if (kh && idx.byEmail.has(kh)) return { method: "email", hit: idx.byEmail.get(kh)! };
+  }
+  for (const p of ident.phones ?? []) { const k = phoneKey(p); if (k && idx.byPhone.has(k)) return { method: "phone", hit: idx.byPhone.get(k)! }; }
   const g = ident.gclid?.trim();
   if (g && idx.byGclid.has(g)) return { method: "gclid", hit: idx.byGclid.get(g)! };
   return null;
@@ -280,7 +287,7 @@ export async function writeAttributions(c: pg.Client, clientId: string, crm: "d3
          web_inquiry_at = EXCLUDED.web_inquiry_at, gclid = EXCLUDED.gclid, stage = EXCLUDED.stage, won_on = EXCLUDED.won_on,
          value_cents = EXCLUDED.value_cents, is_sample = EXCLUDED.is_sample,
          sample_suspect = EXCLUDED.sample_suspect, sample_reason = EXCLUDED.sample_reason, synced_at = now()`,
-      [randomUUID(), r.clientId, r.clientSlug, r.crm, r.recordType, r.recordId, r.recordName, r.recordCreatedOn, r.sourceValue, r.bucket,
+      [randomUUID(), r.clientId, r.clientSlug, r.crm, r.recordType, r.recordId, isOchSlug(r.clientSlug) ? scrubRecordName(r.recordCreatedOn, r.recordId) : r.recordName, r.recordCreatedOn, r.sourceValue, r.bucket,
         r.matchMethod, r.webInquiryId, r.webInquiryAt, r.gclid, r.stage, r.wonOn, r.valueCents, r.isSample, r.sampleSuspect, r.sampleReason],
     );
     upserted++;

@@ -1,8 +1,9 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
 import pg from "pg";
+import { scrubAdmissionRecord } from "./och-scrub.js";
 import { runDashboardSync, type SyncEntry, type AdmissionRecord } from "./emit.js";
-import { phone10, lastDobKey, lastNameOf, parseSheetDate, ym as ymOf, isAdmittedStatus, reportUnrecognizedStatuses } from "./lead-keys.js";
+import { phoneKey, lastDobHashKey, lastNameKeyOf, parseSheetDate, ym as ymOf, isAdmittedStatus, reportUnrecognizedStatuses } from "./lead-keys.js";
 // The rescue: an admission intake labelled with a word our list does not
 // know can still be ours if a lead we captured carries the same phone (or
 // surname + DOB). It is the only path that catches those, so it is pure and
@@ -347,8 +348,8 @@ async function main() {
         for (const c of [...inquiryCols, ...dateCols]) { enquiredOn = parseSheetDate(row[c]); if (enquiredOn) break; }
         const known = enquiredOn
           ? matchAdmission(leadIndex, {
-              phone: phoneCol >= 0 ? phone10(row[phoneCol]) : null,
-              lastDob: nameCol >= 0 && dobCol >= 0 ? lastDobKey(lastNameOf(row[nameCol]), row[dobCol]) : null,
+              phone: phoneCol >= 0 ? phoneKey(row[phoneCol]) : null,
+              lastDob: nameCol >= 0 && dobCol >= 0 ? lastDobHashKey(lastNameKeyOf(row[nameCol]), row[dobCol]) : null,
             }, enquiredOn).known
           : null;
         if (known?.id) {
@@ -387,8 +388,8 @@ async function main() {
     // gives up on: a row the text already claims still deserves to say whether
     // we hold the lead behind it, and the readout prints it.
     const verdict = matchAdmission(leadIndex, {
-      phone: phoneCol >= 0 ? phone10(row[phoneCol]) : null,
-      lastDob: nameCol >= 0 && dobCol >= 0 ? lastDobKey(lastNameOf(row[nameCol]), row[dobCol]) : null,
+      phone: phoneCol >= 0 ? phoneKey(row[phoneCol]) : null,
+      lastDob: nameCol >= 0 && dobCol >= 0 ? lastDobHashKey(lastNameKeyOf(row[nameCol]), row[dobCol]) : null,
     }, admittedOn);
     const webInquiryMatch = !referentSaysYes && !!verdict.attributing;
     const webInquiryMatchVia = webInquiryMatch ? verdict.via : null;
@@ -420,7 +421,7 @@ async function main() {
         lead: leadLine(verdict),
       });
     }
-    admissionRecords.push({
+    admissionRecords.push(scrubAdmissionRecord({
       client_id: args.client,
       admitted_on: admittedOn.toISOString().slice(0, 10),
       name: nameCol >= 0 ? (row[nameCol] ?? "").toString().trim() || null : null,
@@ -429,7 +430,7 @@ async function main() {
       referent: ref === "(blank)" ? null : ref,
       attributable,
       attribution_source: referentSaysYes ? "referent" : webInquiryMatchedGclid ? "web_inquiry_gclid" : webInquiryMatchVia,
-    });
+    }));
   }
 
   const months = [...byMonth.keys()].sort();

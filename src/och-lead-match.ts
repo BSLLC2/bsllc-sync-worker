@@ -24,7 +24,7 @@
  *                 all" deserves a real answer instead of a dash that also
  *                 means "we have never heard of them".
  */
-import { phone10, lastDobKey } from "./lead-keys.js";
+import { phoneKey, lastDobHashKey, canonLastDobKey } from "./lead-keys.js";
 import { provenanceOf } from "./lead-provenance.js";
 
 /**
@@ -86,9 +86,9 @@ export interface LeadIndex {
 
 const emptyKeyed = (): Keyed => ({ byPhone: new Map(), byLastDob: new Map() });
 function add(into: Keyed, row: LeadRow, lead: Lead): void {
-  const p = phone10(row.phone);
+  const p = phoneKey(row.phone);
   if (p) into.byPhone.set(p, [...(into.byPhone.get(p) ?? []), lead]);
-  const ld = lastDobKey(row.lastName, row.dob);
+  const ld = lastDobHashKey(row.lastName, row.dob);
   if (ld) into.byLastDob.set(ld, [...(into.byLastDob.get(ld) ?? []), lead]);
 }
 
@@ -150,10 +150,14 @@ export interface LeadVerdict {
 
 /** Match one admission against the index: phone first, then lastname+DOB. */
 export function matchAdmission(index: LeadIndex, keys: { phone: string | null; lastDob: string | null }, admittedOn: Date): LeadVerdict {
+  // Handoff 150: the index holds hash keys. A key from a clear value (or an older caller's
+  // "surname|YYYYMMDD") is turned into the same hash key; a hash passes through unchanged.
+  const phone = phoneKey(keys.phone);
+  const lastDob = canonLastDobKey(keys.lastDob);
   const pick = (k: Keyed): { lead: Lead | null; via: MatchVia } => {
-    const byPhone = keys.phone ? leadWithin(k.byPhone.get(keys.phone), admittedOn) : null;
+    const byPhone = phone ? leadWithin(k.byPhone.get(phone), admittedOn) : null;
     if (byPhone) return { lead: byPhone, via: "web_inquiry_phone" };
-    const byDob = keys.lastDob ? leadWithin(k.byLastDob.get(keys.lastDob), admittedOn) : null;
+    const byDob = lastDob ? leadWithin(k.byLastDob.get(lastDob), admittedOn) : null;
     return byDob ? { lead: byDob, via: "web_inquiry_dob" } : { lead: null, via: null };
   };
   const attributing = pick(index.attributing);

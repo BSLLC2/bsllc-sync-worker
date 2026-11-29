@@ -2,7 +2,8 @@
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { normalizeDob, phone10 } from "./lead-keys.js";
+import { normalizeDob, phone10, hashIdentifier } from "./lead-keys.js";
+import { isOchSlug, scrubInquiryIdentity } from "./och-scrub.js";
 import { ochSheetId } from "./och-sheet-target.js";
 import { accessToken, sheetsBase, sheetsFetch } from "./och-google.js";
 
@@ -205,7 +206,7 @@ async function main() {
 
   if (args.dryRun) {
     for (const p of parsed.slice(0, 20)) {
-      console.log(`  ${p.submittedAt?.toISOString().slice(0, 10) ?? "?"} · ${p.email ?? "(no email)"} · gclid=${p.gclid ? "yes" : "no"} · ${p.utmSource ?? "-"}/${p.utmCampaign ?? "-"}`);
+      console.log(`  ${p.submittedAt?.toISOString().slice(0, 10) ?? "?"} · ${isOchSlug(args.client) ? (p.email ? "(email on file)" : "(no email)") : (p.email ?? "(no email)")} · gclid=${p.gclid ? "yes" : "no"} · ${p.utmSource ?? "-"}/${p.utmCampaign ?? "-"}`);
     }
     if (parsed.length > 20) console.log(`  … and ${parsed.length - 20} more`);
     console.log("Dry run — no rows written.");
@@ -224,6 +225,11 @@ async function main() {
       // email — or same phone when the row has no email — with the same gclid.
       const emailKey = p.email?.trim().toLowerCase() || null;
       const phoneKey = phone10(p.phone);
+      // Handoff 150: OCH identifiers are written as their hash; the duplicate check compares hashes too.
+      const och = isOchSlug(args.client);
+      const w = och ? scrubInquiryIdentity({ firstName: p.firstName, lastName: p.lastName, email: p.email, phone: p.phone, dob: p.dob }) : null;
+      const emailHash = och ? hashIdentifier("email", p.email) || null : null;
+      const phoneHash = och ? hashIdentifier("phone", p.phone) || null : null;
       const res = await client.query(
         `INSERT INTO web_inquiries
            (id, client_slug, first_name, last_name, email, phone, dob, gclid,
@@ -237,13 +243,14 @@ async function main() {
                  ($16::text IS NOT NULL AND lower(coalesce(w.email, '')) = $16::text)
                  OR ($16::text IS NULL AND $17::text IS NOT NULL
                      AND right(regexp_replace(coalesce(w.phone, ''), '[^0-9]', '', 'g'), 10) = $17::text)
+                 OR ($16::text IS NULL AND $18::text IS NOT NULL AND w.phone = $18::text)
                )
           )`,
         [
-          randomUUID(), args.client, p.firstName, p.lastName, p.email, p.phone, p.dob, p.gclid,
+          randomUUID(), args.client, w ? w.firstName : p.firstName, w ? w.lastName : p.lastName, w ? w.email : p.email, w ? w.phone : p.phone, w ? w.dob : p.dob, p.gclid,
           p.utmSource, p.utmMedium, p.utmCampaign, p.utmContent, p.utmTerm,
-          JSON.stringify({ source: "sheet:Web Inquiries" }), p.submittedAt,
-          emailKey, phoneKey,
+          och ? null : JSON.stringify({ source: "sheet:Web Inquiries" }), p.submittedAt,
+          och ? emailHash : emailKey, och ? null : phoneKey, phoneHash,
         ],
       );
       if (res.rowCount && res.rowCount > 0) inserted++;
