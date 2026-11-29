@@ -1,5 +1,6 @@
 #!/usr/bin/env tsx
 import { safeReplyTo } from "./reply-to";
+import { splitMorningHtml } from "./morning-html";
 import "dotenv/config";
 import pg from "pg";
 import { JWT } from "google-auth-library";
@@ -53,13 +54,16 @@ function encodeHeaderWord(s: string): string {
 }
 
 /** RFC822 with an HTML part (links clickable) + a plain-text fallback. */
-function buildEmail(to: string, toName: string | null, subject: string, body: string, ccEmail: string | null, replyTo: string | null = null): string {
+export function buildEmail(to: string, toName: string | null, subject: string, rawBody: string, ccEmail: string | null, replyTo: string | null = null): string {
+  // The morning report carries its own styled HTML after a marker line; the
+  // text part stays the plain-text report (morning-html.ts).
+  const { text: body, rich } = splitMorningHtml(rawBody);
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   // Turn bare URLs into links and newlines into <br> for the HTML part.
   const htmlBody = esc(body)
     .replace(/(https?:\/\/[^\s]+)/g, '<a href="$1">$1</a>')
     .replace(/\n/g, "<br>");
-  const html =
+  const html = rich ??
     `<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:560px;margin:0 auto;color:#111;font-size:15px;line-height:1.5">${htmlBody}</div>`;
   const boundary = "bsllc_" + Math.abs(hash(subject + to)).toString(36);
   const toHeader = toName ? `${encodeHeaderWord(toName)} <${to}>` : to;
@@ -125,4 +129,4 @@ async function main() {
     await c.end();
   }
 }
-main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });
+if (process.argv[1] && /send-outbound-emails\.ts$/.test(process.argv[1])) main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });

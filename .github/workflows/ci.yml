@@ -98,6 +98,8 @@ jobs:
         run: npm run verify-och-import
       - name: OCH attribution guard
         run: npm run verify-och-attribution
+      - name: Morning report HTML guard
+        run: npm run verify-morning-html
       - name: OCH sheet connection guard
         run: npm run verify-och-sheet
       - name: Data Manager request builder
