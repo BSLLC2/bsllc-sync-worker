@@ -10,6 +10,7 @@ import { phone10, lastDobKey, lastNameOf, hashIdentifier, parseSheetDate, ym as 
 import { buildLeadIndex, matchAdmission, leadLine, MATCH_WINDOW_DAYS, type LeadIndex } from "./och-lead-match.js";
 import { findHeaderRow, resolveAdmissionColumns, describeColumns, contentResolvedNote, type AdmissionColumns } from "./och-sheet-columns.js";
 import { backfillExclusionLine } from "./lead-provenance.js";
+import { findNotesCol, intakeReasonRecord, onePerInquiry, type IntakeReasonRecord } from "./och-intake-reasons.js";
 import { isAttributable, referentVerdict } from "./och-attribution.js";
 import { ochSheetId, pickAdmissionTab, boardRange, rowsCapped, ROW_LIMIT } from "./och-sheet-target.js";
 import { accessToken, sheetsBase, sheetsFetch } from "./och-google.js";
@@ -46,12 +47,12 @@ async function loadLeadIndex(databaseUrl: string, clientSlug: string): Promise<L
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    const { rows } = await client.query<{ phone: string | null; dob: string | null; last_name: string | null; gclid: string | null; utm_source: string | null; utm_medium: string | null; raw_json: string | null; submitted_at: Date; call_tracking_label: string | null; form_name: string | null }>(
-      `SELECT phone, dob, last_name, gclid, utm_source, utm_medium, raw_json, submitted_at, call_tracking_label, form_name FROM web_inquiries WHERE client_slug = $1`,
+    const { rows } = await client.query<{ id: string; phone: string | null; dob: string | null; last_name: string | null; gclid: string | null; utm_source: string | null; utm_medium: string | null; raw_json: string | null; submitted_at: Date; call_tracking_label: string | null; form_name: string | null }>(
+      `SELECT id, phone, dob, last_name, gclid, utm_source, utm_medium, raw_json, submitted_at, call_tracking_label, form_name FROM web_inquiries WHERE client_slug = $1`,
       [clientSlug],
     );
     const index = buildLeadIndex(rows.map((r) => ({
-      phone: r.phone, dob: r.dob, lastName: r.last_name, gclid: r.gclid,
+      id: r.id, phone: r.phone, dob: r.dob, lastName: r.last_name, gclid: r.gclid,
       utmSource: r.utm_source, utmMedium: r.utm_medium, rawJson: r.raw_json,
       submittedAt: new Date(r.submitted_at),
       callLabel: `${r.call_tracking_label ?? ""} ${(r.form_name ?? "").replace(/^phone:/i, "")}`.trim() || null, isCall: /^phone:/i.test(r.form_name ?? ""),
@@ -300,6 +301,14 @@ async function main() {
   // identifies a row: name/phone/dob/referent, no clinical detail.
   const admissionRecords: AdmissionRecord[] = [];
 
+  // Intake notes -> a reason code per web enquiry that did not admit (handoff
+  // 147). PATIENT DATA: the note is read inside the loop below, classified and
+  // dropped. It is never stored, logged or printed; only the code leaves, and
+  // log lines carry the tab and counts only.
+  const notesCol = findNotesCol(header);
+  const intakeReasons: IntakeReasonRecord[] = [];
+  let notMatchedToEnquiry = 0;
+
   const byMonth = new Map<string, { total: number; attributable: number }>();
   // The current, still-open month's count — provisional, shown separately
   // from byMonth so the board's trusted month-over-month history never
@@ -332,6 +341,21 @@ async function main() {
     const row = rows[r] ?? [];
     if (!row.some((c) => c && c.toString().trim())) continue; // blank row
     if (!isAdmitted(row[statusCol], hasStatusCol)) {
+      if (notesCol >= 0) {
+        // Date the enquiry by Inquiry Received, else the board's date columns.
+        let enquiredOn: Date | null = null;
+        for (const c of [...inquiryCols, ...dateCols]) { enquiredOn = parseSheetDate(row[c]); if (enquiredOn) break; }
+        const known = enquiredOn
+          ? matchAdmission(leadIndex, {
+              phone: phoneCol >= 0 ? phone10(row[phoneCol]) : null,
+              lastDob: nameCol >= 0 && dobCol >= 0 ? lastDobKey(lastNameOf(row[nameCol]), row[dobCol]) : null,
+            }, enquiredOn).known
+          : null;
+        if (known?.id) {
+          const rec = intakeReasonRecord(args.client, known.id, row[notesCol]);
+          if (rec) intakeReasons.push(rec);
+        } else notMatchedToEnquiry++;
+      }
       if (debugMonth) {
         let d: Date | null = null;
         for (const dc of dateCols) { d = parseSheetDate(row[dc]); if (d) break; }
@@ -552,7 +576,12 @@ async function main() {
     if (purged > 0) console.log(`Purged ${purged} stale future-dated manual snapshot row(s).`);
   }
 
-  const code = runDashboardSync({ databaseUrl, dashboardDir }, syncs, { dryRun: args.dryRun }, admissionRecords);
+  // Counts and the tab only: never a note, a code per person, or a row.
+  const reasonsOut = onePerInquiry(intakeReasons);
+  if (notesCol < 0) console.log(`Intake reasons: could not read. Tab "${tab}" has no notes column; none sent.`);
+  else console.log(`Intake reasons: ${reasonsOut.length} enquir${reasonsOut.length === 1 ? "y" : "ies"} given a reason code from tab "${tab}" (${notMatchedToEnquiry} not-admitted row(s) matched no web enquiry).`);
+
+  const code = runDashboardSync({ databaseUrl, dashboardDir }, syncs, { dryRun: args.dryRun }, admissionRecords, undefined, reasonsOut);
   process.exit(code);
 }
 

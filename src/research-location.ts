@@ -103,10 +103,18 @@ function tidyCity(city: string): string {
   return city.toLowerCase().replace(/(^|[\s\-'.])([a-z])/g, (_m, pre: string, ch: string) => pre + ch.toUpperCase());
 }
 
+const PLACEHOLDER_PARTS = new Set(["city", "state", "town", "your city", "your state", "city name", "state name"]);
+
+/** A form's own example text ("CITY,State,United States") saved as if it were a place. */
+export function isPlaceholderPlace(raw: string | null | undefined): boolean {
+  return cleanParts(raw ?? "").some((p) => PLACEHOLDER_PARTS.has(p.toLowerCase()));
+}
+
 /** Read a place the way a person writes it. Null where nothing was written. */
 export function parsePlace(raw: string | null | undefined): ParsedPlace | null {
   const parts = cleanParts(raw ?? "");
   if (parts.length === 0) return null;
+  if (isPlaceholderPlace(raw)) return { kind: "ambiguous", raw: parts.join(", ") };
   const text = parts.join(", ");
   let sawCountry = false;
   if (COUNTRY_WORDS.has(parts[parts.length - 1]!.toLowerCase())) {

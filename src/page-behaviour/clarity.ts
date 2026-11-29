@@ -65,7 +65,13 @@ const urlOf = (o: Info): string | null => {
 const metricNamed = (all: Metric[], name: string): Info[] =>
   all.find((m) => String(m.metricName ?? "").toLowerCase() === name.toLowerCase())?.information ?? [];
 
-export interface ClarityParsed { rows: ClarityDayOut[]; urlsSeen: number; capped: boolean }
+export interface ClarityParsed { rows: ClarityDayOut[]; urlsSeen: number; capped: boolean; /** The sites the project's pages belong to, most pages first. Lets the dashboard tell a silent tag from a project on the wrong site. */ hosts: Array<{ host: string; pages: number }> }
+
+/** `hosts=a.com:12,b.com:3`, the form the dashboard reads out of the run's detail. */
+export function hostsDetail(hosts: ReadonlyArray<{ host: string; pages: number }>): string | null {
+  return hosts.length ? `hosts=${hosts.slice(0, 5).map((h) => `${h.host}:${h.pages}`).join(",")}` : null;
+}
+const hostOfUrl = (u: string): string | null => { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, "") || null; } catch { return null; } };
 
 /** A day's export to one row per page. A page is a row only if the traffic metric lists it. */
 export function parseClarity(json: unknown, day: string): ClarityParsed {
@@ -106,7 +112,10 @@ export function parseClarity(json: unknown, day: string): ClarityParsed {
     const u = urlOf(info); if (!u || !listed.has(normPath(u))) continue;
     row(normPath(u)).engagementSeconds = num(find(info, "activeTime", "totalTime"));
   }
-  return { rows: Array.from(by.values()), urlsSeen: traffic.length, capped: traffic.length >= CLARITY_ROW_LIMIT };
+  const hostCount = new Map<string, number>();
+  for (const t of traffic) { const u = urlOf(t); const h = u ? hostOfUrl(u) : null; if (h) hostCount.set(h, (hostCount.get(h) ?? 0) + 1); }
+  const hosts = Array.from(hostCount.entries()).map(([host, pages]) => ({ host, pages })).sort((a, b) => b.pages - a.pages);
+  return { rows: Array.from(by.values()), urlsSeen: traffic.length, capped: traffic.length >= CLARITY_ROW_LIMIT, hosts };
 }
 
 export async function readClarity(f: FetchLike, token: string, day: string): Promise<ClarityParsed> {
