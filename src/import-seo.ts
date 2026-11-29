@@ -6,6 +6,7 @@ import pg from "pg";
 import { runDashboardSync, type SyncEntry } from "./emit.js";
 import { credsFromEnv, serpRanks, type SerpTask, type SerpResult } from "./dataforseo.js";
 import { serpTableExists, writeSerpCapture } from "./serp-results.js";
+import { blindCheck, mostFailed } from "./rank-check-health.js";
 
 /**
  * Weekly SEO rank tracking via DataForSEO's SERP API. Reads each client's
@@ -48,6 +49,7 @@ async function main() {
   const c = new pg.Client({ connectionString: databaseUrl });
   await c.connect();
   const syncs: SyncEntry[] = [];
+  const redLines: string[] = [];
   try {
     // The ranking address is kept only where the app's schema has the column
     // (v240). The weekly rank pull must never fail because a deploy order was
@@ -66,7 +68,7 @@ async function main() {
     const hasSerpTable = await serpTableExists(c);
     if (!hasSerpTable) console.log("· seo_serp_results does not exist yet; the top results are not kept");
     const clients = (await c.query<ClientRow>(
-      `SELECT id, name, seo_domain, seo_location FROM clients WHERE seo_domain IS NOT NULL AND btrim(seo_domain) <> ''`,
+      `SELECT id, name, seo_domain, seo_location FROM clients WHERE seo_domain IS NOT NULL AND btrim(seo_domain) <> '' AND status <> 'churned' AND coalesce(is_internal, false) = false`,
     )).rows;
 
     // A client with tracked keywords and no website is never pulled, and used to
@@ -75,7 +77,7 @@ async function main() {
     const noSite = (await c.query<{ id: string; name: string; n: number }>(
       `SELECT c.id, c.name, count(t.id)::int AS n
          FROM clients c JOIN seo_targets t ON t.client_id = c.id AND t.active = true
-        WHERE c.seo_domain IS NULL OR btrim(c.seo_domain) = ''
+        WHERE (c.seo_domain IS NULL OR btrim(c.seo_domain) = '') AND c.status <> 'churned'
         GROUP BY c.id, c.name ORDER BY c.name`,
     )).rows;
     for (const x of noSite) {
@@ -192,6 +194,12 @@ async function main() {
       const coreResults = results.filter((_, i) => targets[i]?.report_status !== "baseline");
       const skippedBaseline = results.length - coreResults.length;
 
+      // A check can finish and still have read nothing. Say so in the log, on the sync and on the job's heartbeat, so it is never a green week.
+      const failedShare = mostFailed(results);
+      if (failedShare) redLines.push(`${slug}: ${failedShare}`);
+      const blind = blindCheck(domain, results);
+      if (blind) { redLines.push(`${slug}: ${blind}`); console.log(`! ${slug}: ${blind}`); }
+
       const tracked = coreResults.length;
       const ranked = coreResults.filter((r) => r.rank != null);
       const okErrors = coreResults.filter((r) => r.error).length;
@@ -207,7 +215,7 @@ async function main() {
       syncs.push({
         ...base,
         data_state: "live",
-        error_message: okErrors ? `${okErrors}/${tracked} keyword(s) errored` : null,
+        error_message: blind ?? (okErrors ? `${okErrors}/${tracked} keyword(s) errored` : null),
         metrics: {
           "seo.keywords_tracked": tracked,
           "seo.keywords_ranked": ranked.length,
@@ -229,6 +237,8 @@ async function main() {
 
   if (!syncs.length) { console.log("No clients with SEO targets — nothing to sync."); return; }
   const code = runDashboardSync({ dashboardDir, databaseUrl }, syncs, { dryRun });
+  // The positions are kept either way. The run itself is red when a book's checks mostly failed or found no site, so the heartbeat says so.
+  if (redLines.length) { console.error(`Position checks need a look:\n${redLines.join("\n")}`); process.exit(code || 1); }
   process.exit(code);
 }
 
