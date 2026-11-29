@@ -234,8 +234,8 @@ console.log("\n5. --debug-month prints the month a person has to answer for");
   ok("  …and the count of Referents the rule does not recognise", /does not recognise/.test(block));
   ok("nobody is named and no date of birth is printed",
     !/d\.name|admitted_on.*name/.test(block) && !/\bdob\b/.test(block));
-  ok("phone numbers print as the last four digits only",
-    /const last4 = /.test(importer) && /phone: phoneCol >= 0 \? last4\(/.test(importer));
+  ok("no phone number, not even its last four digits, is printed (handoff 150)",
+    !/last4/.test(importer) && /phone: "—"/.test(importer));
 }
 
 // ── 6. A hand-typed row is a lead, never a channel ──────────────────────────

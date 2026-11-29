@@ -131,8 +131,8 @@ function isAdmitted(cell: string | undefined): boolean {
   return isAdmittedStatus(cell, unrecognizedStatuses); // shared with import-och
 }
 
-interface Inquiry { gclid: string; phone10: string | null; email: string | null; lastDob: string | null; firstName: string | null; submittedAt: Date; }
-interface Admission { name: string; phone10: string | null; lastDob: string | null; date: Date; }
+interface Inquiry { gclid: string; phone10: string | null; phone: string | null; email: string | null; lastDob: string | null; firstName: string | null; submittedAt: Date; }
+interface Admission { name: string; phone10: string | null; phone: string | null; lastDob: string | null; date: Date; }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -162,6 +162,7 @@ async function main() {
     const inquiries: Inquiry[] = inqRows.map((r) => ({
       gclid: r.gclid!.trim(),
       phone10: phone10(r.phone),
+      phone: r.phone, // clear only for a client not yet scrambled; hashedIdentifiers() ignores a scrambled value
       email: r.email,
       lastDob: lastDobKey(r.last_name, r.dob),
       firstName: r.first_name,
@@ -228,6 +229,7 @@ async function main() {
       admissions.push({
         name,
         phone10: phoneCol >= 0 ? phone10(row[phoneCol]) : null,
+        phone: phoneCol >= 0 ? (row[phoneCol] ?? "").toString() : null,
         lastDob: dobCol >= 0 ? lastDobKey(lastNameOf(name), row[dobCol]) : null,
         date,
       });
@@ -244,7 +246,7 @@ async function main() {
       let by: "phone" | "name_dob" | null = null;
       if (a.phone10 && byPhone.has(a.phone10)) { inq = pickFor(byPhone.get(a.phone10), a.date); by = "phone"; }
       else if (a.lastDob && byNameDob.has(a.lastDob)) { inq = pickFor(byNameDob.get(a.lastDob), a.date); by = "name_dob"; }
-      if (inq && by) matches.push({ gclid: inq.gclid, date: a.date, matchedBy: by, name: a.name, contactPhone: a.phone10 ?? inq.phone10, contactEmail: inq.email });
+      if (inq && by) matches.push({ gclid: inq.gclid, date: a.date, matchedBy: by, name: a.name, contactPhone: a.phone10 ? a.phone : inq.phone, contactEmail: inq.email });
     }
     console.log(`Matched admissions ↔ ad clicks: ${matches.length}`);
     if (matches.length === 0) {

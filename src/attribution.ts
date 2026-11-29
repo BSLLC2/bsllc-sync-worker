@@ -8,6 +8,8 @@
 import pg from "pg";
 import { randomUUID } from "node:crypto";
 import { phone10 } from "./lead-keys.js";
+import { hashIdentifier, isScrubbed, scrubLabel } from "./identifier-hash.js";
+import { OCH_SLUG } from "./ads/user-identifiers.js";
 
 export type Bucket = "bsllc" | "other" | "manual" | "unknown";
 export type Stage = "open" | "won" | "lost" | "qualified" | "disqualified";
@@ -71,6 +73,7 @@ export async function loadWebInquiryIndex(c: pg.Client, clientSlug: string, sinc
     const hit: WebInquiryHit = { id: r.id, submittedAt: new Date(r.submitted_at).toISOString().slice(0, 10), gclid: r.gclid?.trim() || null };
     // First submission wins so the match points at the earliest lead we sent.
     if (email && !byEmail.has(email)) byEmail.set(email, hit);
+    // An OCH row stores the email already scrambled (64 hex): a clear email from a CRM is looked up by its hash too (matchWebInquiry).
     const p = phone10(r.phone);
     if (p && !byPhone.has(p)) byPhone.set(p, hit);
     if (hit.gclid && !byGclid.has(hit.gclid)) byGclid.set(hit.gclid, hit);
@@ -81,7 +84,12 @@ export async function loadWebInquiryIndex(c: pg.Client, clientSlug: string, sinc
 export interface MatchResult { method: "email" | "phone" | "gclid"; hit: WebInquiryHit }
 /** Email, then phone, then gclid — the same trust order the OCH close-the-loop uses. */
 export function matchWebInquiry(idx: WebInquiryIndex, ident: { emails?: (string | null | undefined)[]; phones?: (string | null | undefined)[]; gclid?: string | null }): MatchResult | null {
-  for (const e of ident.emails ?? []) { const k = (e ?? "").trim().toLowerCase(); if (k && idx.byEmail.has(k)) return { method: "email", hit: idx.byEmail.get(k)! }; }
+  for (const e of ident.emails ?? []) {
+    const k = (e ?? "").trim().toLowerCase();
+    if (k && idx.byEmail.has(k)) return { method: "email", hit: idx.byEmail.get(k)! };
+    const h = k ? hashIdentifier("email", k) : null;
+    if (h && h !== k && idx.byEmail.has(h)) return { method: "email", hit: idx.byEmail.get(h)! };
+  }
   for (const p of ident.phones ?? []) { const k = phone10(p); if (k && idx.byPhone.has(k)) return { method: "phone", hit: idx.byPhone.get(k)! }; }
   const g = ident.gclid?.trim();
   if (g && idx.byGclid.has(g)) return { method: "gclid", hit: idx.byGclid.get(g)! };
@@ -270,6 +278,8 @@ export async function ensureLeadAttributionsTable(c: pg.Client): Promise<void> {
 export async function writeAttributions(c: pg.Client, clientId: string, crm: "d365" | "hubspot", rows: AttributionRow[]): Promise<{ upserted: number; removed: number }> {
   let upserted = 0;
   for (const r of rows) {
+    // OCH (handoff 150): a record is stored under a label, never under the person's name.
+    const recordName = r.clientSlug === OCH_SLUG && r.recordName && !isScrubbed(r.recordName) ? scrubLabel("Record", r.recordCreatedOn, r.recordId) : r.recordName;
     await c.query(
       `INSERT INTO lead_attributions (id, client_id, client_slug, crm, record_type, record_id, record_name, record_created_on, source_value, bucket,
          match_method, web_inquiry_id, web_inquiry_at, gclid, stage, won_on, value_cents, is_sample, sample_suspect, sample_reason, synced_at)
@@ -280,7 +290,7 @@ export async function writeAttributions(c: pg.Client, clientId: string, crm: "d3
          web_inquiry_at = EXCLUDED.web_inquiry_at, gclid = EXCLUDED.gclid, stage = EXCLUDED.stage, won_on = EXCLUDED.won_on,
          value_cents = EXCLUDED.value_cents, is_sample = EXCLUDED.is_sample,
          sample_suspect = EXCLUDED.sample_suspect, sample_reason = EXCLUDED.sample_reason, synced_at = now()`,
-      [randomUUID(), r.clientId, r.clientSlug, r.crm, r.recordType, r.recordId, r.recordName, r.recordCreatedOn, r.sourceValue, r.bucket,
+      [randomUUID(), r.clientId, r.clientSlug, r.crm, r.recordType, r.recordId, recordName, r.recordCreatedOn, r.sourceValue, r.bucket,
         r.matchMethod, r.webInquiryId, r.webInquiryAt, r.gclid, r.stage, r.wonOn, r.valueCents, r.isSample, r.sampleSuspect, r.sampleReason],
     );
     upserted++;
