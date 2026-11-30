@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
-import { writeFileSync, mkdtempSync } from "node:fs";
+import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -318,15 +318,100 @@ export async function fetchQuery(token: string, mailbox: string, q: string, cap:
   return { messages: out, capped: false };
 }
 
-async function fetchMailbox(token: string, mailbox: string, days: number): Promise<FetchedMessage[]> {
-  const out: FetchedMessage[] = [];
-  const seen = new Set<string>();
-  for (const w of windowQueries(days)) {
-    const { messages, capped } = await fetchQuery(token, mailbox, w.q);
-    if (capped) console.warn(`  ${mailbox}: window ${w.label} hit the ${MAX_PER_WINDOW}-message cap — narrow the window or raise MAX_PER_WINDOW; some messages in that window were NOT fetched.`);
-    for (const m of messages) if (!seen.has(m.id)) { seen.add(m.id); out.push(m); }
+/** One day (or the one short window) across every mailbox that has a query for it. */
+export interface Batch { label: string; items: Array<{ mailbox: string; q: string }> }
+
+/**
+ * Group per-mailbox queries by window label, oldest-first order of first
+ * appearance kept. A first-seen mailbox asks for a wider window than the
+ * rest; its extra days simply become batches of their own. Pure.
+ */
+export function planBatches(perMailbox: Array<{ mailbox: string; queries: Array<{ label: string; q: string }> }>): Batch[] {
+  const byLabel = new Map<string, Batch>();
+  for (const { mailbox, queries } of perMailbox) {
+    for (const w of queries) {
+      let b = byLabel.get(w.label);
+      if (!b) { b = { label: w.label, items: [] }; byLabel.set(w.label, b); }
+      b.items.push({ mailbox, q: w.q });
+    }
   }
-  return out;
+  return [...byLabel.values()];
+}
+
+/** Counts read off one dashboard run. Never holds a body or an address. */
+export interface DayCounts { logged: number; byContact: number; byCompany: number; unmatched: number }
+
+/**
+ * Read the counts out of the dashboard importer's stdout. Only numbers are
+ * kept: `--verbose` lines carry addresses and subjects, so they are counted
+ * (contact=<id> vs company-only) and dropped, never printed or stored.
+ */
+export function parseImportCounts(stdout: string): DayCounts {
+  const c: DayCounts = { logged: 0, byContact: 0, byCompany: 0, unmatched: 0 };
+  for (const line of stdout.split("\n")) {
+    const m = /^\s+log\s.*\scontact=(\S+)\scompany=(\S+)/.exec(line);
+    if (m) { c.logged++; if (m[1] !== "-") c.byContact++; else if (m[2] !== "-") c.byCompany++; continue; }
+    const u = /^email-import[^:]*:.*?(\d+) unmatched/.exec(line);
+    if (u) c.unmatched = Number(u[1]);
+  }
+  return c;
+}
+
+export function dayLine(label: string, mailboxes: number, messages: number, c: DayCounts | null): string {
+  const tail = c ? `matched by contact ${c.byContact} · matched by company ${c.byCompany} · unmatched ${c.unmatched}` : "not imported";
+  return `  day ${label} · ${mailboxes} mailbox(es) · ${messages} messages · ${tail}`;
+}
+
+export interface BatchDeps {
+  /** Fetch one mailbox for one window. May throw (mailbox unreadable). */
+  fetchWindow(mailbox: string, q: string, label: string): Promise<FetchedMessage[]>;
+  /** Write/sync ONE batch and return its counts. Throws to stop the run. */
+  importBatch(messages: FetchedMessage[], label: string): Promise<DayCounts | null>;
+  onUnreadable(mailbox: string, e: unknown): void;
+  log(line: string): void;
+}
+
+/**
+ * The run loop. Memory stays flat because exactly one batch is alive at a
+ * time: fetch the day across mailboxes, hand it on, print its line, let go.
+ * Returns the mailboxes that were read cleanly all the way through.
+ */
+export async function runBatches(batches: Batch[], deps: BatchDeps): Promise<{ read: Set<string>; messages: number }> {
+  const failed = new Set<string>();
+  const touched = new Set<string>();
+  let total = 0;
+  for (const b of batches) {
+    let msgs: FetchedMessage[] = [];
+    let boxes = 0;
+    for (const it of b.items) {
+      if (failed.has(it.mailbox)) continue;
+      try {
+        const got = await deps.fetchWindow(it.mailbox, it.q, b.label);
+        boxes++; touched.add(it.mailbox);
+        for (const m of got) msgs.push(m);
+      } catch (e) {
+        failed.add(it.mailbox);
+        deps.onUnreadable(it.mailbox, e);
+      }
+    }
+    total += msgs.length;
+    const counts = msgs.length ? await deps.importBatch(msgs, b.label) : null;
+    deps.log(msgs.length ? dayLine(b.label, boxes, msgs.length, counts) : `  day ${b.label} · ${boxes} mailbox(es) · 0 messages`);
+    msgs = []; // release before the next day
+  }
+  return { read: new Set([...touched].filter((m) => !failed.has(m))), messages: total };
+}
+
+/** Delegated tokens last an hour; reuse one per mailbox for 45 minutes. */
+function tokenCache(sa: { client_email: string; private_key: string }) {
+  const cache = new Map<string, { t: string; at: number }>();
+  return async (mailbox: string): Promise<string> => {
+    const hit = cache.get(mailbox);
+    if (hit && Date.now() - hit.at < 45 * 60_000) return hit.t;
+    const t = await tokenFor(sa, mailbox);
+    cache.set(mailbox, { t, at: Date.now() });
+    return t;
+  };
 }
 
 async function main() {
@@ -351,77 +436,63 @@ async function main() {
   const firstSeen = new Set(mailboxes.filter((m) => !seen.has(m)));
 
   console.log(`Email import — ${mailboxes.length} mailbox(es)${firstSeen.size ? ` (${firstSeen.size} first seen: ${FIRST_SEEN_BACKFILL_DAYS}d body backfill)` : ""}: ${mailboxes.join(", ")} · last ${args.days}d${args.days > PAGE_BY_DAY_OVER ? " (paged by day)" : ""}${args.backfill ? " · BACKFILL" : ""}${args.dryRun ? " (dry-run)" : ""}`);
-  const messages: FetchedMessage[] = [];
-  const read = new Set<string>(); // mailboxes fetched without error this run
-  for (const mailbox of mailboxes) {
-    try {
-      const token = await tokenFor(sa, mailbox);
-      const first = firstSeen.has(mailbox);
-      let msgs = await fetchMailbox(token, mailbox, first ? Math.max(args.days, FIRST_SEEN_BACKFILL_DAYS) : args.days);
-      if (first && scope) {
-        const before = msgs.length;
-        msgs = msgs.filter((m) => messageInScope(m, scope!));
-        console.log(`  ${mailbox}: first seen — ${msgs.length} of ${before} messages match an active client or a lead (churned clients and everyone else left out)`);
-      }
-      const sent = msgs.filter((m) => m.labelIds.includes("SENT")).length;
-      const withBody = msgs.filter((m) => m.bodyText || m.bodyHtml).length;
-      console.log(`  ${mailbox}: ${msgs.length} messages (${sent} carry Gmail's SENT label · ${withBody} carry a body)`);
-      messages.push(...msgs);
-      read.add(mailbox);
-    } catch (e) {
-      // Once per mailbox (this loop visits each one once), never a failed run.
-      console.error(`  ${unreadableLine(mailbox, e)}${isDelegationError(e) ? "" : ` — ${e instanceof Error ? e.message.slice(0, 200) : e}`}`);
-    }
-  }
+  const now = new Date();
+  const batches = planBatches(mailboxes.map((mailbox) => ({
+    mailbox,
+    queries: windowQueries(firstSeen.has(mailbox) ? Math.max(args.days, FIRST_SEEN_BACKFILL_DAYS) : args.days, now),
+  })));
 
-  // A mailbox is "seen" only once it was read and the import after it did not fail; a dry run marks nothing.
-  const markSeen = async (): Promise<void> => {
-    if (args.dryRun || !read.size) return;
-    const wr = new pg.Client({ connectionString: databaseUrl });
-    await wr.connect();
-    try { await writeSeen(wr, new Set([...seen, ...read])); } finally { await wr.end(); }
-  };
-
-  if (!messages.length) {
-    console.log("No messages fetched — nothing to import.");
-    await markSeen();
-    process.exit(0);
-  }
-
-  // Optional alias → user map (EMAIL_ALIASES="sales@bsllc.biz=ben@bsllc.biz,…")
-  // rides along; the dashboard also reads users.email_aliases itself.
   const aliases: Record<string, string> = {};
   for (const pair of (process.env.EMAIL_ALIASES ?? "").split(",")) {
     const [alias, user] = pair.split("=").map((s) => s?.trim().toLowerCase());
     if (alias && user) aliases[alias] = user;
   }
+  const getToken = tokenCache(sa);
   const dir = mkdtempSync(join(tmpdir(), "emailimport-"));
   const file = join(dir, "emails.json");
-  writeFileSync(file, JSON.stringify({ messages, aliases }, null, 2));
+  let failedStatus: number | null = null;
 
-  if (args.dryRun) {
-    console.log(`\n(dry-run) Wrote ${messages.length} messages to ${file}; NOT invoking email-import. Inspect the file to preview.`);
-    process.exit(0);
-  }
-  // Said before handing over, because "nothing expands in the app" is
-  // diagnosed from exactly this number — a run where it is 0 on a mailbox
-  // that clearly has mail means the fetch is not returning bodies.
-  const carried = messages.filter((m) => m.bodyText || m.bodyHtml).length;
-  console.log(`Bodies: ${carried} of ${messages.length} messages carried one.`);
-  console.log(`\n→ Wrote ${messages.length} messages to ${file}; invoking \`npm run email-import\`…`);
-
-  const cliArgs = ["run", "email-import", "--", `--input=${file}`];
-  const res = spawnSync("npm", cliArgs, {
-    cwd: dashboardDir,
-    stdio: "inherit",
-    env: { ...process.env, DATABASE_URL: databaseUrl },
+  const { read, messages } = await runBatches(batches, {
+    async fetchWindow(mailbox, q, label) {
+      const token = await getToken(mailbox);
+      const { messages: got, capped } = await fetchQuery(token, mailbox, q);
+      if (capped) console.warn(`  ${mailbox}: window ${label} hit the ${MAX_PER_WINDOW}-message cap — narrow the window or raise MAX_PER_WINDOW; some messages in that window were NOT fetched.`);
+      return firstSeen.has(mailbox) && scope ? got.filter((m) => messageInScope(m, scope!)) : got;
+    },
+    async importBatch(msgs, label) {
+      // One day on disk at a time, overwritten each loop, removed at the end.
+      writeFileSync(file, JSON.stringify({ messages: msgs, aliases }));
+      const cliArgs = ["run", "email-import", "--", `--input=${file}`, "--verbose", ...(args.dryRun ? ["--dry-run"] : [])];
+      const res = spawnSync("npm", cliArgs, {
+        cwd: dashboardDir,
+        stdio: ["ignore", "pipe", "inherit"],
+        encoding: "utf8",
+        maxBuffer: 256 * 1024 * 1024,
+        env: { ...process.env, DATABASE_URL: databaseUrl },
+      });
+      if (res.error) { console.error(`Failed to run email-import in ${dashboardDir}:`, res.error.message); failedStatus = 1; throw res.error; }
+      if (res.status !== 0) { failedStatus = res.status ?? 1; throw new Error(`email-import failed on ${label} (exit ${failedStatus})`); }
+      return parseImportCounts(res.stdout ?? "");
+    },
+    onUnreadable: (mailbox, e) => console.error(`  ${unreadableLine(mailbox, e)}${isDelegationError(e) ? "" : ` — ${e instanceof Error ? e.message.slice(0, 200) : e}`}`),
+    log: (l) => console.log(l),
+  }).catch((e) => {
+    rmSync(dir, { recursive: true, force: true });
+    console.error(e instanceof Error ? e.message : e);
+    process.exit(failedStatus ?? 1);
   });
-  if (res.error) {
-    console.error(`Failed to run email-import in ${dashboardDir}:`, res.error.message);
-    process.exit(1);
+  rmSync(dir, { recursive: true, force: true });
+
+  if (!messages) console.log("No messages fetched — nothing to import.");
+  else console.log(`Done: ${messages} messages across ${batches.length} window(s)${args.dryRun ? " (dry-run: nothing written)" : ""}.`);
+
+  // A mailbox is "seen" only once it was read and every import did not fail; a dry run marks nothing.
+  if (!args.dryRun && read.size) {
+    const wr = new pg.Client({ connectionString: databaseUrl });
+    await wr.connect();
+    try { await writeSeen(wr, new Set([...seen, ...read])); } finally { await wr.end(); }
   }
-  if (res.status === 0) await markSeen();
-  process.exit(res.status ?? 1);
+  process.exit(0);
 }
 
 const isDirectRun = process.argv[1]?.endsWith("import-email.ts") || process.argv[1]?.endsWith("import-email.js");
