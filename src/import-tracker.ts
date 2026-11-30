@@ -259,6 +259,8 @@ async function single(cfg: TrackerConfig, o: { dryRun: boolean; diagnose: boolea
 
 /** The lowercased churned names, or null when the lookup failed (the caller must then read nothing). */
 async function churnedClientNames(names: string[]): Promise<Set<string> | null> {
+  // Test seam: the fake-sheet harness (SMARTSHEET_FAKE_BASE / GOOGLE_FAKE_BASE, the same seams the sources use) names the churned clients itself.
+  if (process.env.SMARTSHEET_FAKE_BASE || process.env.GOOGLE_FAKE_BASE) return new Set((process.env.TRACKER_TEST_CHURNED ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean));
   const url = process.env.DATABASE_URL;
   if (!url || names.length === 0) return new Set();
   const c = new pg.Client({ connectionString: url });
