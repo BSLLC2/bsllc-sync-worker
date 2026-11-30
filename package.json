@@ -35,6 +35,7 @@
     "import-email": "tsx src/import-email.ts",
     "backfill-email-bodies": "tsx src/backfill-email-bodies.ts",
     "verify-email-backfill": "tsx src/verify-email-backfill.ts",
+    "verify-email-mailboxes": "tsx src/verify-email-mailboxes.ts",
     "backfill-webform": "tsx src/backfill-webform-csv.ts",
     "debug-email-logging": "tsx src/debug-email-logging.ts",
     "import-seo": "tsx src/import-seo.ts",
