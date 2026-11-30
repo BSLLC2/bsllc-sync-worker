@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       provider:
-        description: "chatgpt | gemini | perplexity"
+        description: "chatgpt | gemini | perplexity | all"
         required: false
         default: "chatgpt"
 
