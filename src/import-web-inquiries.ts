@@ -2,7 +2,9 @@
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { normalizeDob, phone10 } from "./lead-keys.js";
+import { normalizeDob, phone10, digits } from "./lead-keys.js";
+import { hashIdentifier } from "./identifier-hash.js";
+import { OCH_SLUG } from "./ads/user-identifiers.js";
 import { ochSheetId } from "./och-sheet-target.js";
 import { accessToken, sheetsBase, sheetsFetch } from "./och-google.js";
 
@@ -204,10 +206,8 @@ async function main() {
   console.log(`Parsed ${parsed.length} inquiry row(s) from "${args.tab}".`);
 
   if (args.dryRun) {
-    for (const p of parsed.slice(0, 20)) {
-      console.log(`  ${p.submittedAt?.toISOString().slice(0, 10) ?? "?"} · ${p.email ?? "(no email)"} · gclid=${p.gclid ? "yes" : "no"} · ${p.utmSource ?? "-"}/${p.utmCampaign ?? "-"}`);
-    }
-    if (parsed.length > 20) console.log(`  … and ${parsed.length - 20} more`);
+    // Counts only: no name, email, phone or date of birth reaches a log.
+    console.log(`  ${parsed.filter((p) => p.gclid).length} of ${parsed.length} carry a gclid.`);
     console.log("Dry run — no rows written.");
     return;
   }
@@ -222,8 +222,13 @@ async function main() {
     for (const p of parsed) {
       // Skip anyone the webhook (or an earlier run) already stored: same
       // email — or same phone when the row has no email — with the same gclid.
-      const emailKey = p.email?.trim().toLowerCase() || null;
-      const phoneKey = phone10(p.phone);
+      // OCH (handoff 150): the row is written as the scrambled key and carries no raw payload. Every other client is unchanged.
+      const scramble = args.client === OCH_SLUG;
+      const kind = (k: "firstName" | "surname" | "email" | "phone" | "dob", v: string | null): string | null => (scramble ? hashIdentifier(k, v) : v);
+      const emailKey = scramble ? (p.email?.trim() ? hashIdentifier("email", p.email) : null) : p.email?.trim().toLowerCase() || null;
+      const phoneDigits = digits(p.phone).slice(-10);
+      const phoneKey = phoneDigits.length === 10 ? phoneDigits : null; // clear rows
+      const phoneHash = phone10(p.phone); // scrambled rows
       const res = await client.query(
         `INSERT INTO web_inquiries
            (id, client_slug, first_name, last_name, email, phone, dob, gclid,
@@ -234,16 +239,17 @@ async function main() {
              WHERE w.client_slug = $2
                AND coalesce(w.gclid, '') = coalesce($8, '')
                AND (
-                 ($16::text IS NOT NULL AND lower(coalesce(w.email, '')) = $16::text)
-                 OR ($16::text IS NULL AND $17::text IS NOT NULL
-                     AND right(regexp_replace(coalesce(w.phone, ''), '[^0-9]', '', 'g'), 10) = $17::text)
+                 ($16::text IS NOT NULL AND (lower(coalesce(w.email, '')) = $16::text OR lower(coalesce(w.email, '')) = $19::text))
+                 OR ($16::text IS NULL
+                     AND (($17::text IS NOT NULL AND right(regexp_replace(coalesce(w.phone, ''), '[^0-9]', '', 'g'), 10) = $17::text)
+                          OR ($18::text IS NOT NULL AND w.phone = $18::text)))
                )
           )`,
         [
-          randomUUID(), args.client, p.firstName, p.lastName, p.email, p.phone, p.dob, p.gclid,
+          randomUUID(), args.client, kind("firstName", p.firstName), kind("surname", p.lastName), kind("email", p.email), kind("phone", p.phone), kind("dob", p.dob), p.gclid,
           p.utmSource, p.utmMedium, p.utmCampaign, p.utmContent, p.utmTerm,
-          JSON.stringify({ source: "sheet:Web Inquiries" }), p.submittedAt,
-          emailKey, phoneKey,
+          scramble ? null : JSON.stringify({ source: "sheet:Web Inquiries" }), p.submittedAt,
+          emailKey, phoneKey, phoneHash, p.email?.trim().toLowerCase() || null, // $19: the clear form, so a row not yet scrambled still counts as present
         ],
       );
       if (res.rowCount && res.rowCount > 0) inserted++;

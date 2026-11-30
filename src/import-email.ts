@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { JWT } from "google-auth-library";
 import pg from "pg";
+import {
+  FIRST_SEEN_BACKFILL_DAYS, activeStaffEmails, buildMailboxList, isDelegationError, loadMailScope, messageInScope, readSeen, unreadableLine, writeSeen,
+} from "./email-mailboxes.js";
 
 /**
  * Gmail → dashboard email-activity import. The worker holds the Google
@@ -22,8 +25,14 @@ import pg from "pg";
  *   service account's client_id with scope
  *     https://www.googleapis.com/auth/gmail.readonly
  *
- * Mailboxes: EMAIL_LOG_MAILBOXES (comma-separated) if set, else every
- * @bsllc.biz address in the dashboard `users` table.
+ * Mailboxes: every active staff member with an @bsllc.biz address in the
+ * dashboard `users` table (offboarded_at IS NULL); EMAIL_LOG_MAILBOXES
+ * (comma-separated), if set, is ADDED to that list. A mailbox the service
+ * account cannot open is logged once ("could not read <mailbox>: delegation")
+ * and skipped; the run does not fail. A mailbox seen for the first time gets a
+ * FIRST_SEEN_BACKFILL_DAYS body backfill, kept only where a participant is a
+ * contact of an active client or a lead (never a churned client's). See
+ * src/email-mailboxes.ts.
  *
  * What each message carries: From, To, Cc, Subject, Date, the RFC Message-ID
  * (same in every mailbox that holds a copy, so the dashboard logs one row per
@@ -275,17 +284,6 @@ export function windowQueries(days: number, now: Date = new Date()): Array<{ lab
   return out;
 }
 
-async function mailboxesFromDb(databaseUrl: string): Promise<string[]> {
-  const client = new pg.Client({ connectionString: databaseUrl });
-  await client.connect();
-  try {
-    const { rows } = await client.query<{ email: string }>("SELECT email FROM users WHERE email IS NOT NULL");
-    return rows.map((r) => r.email.trim().toLowerCase()).filter((e) => e.endsWith("@bsllc.biz"));
-  } finally {
-    await client.end();
-  }
-}
-
 /**
  * Fetch ONE message, headers and body.
  *
@@ -337,33 +335,56 @@ async function main() {
   const databaseUrl = reqEnv("DATABASE_URL");
   const dashboardDir = reqEnv("DASHBOARD_DIR");
 
-  const mailboxes = args.mailboxes ?? (process.env.EMAIL_LOG_MAILBOXES
-    ? process.env.EMAIL_LOG_MAILBOXES.split(",").map((s) => s.trim()).filter(Boolean)
-    : await mailboxesFromDb(databaseUrl));
-  if (!mailboxes.length) throw new Error("No mailboxes to sync (set EMAIL_LOG_MAILBOXES or add @bsllc.biz users).");
+  const db = new pg.Client({ connectionString: databaseUrl });
+  await db.connect();
+  let mailboxes: string[];
+  let seen = new Set<string>();
+  let scope: Awaited<ReturnType<typeof loadMailScope>> | null = null;
+  try {
+    mailboxes = args.mailboxes ?? buildMailboxList(await activeStaffEmails(db), process.env.EMAIL_LOG_MAILBOXES);
+    seen = await readSeen(db);
+    if (mailboxes.some((m) => !seen.has(m))) scope = await loadMailScope(db);
+  } finally {
+    await db.end();
+  }
+  if (!mailboxes.length) throw new Error("No mailboxes to sync (add an active @bsllc.biz user, or set EMAIL_LOG_MAILBOXES).");
+  const firstSeen = new Set(mailboxes.filter((m) => !seen.has(m)));
 
-  console.log(`Email import — ${mailboxes.length} mailbox(es): ${mailboxes.join(", ")} · last ${args.days}d${args.days > PAGE_BY_DAY_OVER ? " (paged by day)" : ""}${args.backfill ? " · BACKFILL" : ""}${args.dryRun ? " (dry-run)" : ""}`);
+  console.log(`Email import — ${mailboxes.length} mailbox(es)${firstSeen.size ? ` (${firstSeen.size} first seen: ${FIRST_SEEN_BACKFILL_DAYS}d body backfill)` : ""}: ${mailboxes.join(", ")} · last ${args.days}d${args.days > PAGE_BY_DAY_OVER ? " (paged by day)" : ""}${args.backfill ? " · BACKFILL" : ""}${args.dryRun ? " (dry-run)" : ""}`);
   const messages: FetchedMessage[] = [];
+  const read = new Set<string>(); // mailboxes fetched without error this run
   for (const mailbox of mailboxes) {
     try {
       const token = await tokenFor(sa, mailbox);
-      const msgs = await fetchMailbox(token, mailbox, args.days);
+      const first = firstSeen.has(mailbox);
+      let msgs = await fetchMailbox(token, mailbox, first ? Math.max(args.days, FIRST_SEEN_BACKFILL_DAYS) : args.days);
+      if (first && scope) {
+        const before = msgs.length;
+        msgs = msgs.filter((m) => messageInScope(m, scope!));
+        console.log(`  ${mailbox}: first seen — ${msgs.length} of ${before} messages match an active client or a lead (churned clients and everyone else left out)`);
+      }
       const sent = msgs.filter((m) => m.labelIds.includes("SENT")).length;
       const withBody = msgs.filter((m) => m.bodyText || m.bodyHtml).length;
       console.log(`  ${mailbox}: ${msgs.length} messages (${sent} carry Gmail's SENT label · ${withBody} carry a body)`);
       messages.push(...msgs);
+      read.add(mailbox);
     } catch (e) {
-      const status = (e as any).status;
-      if (status === 401 || status === 403) {
-        console.error(`  ${mailbox}: ${status} — check domain-wide delegation (gmail.readonly) is authorized for this service account.`);
-      } else {
-        console.error(`  ${mailbox}: ${e instanceof Error ? e.message : e}`);
-      }
+      // Once per mailbox (this loop visits each one once), never a failed run.
+      console.error(`  ${unreadableLine(mailbox, e)}${isDelegationError(e) ? "" : ` — ${e instanceof Error ? e.message.slice(0, 200) : e}`}`);
     }
   }
 
+  // A mailbox is "seen" only once it was read and the import after it did not fail; a dry run marks nothing.
+  const markSeen = async (): Promise<void> => {
+    if (args.dryRun || !read.size) return;
+    const wr = new pg.Client({ connectionString: databaseUrl });
+    await wr.connect();
+    try { await writeSeen(wr, new Set([...seen, ...read])); } finally { await wr.end(); }
+  };
+
   if (!messages.length) {
     console.log("No messages fetched — nothing to import.");
+    await markSeen();
     process.exit(0);
   }
 
@@ -399,6 +420,7 @@ async function main() {
     console.error(`Failed to run email-import in ${dashboardDir}:`, res.error.message);
     process.exit(1);
   }
+  if (res.status === 0) await markSeen();
   process.exit(res.status ?? 1);
 }
 

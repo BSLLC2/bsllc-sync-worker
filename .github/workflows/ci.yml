@@ -98,6 +98,8 @@ jobs:
         run: npm run verify-och-import
       - name: OCH attribution guard
         run: npm run verify-och-attribution
+      - name: OCH scramble guard
+        run: npm run verify-och-scramble
       - name: OCH intake reasons guard
         run: npm run verify-och-intake-reasons
       - name: OCH sheet connection guard
@@ -130,6 +132,8 @@ jobs:
         run: npm run verify-email-body
       - name: Scoped email-body backfill guard
         run: npm run verify-email-backfill
+      - name: Email mailbox list guard
+        run: npm run verify-email-mailboxes
       # The reminder that never fired. It compared the wrong timestamp and went
       # silent for twenty days on a client whose leads had stopped.
       - name: Alert reminder times the alert, not the run

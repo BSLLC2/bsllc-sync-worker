@@ -14,6 +14,7 @@
  *
  *   npm run verify-och-attribution
  */
+import { phone10, lastDobKey } from "./lead-keys.js";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { isAttributable, referentVerdict, ATTRIBUTABLE_WORDS } from "./och-attribution.js";
@@ -94,7 +95,7 @@ console.log("\n5. An admission with no recognised Referent is still ours when a 
     phone: "513-555-0142", dob: null, lastName: null, gclid: null,
     utmSource: null, utmMedium: null, rawJson: null, submittedAt: day(2), ...over,
   });
-  const keys = { phone: "5135550142", lastDob: null };
+  const keys = { phone: phone10("5135550142"), lastDob: null };
 
   // A gclid: this person clicked an ad. Intake typed a referral partner.
   const adClick = buildLeadIndex([lead({ gclid: "Cj0KEQ" })]);
@@ -110,7 +111,7 @@ console.log("\n5. An admission with no recognised Referent is still ours when a 
 
   // Surname + DOB is the second key, for a board row with no usable phone.
   const byDob = buildLeadIndex([lead({ phone: null, lastName: "Navarro", dob: "1980-01-09", gclid: "Cj0KEQ" })]);
-  const v2 = matchAdmission(byDob, { phone: null, lastDob: "navarro|19800109" }, admittedOn);
+  const v2 = matchAdmission(byDob, { phone: null, lastDob: lastDobKey("Navarro", "1980-01-09") }, admittedOn);
   ok("surname and date of birth match when there is no phone", !!v2.attributing && v2.via === "web_inquiry_dob");
 
   // The two that vanished: hand-typed rows from the client's own export.

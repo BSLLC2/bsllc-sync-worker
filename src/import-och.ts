@@ -2,6 +2,8 @@
 import "dotenv/config";
 import pg from "pg";
 import { runDashboardSync, type SyncEntry, type AdmissionRecord } from "./emit.js";
+import { hashIdentifier } from "./identifier-hash.js";
+import { OCH_SLUG } from "./ads/user-identifiers.js";
 import { phone10, lastDobKey, lastNameOf, parseSheetDate, ym as ymOf, isAdmittedStatus, reportUnrecognizedStatuses } from "./lead-keys.js";
 // The rescue: an admission intake labelled with a word our list does not
 // know can still be ours if a lead we captured carries the same phone (or
@@ -300,6 +302,11 @@ async function main() {
   // dashboard drill-down click reads these, nothing else does. Only what
   // identifies a row: name/phone/dob/referent, no clinical detail.
   const admissionRecords: AdmissionRecord[] = [];
+  // OCH only: the stored name, phone and birth date are the scrambled keys (identifier-hash.ts). Another client keeps its clear text.
+  const keyOf = (kind: "admissionName" | "phone" | "dob", v: unknown): string | null => {
+    const t = (v ?? "").toString().trim();
+    return (args.client === OCH_SLUG ? hashIdentifier(kind, t) : t) || null;
+  };
 
   // Intake notes -> a reason code per web enquiry that did not admit (handoff
   // 147). PATIENT DATA: the note is read inside the loop below, classified and
@@ -329,13 +336,11 @@ async function main() {
   let rescuedByLead = 0;
   // --debug-month=YYYY-MM prints that month row by row at the end of the run:
   // what intake actually typed in Referent, verbatim, rather than a tally of
-  // what our word list matched. Redacted — no name, no DOB, phone as the last
-  // four digits only — because this goes in a run log a person reads.
+  // what our word list matched. Redacted — no name, no DOB, no phone — because this goes in a run log a person reads.
   const debugMonth = process.argv.find((a) => a.startsWith("--debug-month="))?.slice("--debug-month=".length);
   interface DebugRow { admitted: string; inquiry: string; status: string; phone: string; referent: string; ours: boolean; by: "referent" | "lead" | null; lead: string }
   const debugRows: DebugRow[] = [];
   let debugNotAdmitted = 0;
-  const last4 = (v: unknown) => { const d = String(v ?? "").replace(/[^0-9]/g, ""); return d ? `…${d.slice(-4)}` : "—"; };
   const cellOf = (row: string[], i: number) => (i >= 0 ? (row[i] ?? "").toString().replace(/\s+/g, " ").trim() : "");
   for (let r = hIdx + 1; r < rows.length; r++) {
     const row = rows[r] ?? [];
@@ -410,7 +415,7 @@ async function main() {
         admitted: admittedOn.toISOString().slice(0, 10),
         inquiry: inquiryCols.map((c) => cellOf(row, c)).find((v) => v) ?? "—",
         status: cellOf(row, statusCol) || "—",
-        phone: phoneCol >= 0 ? last4(row[phoneCol]) : "—",
+        phone: "—",
         referent: ref === "(blank)" ? "" : ref,
         ours: attributable,
         by: referentSaysYes ? "referent" : webInquiryMatch ? "lead" : null,
@@ -423,9 +428,10 @@ async function main() {
     admissionRecords.push({
       client_id: args.client,
       admitted_on: admittedOn.toISOString().slice(0, 10),
-      name: nameCol >= 0 ? (row[nameCol] ?? "").toString().trim() || null : null,
-      phone: phoneCol >= 0 ? (row[phoneCol] ?? "").toString().trim() || null : null,
-      dob: dobCol >= 0 ? (row[dobCol] ?? "").toString().trim() || null : null,
+      // R108 / handoff 150: the scrambled key is what is written; the clear value never leaves this function.
+      name: nameCol >= 0 ? keyOf("admissionName", row[nameCol]) : null,
+      phone: phoneCol >= 0 ? keyOf("phone", row[phoneCol]) : null,
+      dob: dobCol >= 0 ? keyOf("dob", row[dobCol]) : null,
       referent: ref === "(blank)" ? null : ref,
       attributable,
       attribution_source: referentSaysYes ? "referent" : webInquiryMatchedGclid ? "web_inquiry_gclid" : webInquiryMatchVia,
