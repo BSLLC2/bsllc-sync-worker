@@ -13,7 +13,7 @@ import { accessToken, sheetsBase } from "./och-google.js";
 import { getAccessToken as dmToken, buildIngestBody, chunk, ingest, requestStatus, validationAllows, actionFault, tallyBatch, type DmRow, type DmDestination, type IngestTally } from "./ads/data-manager.js";
 // Enhanced conversions for leads (R25): hashed phone / email ride with each conversion when the gate allows.
 // Raw values and hashes stay in memory; only counts are logged or recorded.
-import { hashedIdentifiers, identifierGate, identifierCounts, identifierSummary, identifierRecord, identifierRecordKey, identifiersCleanWithin, CHECK_SAMPLE_MAX } from "./ads/user-identifiers.js";
+import { OCH_SLUG, hashedIdentifiers, identifierGate, identifierCounts, identifierSummary, identifierRecord, identifierRecordKey, identifiersCleanWithin, CHECK_SAMPLE_MAX } from "./ads/user-identifiers.js";
 
 /**
  * CLOSE-THE-LOOP: real admissions → Google Ads offline conversions.
@@ -287,7 +287,7 @@ async function main() {
     }
 
     if (args.dryRun) {
-      for (const m of fresh.slice(0, 25)) console.log(`  ${ymd(m.date)} · ${m.name} · gclid=${m.gclid.slice(0, 12)}… · via ${m.matchedBy} · $${valueDollars.toLocaleString()}`);
+      for (const m of fresh.slice(0, 25)) console.log(`  ${ymd(m.date)} · ${args.clientSlug === OCH_SLUG ? "(name withheld)" : m.name} · gclid=${m.gclid.slice(0, 12)}… · via ${m.matchedBy} · $${valueDollars.toLocaleString()}`);
       console.log("Dry run — no upload, nothing recorded.");
       return;
     }
