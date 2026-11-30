@@ -66,6 +66,10 @@ export type UserIdentifier = { emailAddress: string } | { phoneNumber: string };
 /** The hashed identifiers for one person. Empty when neither value normalises. Goes straight into a request body. */
 export function hashedIdentifiers(person: { phone?: unknown; email?: unknown }): UserIdentifier[] {
   const out: UserIdentifier[] = [];
+  // R108: a stored value already scrambled (64 hex, "u:" + 64) is not a phone or an email. It is never sent or hashed again.
+  const scrubbed = (v: unknown): boolean => typeof v === "string" && /^(u:)?[0-9a-f]{64}$/.test(v.trim());
+  if (scrubbed(person.phone)) person = { ...person, phone: null };
+  if (scrubbed(person.email)) person = { ...person, email: null };
   const e = normaliseEmail(person.email);
   if (e) out.push({ emailAddress: sha256Hex(e) });
   const p = normalisePhoneE164(person.phone);

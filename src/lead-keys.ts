@@ -7,12 +7,21 @@
  * matched anything.
  */
 
+import { sha256Hex, isKeyHash } from "./sha256.js";
+
 export const digits = (s: unknown): string => String(s ?? "").replace(/[^0-9]/g, "");
 
-/** Last 10 digits, or null when there aren't 10 — never a partial number. */
+/** R108 (OCH patient identifiers are stored hashed): a value is a match key when it is a SHA-256 already, and a stored value
+ *  the scrub could not key starts "u:" and is never a key. Both are told apart from clear text here, so a clear row and a
+ *  scrubbed row meet on the same key and every figure reads the same before and after the scrub. */
+const isUnkeyed = (s: unknown): boolean => typeof s === "string" && /^u:[0-9a-f]{64}$/.test(s);
+/** The phone's matching key: SHA-256 of "+1" and the last 10 digits (E.164), or null when there aren't 10 digits. A value
+ *  that is already a hash is its own key. Was the bare 10 digits before R108; callers only compare keys. */
 export function phone10(s: unknown): string | null {
+  if (isKeyHash(s)) return s;
+  if (isUnkeyed(s)) return null;
   const d = digits(s).slice(-10);
-  return d.length === 10 ? d : null;
+  return d.length === 10 ? sha256Hex(`+1${d}`) : null;
 }
 
 /** Canonical YYYY-MM-DD for a DOB in any of the shapes we see: an HTML date
@@ -37,15 +46,23 @@ export function normalizeDob(raw: unknown): string | null {
 
 /** "lastname|YYYYMMDD" or null — the secondary match key when phone is absent. */
 export function lastDobKey(lastName: unknown, dob: unknown): string | null {
-  const last = String(lastName ?? "").trim().toLowerCase();
+  const last = isKeyHash(lastName) ? lastName : isUnkeyed(lastName) ? "" : String(lastName ?? "").trim().toLowerCase();
+  if (!last) return null;
+  if (isKeyHash(dob)) return `${isKeyHash(last) ? last : sha256Hex(last)}|${dob}`;
+  if (isUnkeyed(dob)) return null;
   const d = digits(normalizeDob(dob));
-  return last && d.length === 8 ? `${last}|${d}` : null;
+  return d.length === 8 ? `${isKeyHash(last) ? last : sha256Hex(last)}|${sha256Hex(d)}` : null;
 }
 
 /** Last word of a full name, lowercased — what the sheet's single Name column
  *  yields; the webhook stores last_name separately. */
 export function lastNameOf(fullName: unknown): string {
-  return String(fullName ?? "").trim().split(/\s+/).pop()?.toLowerCase() ?? "";
+  const v = String(fullName ?? "").trim();
+  // A scrubbed admission name is "<hash of the full name>|<hash of the surname>": the surname's hash is the key part.
+  const keyed = v.match(/^[0-9a-f]{64}\|([0-9a-f]{64})$/);
+  if (keyed) return keyed[1]!;
+  if (/^[0-9a-f]{64}$/.test(v) || isUnkeyed(v)) return "";
+  return v.split(/\s+/).pop()?.toLowerCase() ?? "";
 }
 
 /** A sheet date cell → a UTC Date at midnight, or null. Explicit M/D/YYYY
