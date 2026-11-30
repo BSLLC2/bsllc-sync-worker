@@ -132,6 +132,8 @@ jobs:
         run: npm run verify-email-body
       - name: Scoped email-body backfill guard
         run: npm run verify-email-backfill
+      - name: Email import runs one day at a time (flat memory)
+        run: npm run verify-email-batches
       - name: Email mailbox list guard
         run: npm run verify-email-mailboxes
       # The reminder that never fired. It compared the wrong timestamp and went

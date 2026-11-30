@@ -70,11 +70,11 @@ ok("team-only mail is left out", !messageInScope(msg("dana@bsllc.biz", ["sam@bsl
 
 console.log("\nThe importer");
 const src = readFileSync(new URL("./import-email.ts", import.meta.url), "utf8");
-const catchBlock = src.slice(src.indexOf("} catch (e) {\n      // Once per mailbox"), src.indexOf("  // A mailbox is \"seen\""));
-ok("an unreadable mailbox is logged and skipped: no throw, no exit", /unreadableLine\(mailbox, e\)/.test(catchBlock) && !/process\.exit|throw /.test(catchBlock));
+const catchBlock = src.slice(src.indexOf("} catch (e) {\n        failed.add"), src.indexOf("    total += msgs.length"));
+ok("an unreadable mailbox is logged and skipped: no throw, no exit", /deps\.onUnreadable\(it\.mailbox, e\)/.test(catchBlock) && /unreadableLine\(mailbox, e\)/.test(src) && !/process\.exit|throw /.test(catchBlock));
 ok("the list comes from users, not only the env", /activeStaffEmails\(db\)/.test(src) && /buildMailboxList\(await activeStaffEmails\(db\), process\.env\.EMAIL_LOG_MAILBOXES\)/.test(src));
 ok("a first-seen mailbox is scoped before anything is handed over", /firstSeen\.has\(mailbox\)/.test(src) && /messageInScope\(m, scope!\)/.test(src));
-ok("a mailbox is marked seen only after a clean import, never on a dry run", /res\.status === 0\) await markSeen/.test(src) && /args\.dryRun \|\| !read\.size/.test(src));
+ok("a mailbox is marked seen only after a clean import, never on a dry run", /!args\.dryRun && read\.size/.test(src) && /failedStatus = res\.status/.test(src));
 ok("the import path is unchanged: the dashboard's email-import still writes", /"run", "email-import"/.test(src));
 ok("attachment content is still never fetched", !/attachments\//.test(src));
 
