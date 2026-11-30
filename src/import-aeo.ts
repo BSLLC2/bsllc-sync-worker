@@ -3,6 +3,7 @@ import "dotenv/config";
 import pg from "pg";
 import { runDashboardSync, type SyncEntry } from "./emit.js";
 import { credsFromEnv, aeoCheck, AEO_PROVIDERS, type AeoResult } from "./dataforseo.js";
+import { summarizeAeo, excludeChurned } from "./aeo-summary.js";
 
 /**
  * Weekly AEO (Answer Engine Optimization) visibility tracking via DataForSEO's
@@ -23,7 +24,7 @@ import { credsFromEnv, aeoCheck, AEO_PROVIDERS, type AeoResult } from "./datafor
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-interface ClientRow { id: string; name: string; brand_name: string | null; seo_domain: string | null; }
+interface ClientRow { id: string; name: string; brand_name: string | null; seo_domain: string | null; status: string | null; }
 
 function req(name: string): string {
   const v = process.env[name];
@@ -51,10 +52,13 @@ async function main() {
   const syncs: SyncEntry[] = [];
   try {
     const clients = (await c.query<ClientRow>(
-      `SELECT id, name, brand_name, seo_domain FROM clients`,
+      `SELECT id, name, brand_name, seo_domain, status FROM clients`,
     )).rows;
 
-    for (const client of clients) {
+    // A churned client is never read. If the client list cannot be read the query throws and nothing runs.
+    const { toRead, skipped } = excludeChurned(clients);
+    for (const k of skipped) console.log(`Skipping ${k.name}: the account is churned.`);
+    for (const client of toRead) {
       const slug = slugify(client.name);
       if (onlyClient && slug !== onlyClient && client.id !== onlyClient) continue;
       const prompts = (await c.query<{ prompt: string }>(
@@ -66,30 +70,14 @@ async function main() {
       const brand = (client.brand_name?.trim() || client.name).trim();
       const domain = client.seo_domain?.trim() ? client.seo_domain.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "") : null;
 
-      // For each prompt, ask every provider; a prompt "counts" if ANY provider
-      // mentions the brand (mention_rate) / cites the domain (citation_rate).
-      const perProviderMentions: Record<string, number> = {};
-      providers.forEach((p) => (perProviderMentions[p] = 0));
-      let mentionedPrompts = 0;
-      let citedPrompts = 0;
-      let errors = 0;
-      let calls = 0;
-
+      // For each prompt, ask every provider. A failed call is NOT "brand not named": it is left out of
+      // every rate (see summarizeAeo) and reported as unchecked.
+      const perPrompt: AeoResult[][] = [];
       for (const prompt of prompts) {
-        const results: AeoResult[] = await Promise.all(
-          providers.map((p) => aeoCheck(creds, p, prompt, brand, domain)),
-        );
-        calls += results.length;
-        let anyMention = false;
-        let anyCite = false;
-        for (const r of results) {
-          if (r.error) { errors++; continue; }
-          if (r.mentioned) { anyMention = true; perProviderMentions[r.provider] = (perProviderMentions[r.provider] ?? 0) + 1; }
-          if (r.cited) anyCite = true;
-        }
-        if (anyMention) mentionedPrompts++;
-        if (anyCite) citedPrompts++;
+        perPrompt.push(await Promise.all(providers.map((p) => aeoCheck(creds, p, prompt, brand, domain))));
       }
+      const sum = summarizeAeo(providers, perPrompt);
+      const { errors, calls, mentionedPrompts, citedPrompts } = sum;
 
       const now = new Date();
       const periodStart = new Date(now.getTime() - 7 * 86_400_000);
@@ -101,26 +89,20 @@ async function main() {
       };
 
       const total = prompts.length;
-      if (errors >= calls && calls > 0) {
-        syncs.push({ ...base, data_state: "error", error_message: "all AI-engine calls errored", metrics: {} });
+      if (sum.checkedPrompts === 0) {
+        const why = perPrompt.flat().find((r) => r.error)?.error ?? "no answers";
+        syncs.push({ ...base, data_state: "error", error_message: `could not read: all ${calls} AI-engine calls failed (${String(why).slice(0, 120)})`, metrics: {} });
         console.log(`✗ ${slug}: all ${calls} AEO calls errored`);
         continue;
       }
 
-      const metrics: Record<string, number | string | null> = {
-        "aeo.prompts_tracked": total,
-        "aeo.mention_rate": mentionedPrompts / total,
-        "aeo.citation_rate": citedPrompts / total,
-      };
-      for (const p of providers) metrics[`aeo.mention_rate_${p}`] = (perProviderMentions[p] ?? 0) / total;
-
       syncs.push({
         ...base,
         data_state: "live",
-        error_message: errors ? `${errors}/${calls} engine call(s) errored` : null,
-        metrics,
+        error_message: errors ? `${errors}/${calls} engine call(s) could not be read; those are not counted as "not named"` : null,
+        metrics: sum.metrics,
       });
-      console.log(`✓ ${slug}: mentioned in ${mentionedPrompts}/${total} prompts · cited ${citedPrompts}/${total} · providers ${providers.join(",")}`);
+      console.log(`✓ ${slug}: mentioned in ${mentionedPrompts}/${sum.checkedPrompts} prompts · cited ${citedPrompts}/${sum.checkedPrompts} (checked ${sum.checkedPrompts}/${total}, ${errors} failed) · providers ${providers.join(",")}`);
     }
   } finally {
     await c.end();

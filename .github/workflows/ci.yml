@@ -138,6 +138,8 @@ jobs:
       # silent for twenty days on a client whose leads had stopped.
       - name: Alert reminder times the alert, not the run
         run: npm run verify-alert-reminder
+      - name: AI answers send valid fields; a failed read is not a zero
+        run: npm run verify-aeo-requests
 
   # The audit's store functions (sweep, orphan sweep, re-open, run record) drive
   # real SQL, so they run against a throwaway Postgres service container and a
