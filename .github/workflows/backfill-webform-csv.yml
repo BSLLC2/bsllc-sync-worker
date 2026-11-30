@@ -1,0 +1,132 @@
+name: Backfill web leads from a CSV export
+
+# Replays a call-tracking or form export into the dashboard's /api/webform
+# endpoint, one row at a time, through src/backfill-webform-csv.ts. DISPATCH
+# ONLY: this is an act somebody decides to perform, so it has no schedule and
+# no heartbeat (a heartbeat would make Admin, Data health report a stopped job
+# every day nobody ran it).
+#
+# WHY A WORKFLOW. The first run of this script was a hand-started background
+# process in a sandbox with a two-hour limit, and it was stopped at that limit
+# with part of an 11,456-row OCH CallTrackingMetrics export landed. An Actions
+# job gets six hours. The script needs no DATABASE_URL: it POSTs to the app with
+# the webform key, so the app's own dedupe and field rules apply to every row.
+#
+# RE-RUNNING IS SAFE. Every row carries call_id (or the form submission id) and
+# the app turns it into external_id, unique per client, so a second pass lands
+# only what is missing. That is also how an interrupted run is finished: run it
+# again with the same file.
+#
+# WHERE THE FILE COMES FROM. The export holds a healthcare client's callers
+# (names, phone numbers, and on a form export dates of birth), so it is NEVER
+# committed to this repository and NEVER passed as a dispatch input (inputs are
+# printed on the run's page). It is fetched from a short-lived link held in the
+# repository secret BACKFILL_CSV_URL, masked in the log, written to the runner's
+# temp directory, and deleted at the end whether the run passed or not.
+#
+#   1. Put the CSV somewhere that can give out a link that expires (a Drive or
+#      Dropbox share set to "anyone with the link", or a signed storage URL).
+#   2. Set the BACKFILL_CSV_URL secret to that link.
+#   3. Actions, Backfill web leads from a CSV export, Run workflow. Leave
+#      apply as "false" first: it prints what it would send and sends nothing.
+#   4. Read the counts, run it again with apply "true".
+#   5. Delete the secret and revoke the link.
+#
+# Secrets used: BACKFILL_CSV_URL (above) and WEBFORM_KEY, the same key the
+# site's own forwarders post with. If the existing secret has another name,
+# change the one `secrets.WEBFORM_KEY` reference below and nothing else.
+on:
+  workflow_dispatch:
+    inputs:
+      client:
+        description: "Client slug the rows belong to, the :client in /api/webform/:client (for example och)."
+        required: true
+        default: "och"
+      apply:
+        description: "true sends the rows. false (the default) prints what would be sent and sends nothing."
+        required: true
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+      from:
+        description: "Only rows on or after this date, YYYY-MM-DD. Blank means from the start of the file."
+        required: false
+        default: ""
+      to:
+        description: "Only rows on or before this date, YYYY-MM-DD. Blank means to the end of the file."
+        required: false
+        default: ""
+      offset:
+        description: "The export's own UTC offset, because CallTrackingMetrics exports local time with no zone. Eastern daylight is -04:00, standard is -05:00."
+        required: true
+        default: "-04:00"
+      rate:
+        description: "Rows per second. 2 is the default the script was built around; 11,456 rows at 2 a second is about 95 minutes."
+        required: true
+        default: "2"
+      sample:
+        description: "true also prints the SHAPE of one body with every value replaced by its type. Never prints a row."
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+# One replay at a time. Two at once would only double the load on the endpoint
+# and make the counts harder to read; the dedupe would still hold.
+concurrency:
+  group: backfill-webform-csv
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    # Six hours is the most a job can have. A run that hits it is simply run
+    # again: what landed stays landed.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+
+      - name: Fetch the export
+        env:
+          BACKFILL_CSV_URL: ${{ secrets.BACKFILL_CSV_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BACKFILL_CSV_URL:-}" ]; then
+            echo "BACKFILL_CSV_URL is not set. Put a link to the export in that repository secret and run this again."
+            exit 1
+          fi
+          echo "::add-mask::$BACKFILL_CSV_URL"
+          mkdir -p "$RUNNER_TEMP/export"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/export/export.csv" "$BACKFILL_CSV_URL"
+          # Size and line count only. Nothing from inside the file is ever printed.
+          echo "fetched $(wc -c < "$RUNNER_TEMP/export/export.csv") bytes, $(wc -l < "$RUNNER_TEMP/export/export.csv") lines (a quoted note can span several lines, so records are fewer than lines)"
+
+      - name: Replay
+        env:
+          WEBFORM_KEY: ${{ secrets.WEBFORM_KEY }}
+          WEBFORM_URL: https://work.bsllc.biz
+          CLIENT: ${{ inputs.client }}
+          APPLY: ${{ inputs.apply }}
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+          OFFSET: ${{ inputs.offset }}
+          RATE: ${{ inputs.rate }}
+          SAMPLE: ${{ inputs.sample }}
+        run: |
+          set -euo pipefail
+          args=(--file="$RUNNER_TEMP/export/export.csv" --client="$CLIENT" --offset="$OFFSET" --rate="$RATE")
+          [ -n "$FROM" ] && args+=(--from="$FROM")
+          [ -n "$TO" ] && args+=(--to="$TO")
+          [ "$SAMPLE" = "true" ] && args+=(--sample)
+          [ "$APPLY" = "true" ] && args+=(--apply)
+          # Exit 2 means some rows failed. The script prints their line numbers
+          # and status codes, never their content, and says re-running is safe.
+          npm run backfill-webform -- "${args[@]}"
+
+      - name: Remove the export
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/export"
