@@ -351,6 +351,11 @@ function hostMatches(target: string, url: string): boolean {
   }
 }
 
+/** The raw llm_responses/live response for one task body (diagnostics). */
+export async function rawLlmCall(creds: DfsCreds, provider: string, body: Record<string, unknown>): Promise<any> {
+  return post(creds, `/ai_optimization/${AEO_PROVIDERS[provider] || provider}/llm_responses/live`, [body]);
+}
+
 /**
  * Ask one provider a single prompt and detect whether the brand is mentioned /
  * the domain cited. Errors are captured per-call, never thrown, so one bad
