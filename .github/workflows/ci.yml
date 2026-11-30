@@ -178,3 +178,5 @@ jobs:
         run: npm run verify-call-backfill
       - name: Branded-search months job, against a pretend Search Console (real SQL)
         run: npm run verify-query-months
+      - name: A churned client is written as nought in the MRR snapshot
+        run: npm run verify-mrr-rule

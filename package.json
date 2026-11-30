@@ -51,6 +51,7 @@
     "import-aeo": "tsx src/import-aeo.ts",
     "import-webops": "tsx src/import-webops.ts",
     "snapshot-mrr": "tsx src/snapshot-mrr.ts",
+    "verify-mrr-rule": "tsx src/verify-mrr-rule.ts",
     "send-notifications": "tsx src/send-notifications.ts",
     "send-outbound-emails": "tsx src/send-outbound-emails.ts",
     "verify-morning-html": "tsx src/verify-morning-html.ts",
