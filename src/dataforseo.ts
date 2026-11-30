@@ -319,17 +319,19 @@ export interface AeoResult {
   error: string | null;
 }
 
-/** Pull raw answer text + any citation urls from an LLM-responses result item. */
-function extractAnswer(result: any): { text: string; urls: string[] } {
+/**
+ * Pull the answer text and citation urls from an llm_responses/live result (checked against real
+ * responses 2026-11-30). The text is at items[].sections[].text with citations in
+ * sections[].annotations[].url; the engine's search_results[].url are citations too. Older/other
+ * shapes (items[].text, items[].content) are still read.
+ */
+export function extractAnswer(result: any): { text: string; urls: string[] } {
   const items: any[] = Array.isArray(result?.items) ? result.items : [];
   let text = "";
   const urls: string[] = [];
-  for (const it of items) {
-    if (typeof it?.text === "string") text += " " + it.text;
-    if (typeof it?.content === "string") text += " " + it.content;
-    // Annotations / citations carry source urls under a few possible shapes.
+  const addCites = (node: any) => {
     for (const key of ["annotations", "citations", "sources", "references"]) {
-      const arr = it?.[key];
+      const arr = node?.[key];
       if (Array.isArray(arr)) {
         for (const a of arr) {
           const u = a?.url || a?.link || a?.source || (typeof a === "string" ? a : null);
@@ -337,6 +339,20 @@ function extractAnswer(result: any): { text: string; urls: string[] } {
         }
       }
     }
+  };
+  for (const it of items) {
+    if (typeof it?.text === "string") text += " " + it.text;
+    if (typeof it?.content === "string") text += " " + it.content;
+    addCites(it);
+    if (Array.isArray(it?.sections)) {
+      for (const sec of it.sections) {
+        if (typeof sec?.text === "string") text += " " + sec.text;
+        addCites(sec);
+      }
+    }
+  }
+  if (Array.isArray(result?.search_results)) {
+    for (const r of result.search_results) if (typeof r?.url === "string") urls.push(r.url);
   }
   return { text: text.trim(), urls };
 }
@@ -349,6 +365,11 @@ function hostMatches(target: string, url: string): boolean {
   } catch {
     return url.toLowerCase().includes(t);
   }
+}
+
+/** Model names a provider offers for llm_responses (diagnostics). */
+export async function llmModels(creds: DfsCreds, provider: string): Promise<any> {
+  return getJson(creds, `/ai_optimization/${AEO_PROVIDERS[provider] || provider}/llm_responses/models`);
 }
 
 /** The raw llm_responses/live response for one task body (diagnostics). */

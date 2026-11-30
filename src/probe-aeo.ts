@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
-import { credsFromEnv, aeoCheck, AEO_PROVIDERS, buildLlmPayload, rawLlmCall } from "./dataforseo.js";
+import { credsFromEnv, aeoCheck, AEO_PROVIDERS, buildLlmPayload, rawLlmCall, llmModels } from "./dataforseo.js";
 
 /** Key-only outline of a value: names and types, no long text, no credentials. */
 function shape(v: any, d = 0): any {
@@ -19,6 +19,7 @@ async function main() {
   const provider = (process.argv.find((a) => a.startsWith("--provider="))?.slice(11) || "chatgpt").trim();
   const creds = credsFromEnv();
   if (provider === "all") {
+    for (const p of Object.keys(AEO_PROVIDERS)) { try { const m = await llmModels(creds, p); const l = (m?.tasks?.[0]?.result ?? []) as any[]; console.log(`### MODELS ${p}: ${l.map((x) => `${x.model_name}${x.web_search ? "+ws" : ""}`).join(", ").slice(0, 700)}`); } catch (e) { console.log(`### MODELS ${p} failed ${String(e).slice(0, 100)}`); } }
     for (const p of Object.keys(AEO_PROVIDERS)) {
       const raw = await rawLlmCall(creds, p, buildLlmPayload(p, "what is the best plumber in Columbus Ohio"));
       const t = raw?.tasks?.[0];
