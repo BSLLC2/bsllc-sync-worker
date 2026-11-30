@@ -14,6 +14,7 @@ import { getAccessToken as dmToken, buildIngestBody, chunk, ingest, requestStatu
 // Enhanced conversions for leads (R25): hashed phone / email ride with each conversion when the gate allows.
 // Raw values and hashes stay in memory; only counts are logged or recorded.
 import { hashedIdentifiers, identifierGate, identifierCounts, identifierSummary, identifierRecord, identifierRecordKey, identifiersCleanWithin, CHECK_SAMPLE_MAX } from "./ads/user-identifiers.js";
+import { statsKey, nextStats, statsLine, type StatsValue } from "./ads/offline-upload-stats.js";
 
 /**
  * CLOSE-THE-LOOP: real admissions → Google Ads offline conversions.
@@ -267,6 +268,16 @@ async function main() {
     // Identifiers (R25): an OCH upload (send or validate) carries them only when OCH_ENHANCED_IDENTIFIERS=send.
     // Without the switch the admissions still go, by click id alone.
     const sending = args.api === "send";
+    // Handoff 146 (R97): what this run did, as counts only, for the app's och_freshness check and the heartbeat note.
+    // A real send adds its accepted and refused rows to the rolling 7-day totals; a validate-only run adds none.
+    const recordStats = async (mode: "send" | "validate", t: { accepted: number; refused: number } | null, error: string | null): Promise<StatsValue> => {
+      const key = statsKey(args.clientSlug);
+      const { rows: prev } = await pgc.query<{ value: string }>("SELECT value FROM app_settings WHERE key=$1", [key]);
+      const v = nextStats(prev[0]?.value, { mode, at: new Date(), accepted: t ? t.accepted : null, rejected: t ? t.refused : null, error });
+      await pgc.query("INSERT INTO app_settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify(v)]);
+      console.log(statsLine(v));
+      return v;
+    };
     const gate = identifierGate(args.clientSlug, sending, process.env);
     const { rows: idRec } = await pgc.query<{ value: string }>("SELECT value FROM app_settings WHERE key=$1", [identifierRecordKey(args.clientSlug)]);
     const idClean = identifiersCleanWithin(idRec[0]?.value, new Date());
@@ -278,7 +289,11 @@ async function main() {
     let checkOnly = false;
     if (fresh.length === 0) {
       const wantCheck = !args.dryRun && !args.csvPath && (!sending || (gate.include && !idClean));
-      if (!wantCheck) { console.log("All matches already uploaded. Exiting cleanly."); return; }
+      if (!wantCheck) {
+        console.log("All matches already uploaded. Exiting cleanly.");
+        if (args.api && !args.dryRun && !args.csvPath) await recordStats(sending ? "send" : "validate", null, null);
+        return;
+      }
       batch = [...matches].sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, CHECK_SAMPLE_MAX);
       checkOnly = true;
       console.log(`All matches already uploaded. Asking Google to check the ${batch.length} most recent (validate only: nothing is sent or recorded).`);
@@ -397,7 +412,11 @@ async function main() {
         await pgc.query("INSERT INTO app_settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [vKey, new Date().toISOString()]);
       }
       if (!sending || checkOnly) {
-        if (v.failedBatches > 0 || v.refused > 0) { console.error(`Google refused ${v.refused} of ${batch.length} row(s) in the validate-only check. First reason: ${v.firstReason ?? "not stated"}.`); process.exit(1); }
+        if (v.failedBatches > 0 || v.refused > 0) {
+          await recordStats(sending ? "send" : "validate", null, v.firstReason ?? `Google refused ${v.refused} row(s) in the validate-only check`);
+          console.error(`Google refused ${v.refused} of ${batch.length} row(s) in the validate-only check. First reason: ${v.firstReason ?? "not stated"}.`); process.exit(1);
+        }
+        await recordStats(sending ? "send" : "validate", null, null);
         console.log(`Validate-only pass OK: Google accepted ${v.accepted} of ${batch.length}. Nothing was sent to the account.${checkOnly ? "" : " Run again with --api=send to send."}`);
         return;
       }
@@ -415,7 +434,7 @@ async function main() {
       process.exit(1);
     }
     const sent = await ingestAll(dmTok, dest, buildRows(includeIds), false);
-    if (sent.failedBatches > 0) { console.error(`Data Manager did not take ${sent.failedBatches} batch(es). First reason: ${sent.firstReason ?? "not stated"}.`); process.exit(1); }
+    if (sent.failedBatches > 0) { await recordStats("send", sent, sent.firstReason ?? "Data Manager did not take a batch"); console.error(`Data Manager did not take ${sent.failedBatches} batch(es). First reason: ${sent.firstReason ?? "not stated"}.`); process.exit(1); }
     // Keep the refusal on the Setup row when this send went without identifiers.
     if (!idRefusal) await saveIdRecord("send", sent);
     // Accepted by the API (the request status says how many Google then processed).
@@ -427,6 +446,7 @@ async function main() {
       );
     }
     console.log(`Sent ${sent.accepted} conversion(s) through the Data Manager API and recorded them. Google may take hours to show them in the conversion action.`);
+    await recordStats("send", sent, idRefusal);
     if (idRefusal) { console.error(idRefusal); process.exit(1); }
   } finally {
     await pgc.end();
