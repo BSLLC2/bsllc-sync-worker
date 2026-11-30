@@ -88,4 +88,14 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         # --log: on failure the note is the script's last error line, so the
         # Data health page says why instead of the bare "job status: failure".
-        run: npm run heartbeat -- --job=offline_conversions --status=${{ job.status }} --log=run.log
+        #
+        # Handoff 146 (R97): the run prints one line, `mode=send sent=N accepted=N rejected=N`, counts only. It is the
+        # heartbeat note, and the heartbeat is red when anything was rejected. With a rejection the log is not passed,
+        # so the note stays that line instead of being replaced by the log's last line.
+        run: |
+          STATUS="${{ job.status }}"
+          NOTE=""
+          if [ -f run.log ]; then NOTE=$(grep -E '^mode=(send|validate)( |$)' run.log | tail -1 || true); fi
+          LOGARG="--log=run.log"
+          if echo "$NOTE" | grep -qE 'rejected=[1-9]'; then STATUS=failure; LOGARG=""; fi
+          npm run heartbeat -- --job=offline_conversions --status="$STATUS" --note="$NOTE" $LOGARG

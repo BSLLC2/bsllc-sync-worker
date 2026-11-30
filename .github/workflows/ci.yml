@@ -110,6 +110,8 @@ jobs:
         run: npm run verify-enhanced-identifiers
       - name: Sales-sheet upload, through the Data Manager only
         run: npm run verify-offline-upload
+      - name: The OCH upload says what it sent, counts only (handoff 146)
+        run: npm run verify-offline-upload-stats
       - name: OCH sheet connection, end to end against a pretend Google
         run: npm run verify-och-e2e
       - name: DPG tracker import, against a pretend Google
@@ -182,3 +184,5 @@ jobs:
         run: npm run verify-call-backfill
       - name: Branded-search months job, against a pretend Search Console (real SQL)
         run: npm run verify-query-months
+      - name: A churned client is written as nought in the MRR snapshot
+        run: npm run verify-mrr-rule
