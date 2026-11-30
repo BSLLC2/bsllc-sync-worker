@@ -260,11 +260,12 @@ export const AEO_PROVIDERS: Record<string, string> = {
  * model_name is required by the llm_responses/live endpoint — DataForSEO
  * resolves a family name (e.g. "gpt-4.1-mini") to its latest version, so
  * these don't need updating every time a provider ships a new snapshot.
+ * gemini-2.5-pro was retired by DataForSEO (40501 on model_name, 2026-11-30); gemini-3.1-pro-preview is the Pro-tier model on its models list.
  * Overridable per provider via env var in case DataForSEO retires one.
  */
 const AEO_MODEL_NAME: Record<string, string> = {
   chatgpt: process.env.AEO_MODEL_CHATGPT || "gpt-4.1-mini",
-  gemini: process.env.AEO_MODEL_GEMINI || "gemini-2.5-pro",
+  gemini: process.env.AEO_MODEL_GEMINI || "gemini-3.1-pro-preview",
   perplexity: process.env.AEO_MODEL_PERPLEXITY || "sonar",
 };
 

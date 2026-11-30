@@ -15,7 +15,7 @@ for (const [provider, seg] of Object.entries(AEO_PROVIDERS)) {
 }
 ok(!("web_search" in buildLlmPayload("perplexity", "x")), "perplexity request has no web_search (the 40501 field)");
 ok(validateLlmPayload("perplexity", { user_prompt: "x", model_name: "sonar", web_search: true }).length > 0, "validator rejects web_search on perplexity");
-ok(validateLlmPayload("gemini", { user_prompt: "x", model_name: "gemini-2.5-pro", web_search: true }).length === 0, "gemini accepts web_search");
+ok(validateLlmPayload("gemini", { user_prompt: "x", model_name: "gemini-3.1-pro-preview", web_search: true }).length === 0, "gemini accepts web_search");
 ok(validateLlmPayload("claude", { user_prompt: "x", model_name: "claude-sonnet-4-0", web_search: true, max_output_tokens: 300 }).length === 0, "claude valid");
 ok(validateLlmPayload("chat_gpt", { user_prompt: "x", model_name: "gpt-4.1-mini", max_output_tokens: 5000 }).length > 0, "out-of-range max_output_tokens rejected");
 ok(validateLlmPayload("claude", { user_prompt: "x", model_name: "m", temperature: 1.5 }).length > 0, "claude temperature over 1 rejected");
