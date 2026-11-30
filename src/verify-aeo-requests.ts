@@ -3,7 +3,7 @@
  * read is never stored as "brand not named". No network, no database.
  */
 import { buildLlmPayload, validateLlmPayload, AEO_PROVIDERS, LLM_ALLOWED_FIELDS, aeoCheck, type AeoResult } from "./dataforseo.js";
-import { summarizeAeo } from "./aeo-summary.js";
+import { summarizeAeo, excludeChurned } from "./aeo-summary.js";
 
 let failed = 0;
 function ok(c: boolean, m: string) { if (!c) { failed++; console.error("FAIL: " + m); } }
@@ -48,6 +48,9 @@ globalThis.fetch = reply([{ status_code: 20000, result: [{ items: [{ text: "Try 
 r = await aeoCheck(creds, "perplexity", "q", "Brand", null);
 ok(!r.error && r.mentioned, "a real answer naming the brand is mentioned");
 globalThis.fetch = realFetch;
+
+const split = excludeChurned([{ name: "Franklin Brazing", status: "churned" }, { name: "Tablespoon", status: "active" }, { name: "Unknown", status: null }]);
+ok(split.toRead.length === 1 && split.toRead[0]!.name === "Tablespoon", "churned and status-unknown clients are not read");
 
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }
 console.log("verify-aeo-requests: all checks passed");

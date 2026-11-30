@@ -3,7 +3,7 @@ import "dotenv/config";
 import pg from "pg";
 import { runDashboardSync, type SyncEntry } from "./emit.js";
 import { credsFromEnv, aeoCheck, AEO_PROVIDERS, type AeoResult } from "./dataforseo.js";
-import { summarizeAeo } from "./aeo-summary.js";
+import { summarizeAeo, excludeChurned } from "./aeo-summary.js";
 
 /**
  * Weekly AEO (Answer Engine Optimization) visibility tracking via DataForSEO's
@@ -24,7 +24,7 @@ import { summarizeAeo } from "./aeo-summary.js";
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-interface ClientRow { id: string; name: string; brand_name: string | null; seo_domain: string | null; }
+interface ClientRow { id: string; name: string; brand_name: string | null; seo_domain: string | null; status: string | null; }
 
 function req(name: string): string {
   const v = process.env[name];
@@ -52,10 +52,13 @@ async function main() {
   const syncs: SyncEntry[] = [];
   try {
     const clients = (await c.query<ClientRow>(
-      `SELECT id, name, brand_name, seo_domain FROM clients`,
+      `SELECT id, name, brand_name, seo_domain, status FROM clients`,
     )).rows;
 
-    for (const client of clients) {
+    // A churned client is never read. If the client list cannot be read the query throws and nothing runs.
+    const { toRead, skipped } = excludeChurned(clients);
+    for (const k of skipped) console.log(`Skipping ${k.name}: the account is churned.`);
+    for (const client of toRead) {
       const slug = slugify(client.name);
       if (onlyClient && slug !== onlyClient && client.id !== onlyClient) continue;
       const prompts = (await c.query<{ prompt: string }>(

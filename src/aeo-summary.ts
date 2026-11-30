@@ -35,3 +35,13 @@ export function summarizeAeo(providers: string[], perPrompt: AeoResult[][]) {
   for (const p of providers) metrics[`aeo.mention_rate_${p}`] = checked[p] ? (mentions[p] ?? 0) / checked[p]! : null;
   return { errors, calls, checkedPrompts, mentionedPrompts, citedPrompts, metrics };
 }
+
+/** Split clients into those to read and churned ones to skip. A missing status fails closed: it is not read. */
+export function excludeChurned<T extends { status?: string | null }>(clients: T[]): { toRead: T[]; skipped: T[] } {
+  const toRead: T[] = [], skipped: T[] = [];
+  for (const c of clients) {
+    const st = typeof c.status === "string" ? c.status.trim().toLowerCase() : "";
+    (st === "" || st === "churned" ? skipped : toRead).push(c);
+  }
+  return { toRead, skipped };
+}
