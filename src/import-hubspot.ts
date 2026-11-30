@@ -184,7 +184,12 @@ async function main() {
     const mapped = STAGE[d.properties.dealstage ?? ""];
     const openStage = mapped && mapped !== CLOSED_WON_STAGE && mapped !== CLOSED_LOST_STAGE ? mapped : "Qualified to buy";
     const stage = dealStageLabel(status, openStage);
-    const amount = Number(d.properties.amount ?? 0);
+    // R4: HubSpot leaves `amount` blank on a deal nobody priced. That used to arrive as 0, the same as a deal typed at $0,
+    // so an average of won deals counted it as a free sale. amountCents stays a number (the app's contract requires it) and
+    // amountTyped says whether anyone typed it. Optional on the app side: an app that predates it strips the key.
+    const rawAmount = d.properties.amount;
+    const amount = Number(rawAmount ?? 0);
+    const amountTyped = rawAmount != null && String(rawAmount).trim() !== "" && Number.isFinite(amount);
     return [{
       hubspotId: d.id,
       companyHubspotId: assocFirst(d, "companies"),
@@ -200,6 +205,7 @@ async function main() {
       stage,
       status,
       amountCents: Number.isFinite(amount) ? Math.round(amount * 100) : 0,
+      amountTyped,
       closeDate: d.properties.closedate ? String(d.properties.closedate).slice(0, 10) : null,
       ownerName: d.properties.hubspot_owner_id ? owners.get(String(d.properties.hubspot_owner_id)) ?? null : null,
       source: d.properties.hs_analytics_source || null,
