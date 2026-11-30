@@ -268,6 +268,47 @@ const AEO_MODEL_NAME: Record<string, string> = {
   perplexity: process.env.AEO_MODEL_PERPLEXITY || "sonar",
 };
 
+/**
+ * Fields each llm_responses/live endpoint accepts (DataForSEO docs, checked 2026-11-30).
+ * Anything else answers 40501 "Invalid Field" and the whole request is not processed.
+ * Perplexity has NO web_search field (its sonar models search the web by default); sending it
+ * is what made every Perplexity call fail.
+ */
+export const LLM_ALLOWED_FIELDS: Record<string, readonly string[]> = {
+  chat_gpt: ["user_prompt", "model_name", "max_output_tokens", "temperature", "top_p", "web_search", "force_web_search", "web_search_country_iso_code", "web_search_city", "system_message", "message_chain", "tag"],
+  gemini: ["user_prompt", "model_name", "max_output_tokens", "temperature", "top_p", "web_search", "system_message", "message_chain", "tag"],
+  perplexity: ["user_prompt", "model_name", "max_output_tokens", "temperature", "top_p", "web_search_country_iso_code", "system_message", "message_chain", "tag"],
+  claude: ["user_prompt", "model_name", "max_output_tokens", "temperature", "top_p", "web_search", "force_web_search", "use_reasoning", "system_message", "message_chain", "tag"],
+};
+
+/** Returns a list of problems with one llm_responses/live task body; empty means valid. */
+export function validateLlmPayload(seg: string, body: Record<string, unknown>): string[] {
+  const allowed = LLM_ALLOWED_FIELDS[seg];
+  if (!allowed) return [`unknown provider segment ${seg}`];
+  const bad: string[] = [];
+  for (const k of Object.keys(body)) if (!allowed.includes(k)) bad.push(`field ${k} is not allowed for ${seg}`);
+  if (typeof body.user_prompt !== "string" || !body.user_prompt.trim()) bad.push("user_prompt is required");
+  else if (body.user_prompt.length > 500) bad.push("user_prompt is over 500 characters");
+  if (typeof body.model_name !== "string" || !body.model_name.trim()) bad.push("model_name is required");
+  const mot = body.max_output_tokens;
+  if (mot !== undefined && !(Number.isInteger(mot) && (mot as number) >= 1 && (mot as number) <= 4096)) bad.push("max_output_tokens must be an integer 1-4096");
+  const t = body.temperature;
+  const tmax = seg === "claude" ? 1 : seg === "perplexity" ? 1.9 : 2;
+  if (t !== undefined && !(typeof t === "number" && t >= 0 && t <= tmax)) bad.push(`temperature must be 0-${tmax}`);
+  if (body.top_p !== undefined && body.temperature !== undefined && (seg === "chat_gpt" || seg === "claude")) bad.push("top_p cannot be used with temperature");
+  return bad;
+}
+
+/** The task body for one AI-answer question. Throws if it would be rejected as an invalid field. */
+export function buildLlmPayload(provider: string, prompt: string): Record<string, unknown> {
+  const seg = AEO_PROVIDERS[provider] || provider;
+  const body: Record<string, unknown> = { user_prompt: prompt, model_name: AEO_MODEL_NAME[provider] || AEO_MODEL_NAME.chatgpt };
+  if (seg !== "perplexity") body.web_search = true;
+  const bad = validateLlmPayload(seg, body);
+  if (bad.length) throw new Error(`invalid ${seg} request: ${bad.join("; ")}`);
+  return body;
+}
+
 export interface AeoResult {
   prompt: string;
   provider: string;
@@ -324,7 +365,7 @@ export async function aeoCheck(
 ): Promise<AeoResult> {
   const seg = AEO_PROVIDERS[provider] || provider;
   try {
-    const payload = [{ user_prompt: prompt, model_name: AEO_MODEL_NAME[provider] || AEO_MODEL_NAME.chatgpt, web_search: true }];
+    const payload = [buildLlmPayload(provider, prompt)];
     const resp = await post(creds, `/ai_optimization/${seg}/llm_responses/live`, payload);
     const rt = Array.isArray(resp?.tasks) ? resp.tasks[0] : null;
     if (!rt || rt.status_code !== 20000) {
@@ -332,6 +373,8 @@ export async function aeoCheck(
     }
     const result = Array.isArray(rt.result) ? rt.result[0] : null;
     const { text, urls } = extractAnswer(result);
+    // No answer text is a failed read, not an answer that leaves the brand out.
+    if (!text) return { prompt, provider, mentioned: false, cited: false, error: "empty answer: the provider returned no text" };
     const mentioned = brand.trim().length > 0 && text.toLowerCase().includes(brand.trim().toLowerCase());
     const cited = Boolean(domain && urls.some((u) => hostMatches(domain, u)));
     return { prompt, provider, mentioned, cited, error: null };

@@ -267,6 +267,7 @@
     "integrus-strategy-check-2": "tsx src/integrus-strategy-check-2.ts",
     "verify-qbo-reconcile": "tsx src/verify-qbo-reconcile.ts",
     "verify-alert-reminder": "tsx src/verify-alert-reminder.ts",
+    "verify-aeo-requests": "tsx src/verify-aeo-requests.ts",
     "verify-reply-to": "tsx src/verify-reply-to.ts",
     "integrus-research": "tsx src/integrus-research.ts",
     "integrus-aeo-research": "tsx src/integrus-aeo-research.ts",
