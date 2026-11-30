@@ -8,6 +8,7 @@ import { buildFeedEntries, buildFeedSummary, readRows, type RowItem } from "./tr
 import { buildMergedSummary, mergeSheets, sheetLabels, type SheetRead } from "./tracker/merge.js";
 import { resolveLayouts } from "./tracker/table.js";
 import { openSource } from "./tracker/source.js";
+import { gateByChurn } from "./tracker/churn-gate.js";
 import { diagnoseLines } from "./tracker/diagnose.js";
 import { findCandidates, indexLeads, leadMatchLine, noMatch, resolveLeadColumns, type LeadMatchSummary } from "./tracker/lead-match.js";
 import type { FeedSummary } from "./tracker/reading.js";
@@ -256,7 +257,8 @@ async function single(cfg: TrackerConfig, o: { dryRun: boolean; diagnose: boolea
   return { line: lineFor(cfg.clientSlug, warns, { sourceKind: cfg.source, rows: r.rows, counted: r.counted.length, pending: r.pending.length }), findings: warns };
 }
 
-async function churnedClientNames(names: string[]): Promise<Set<string>> {
+/** The lowercased churned names, or null when the lookup failed (the caller must then read nothing). */
+async function churnedClientNames(names: string[]): Promise<Set<string> | null> {
   const url = process.env.DATABASE_URL;
   if (!url || names.length === 0) return new Set();
   const c = new pg.Client({ connectionString: url });
@@ -264,7 +266,7 @@ async function churnedClientNames(names: string[]): Promise<Set<string>> {
     await c.connect();
     const r = await c.query<{ name: string }>(`SELECT name FROM clients WHERE status = 'churned' AND lower(name) = ANY($1::text[])`, [names.map((n) => n.toLowerCase())]);
     return new Set(r.rows.map((x) => x.name.toLowerCase()));
-  } catch { return new Set(); } finally { await c.end().catch(() => {}); }
+  } catch { return null; } finally { await c.end().catch(() => {}); }
 }
 
 async function main() {
@@ -273,9 +275,13 @@ async function main() {
   const want = arg("client")?.trim();
   const all0 = TRACKER_CONFIGS.filter((c) => !want || c.key === want || c.clientSlug === want);
   // A churned client's sheet is nobody's to chase: it is skipped and says so, never counted as a stopped read.
-  const churned = await churnedClientNames(all0.map((c) => c.clientName));
-  for (const c of all0) if (churned.has(c.clientName.toLowerCase())) console.log(`Skipping ${c.clientName}: the account is churned.`);
-  const configs = all0.filter((c) => !churned.has(c.clientName.toLowerCase()));
+  const gate = gateByChurn(all0, await churnedClientNames(all0.map((c) => c.clientName)));
+  if (gate.kind === "unreadable") {
+    console.error(`TRACKER-FEED ${want ?? "all"} stop check_crashed: ${gate.line}.`);
+    process.exit(1);
+  }
+  for (const c of gate.skipped) console.log(`Skipping ${c.clientName}: the account is churned.`);
+  const configs = gate.toRead;
   if (configs.length === 0 && all0.length > 0) {
     console.log("Every configured tracker belongs to a churned account. Nothing to read.");
     console.log("TRACKER-FEED all ok nothing_to_read: every configured sheet belongs to a churned account.");
