@@ -2,7 +2,7 @@
  * AI answers: every llm_responses/live request carries only fields the provider documents, and a failed
  * read is never stored as "brand not named". No network, no database.
  */
-import { buildLlmPayload, validateLlmPayload, AEO_PROVIDERS, LLM_ALLOWED_FIELDS, aeoCheck, type AeoResult } from "./dataforseo.js";
+import { buildLlmPayload, validateLlmPayload, AEO_PROVIDERS, LLM_ALLOWED_FIELDS, aeoCheck, extractAnswer, type AeoResult } from "./dataforseo.js";
 import { summarizeAeo, excludeChurned } from "./aeo-summary.js";
 
 let failed = 0;
@@ -47,6 +47,26 @@ ok(!!r.error, "empty answer is an error, not 'not named'");
 globalThis.fetch = reply([{ status_code: 20000, result: [{ items: [{ text: "Try Brand today" }] }] }]);
 r = await aeoCheck(creds, "perplexity", "q", "Brand", null);
 ok(!r.error && r.mentioned, "a real answer naming the brand is mentioned");
+
+// Real response shape (probe run 2026-11-30, invented text): items[].sections[].text, sections[].annotations[].url,
+// result.search_results[].url. Same shape for chat_gpt, gemini and perplexity.
+const realShape = (text: string, annUrl: string, srUrl: string) => ({
+  model_name: "m", input_tokens: 1, output_tokens: 1, reasoning_tokens: 0, web_search: true, money_spent: 0, datetime: "2026-11-30 00:00:00 +00:00",
+  items: [{ type: "message", sections: [{ type: "text", text, annotations: [{ title: "t", url: annUrl }] }] }],
+  fan_out_queries: ["q"], search_results: [{ title: null, url: srUrl, date: null, snippet: null }],
+});
+for (const p of ["chatgpt", "gemini", "perplexity"]) {
+  const a = extractAnswer(realShape("Tablespoon builds websites in Ohio.", "https://tablespoon.com/a", "https://other.com/b"));
+  ok(a.text.includes("Tablespoon"), `${p}: text read from sections`);
+  ok(a.urls.includes("https://tablespoon.com/a") && a.urls.includes("https://other.com/b"), `${p}: annotation and search_results urls read`);
+  globalThis.fetch = reply([{ status_code: 20000, result: [realShape("Try Tablespoon.", "https://tablespoon.com/a", "https://x.com")] }]);
+  const rr = await aeoCheck(creds, p, "q", "Tablespoon", "tablespoon.com");
+  ok(!rr.error && rr.mentioned && rr.cited, `${p}: real shape answer is mentioned and cited`);
+  globalThis.fetch = reply([{ status_code: 20000, result: [realShape("Nothing relevant here.", "https://a.com", "https://b.com")] }]);
+  const rn = await aeoCheck(creds, p, "q", "Tablespoon", "tablespoon.com");
+  ok(!rn.error && !rn.mentioned && !rn.cited, `${p}: an answer without the brand is a real "not named"`);
+}
+ok(extractAnswer({ items: [{ type: "message", sections: [] }] }).text === "", "no sections gives empty text (an error upstream)");
 globalThis.fetch = realFetch;
 
 const split = excludeChurned([{ name: "Franklin Brazing", status: "churned" }, { name: "Tablespoon", status: "active" }, { name: "Unknown", status: null }]);
