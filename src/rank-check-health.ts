@@ -29,3 +29,12 @@ export function mostFailed(results: readonly SerpResult[]): string | null {
   const first = results.find((r) => r.error)?.error ?? "";
   return `${failed} of ${results.length} checks failed (first reason: ${first.slice(0, 120)}).`;
 }
+
+/**
+ * The lines that turn the job red for one client. Only a read that failed counts. A site found in none of its answered searches
+ * (blindCheck) is a measured 0 and a finding, never a failed job, so it is not here.
+ */
+export function redLinesFor(slug: string, results: readonly SerpResult[]): string[] {
+  const failed = mostFailed(results);
+  return failed ? [`${slug}: ${failed}`] : [];
+}

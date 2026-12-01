@@ -6,7 +6,7 @@ import pg from "pg";
 import { runDashboardSync, type SyncEntry } from "./emit.js";
 import { credsFromEnv, serpRanks, type SerpTask, type SerpResult } from "./dataforseo.js";
 import { serpTableExists, writeSerpCapture } from "./serp-results.js";
-import { blindCheck, mostFailed } from "./rank-check-health.js";
+import { blindCheck, redLinesFor } from "./rank-check-health.js";
 
 /**
  * Weekly SEO rank tracking via DataForSEO's SERP API. Reads each client's
@@ -195,10 +195,10 @@ async function main() {
       const skippedBaseline = results.length - coreResults.length;
 
       // A check can finish and still have read nothing. Say so in the log, on the sync and on the job's heartbeat, so it is never a green week.
-      const failedShare = mostFailed(results);
-      if (failedShare) redLines.push(`${slug}: ${failedShare}`);
+      redLines.push(...redLinesFor(slug, results));
       const blind = blindCheck(domain, results);
-      if (blind) { redLines.push(`${slug}: ${blind}`); console.log(`! ${slug}: ${blind}`); }
+      // Not found in any answered search is a finding (a measured 0 of N), never a failed job: the reads completed. Only failed reads turn the run red.
+      if (blind) console.log(`! finding ${slug}: ${blind}`);
 
       const tracked = coreResults.length;
       const ranked = coreResults.filter((r) => r.rank != null);
@@ -215,7 +215,7 @@ async function main() {
       syncs.push({
         ...base,
         data_state: "live",
-        error_message: blind ?? (okErrors ? `${okErrors}/${tracked} keyword(s) errored` : null),
+        error_message: (okErrors ? `${okErrors}/${tracked} keyword(s) errored` : null),
         metrics: {
           "seo.keywords_tracked": tracked,
           "seo.keywords_ranked": ranked.length,
@@ -237,7 +237,7 @@ async function main() {
 
   if (!syncs.length) { console.log("No clients with SEO targets — nothing to sync."); return; }
   const code = runDashboardSync({ dashboardDir, databaseUrl }, syncs, { dryRun });
-  // The positions are kept either way. The run itself is red when a book's checks mostly failed or found no site, so the heartbeat says so.
+  // The positions are kept either way. The run itself is red only when a client's checks mostly failed to read; a site found in none of its searches is a saved 0, not a failure, so the heartbeat says so.
   if (redLines.length) { console.error(`Position checks need a look:\n${redLines.join("\n")}`); process.exit(code || 1); }
   process.exit(code);
 }
