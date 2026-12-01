@@ -269,17 +269,18 @@ export function toFetched(mailbox: string, msg: any): FetchedMessage {
   };
 }
 
-/** The Gmail queries that cover `days` back from now: one query for a short
+/** Drafts are excluded (-in:drafts): a draft was never sent, and the app also drops any DRAFT-labelled message.
+ *  The Gmail queries that cover `days` back from now: one query for a short
  *  window, one per day for a long one (newest day first). */
 export function windowQueries(days: number, now: Date = new Date()): Array<{ label: string; q: string }> {
-  if (days <= PAGE_BY_DAY_OVER) return [{ label: `last ${days}d`, q: `newer_than:${days}d -in:chats` }];
+  if (days <= PAGE_BY_DAY_OVER) return [{ label: `last ${days}d`, q: `newer_than:${days}d -in:chats -in:drafts` }];
   const out: Array<{ label: string; q: string }> = [];
   const DAY = 86_400;
   const end = Math.floor(now.getTime() / 1000) + 3600; // an hour of slack past "now"
   for (let i = 0; i < days; i++) {
     const before = end - i * DAY;
     const after = before - DAY;
-    out.push({ label: new Date(after * 1000).toISOString().slice(0, 10), q: `after:${after} before:${before} -in:chats` });
+    out.push({ label: new Date(after * 1000).toISOString().slice(0, 10), q: `after:${after} before:${before} -in:chats -in:drafts` });
   }
   return out;
 }
