@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { isTransientDfs, organicHost, serpRanks, topOrganic } from "./dataforseo.js";
 import type { SerpResult } from "./dataforseo.js";
-import { blindCheck, mostFailed } from "./rank-check-health.js";
+import { blindCheck, mostFailed, redLinesFor } from "./rank-check-health.js";
 import { parseClarity, hostsDetail } from "./page-behaviour/clarity.js";
 import { providerLocationName, isPlaceholderPlace } from "./research-location.js";
 
@@ -28,6 +28,10 @@ const twelve = Array.from({ length: 12 }, (_, i) => ok(`k${i}`, null));
 assert.match(blindCheck("mine.org", twelve) ?? "", /found for none of 12.*"mine\.org".*a\.com/);
 assert.equal(blindCheck("mine.org", [...twelve.slice(0, 11), ok("k11", 7)]), null);
 assert.equal(blindCheck("mine.org", twelve.slice(0, 9)), null); // too few to say
+// a measured 0 of 12 is a finding: it never turns the job red. Failed reads do.
+assert.deepEqual(redLinesFor("mine", twelve), []);
+assert.match(redLinesFor("mine", [...twelve.slice(0, 4), ...Array.from({ length: 8 }, (_, i) => bad(`f${i}`, "HTTP 401"))])[0] ?? "", /^mine: 8 of 12 checks failed/);
+assert.deepEqual(redLinesFor("mine", []), []);
 assert.equal(blindCheck("mine.org", [...twelve.slice(0, 9), bad("x", "boom"), bad("y", "boom"), bad("z", "boom")]), null); // errors are not answers
 
 // most failed
