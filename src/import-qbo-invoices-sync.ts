@@ -96,6 +96,7 @@ async function main() {
     await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS sync_closed_at TIMESTAMPTZ`);
     await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS sync_closed_reason TEXT`);
     await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS sync_closed_balance_cents INTEGER`);
+    await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS invoice_link TEXT`);
     await c.query(`CREATE INDEX IF NOT EXISTS idx_qbo_invoices_customer ON qbo_invoices (customer_id)`);
     await c.query(`
       CREATE TABLE IF NOT EXISTS qbo_recurring_invoices (
@@ -182,16 +183,16 @@ async function main() {
     const invoiceFetchCompleted = true;
     for (const inv of invoices) {
       await c.query(
-        `INSERT INTO qbo_invoices (id, customer_id, customer_name, doc_number, txn_date, due_date, total_cents, balance_cents, synced_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+        `INSERT INTO qbo_invoices (id, customer_id, customer_name, doc_number, txn_date, due_date, total_cents, balance_cents, invoice_link, synced_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
          ON CONFLICT (id) DO UPDATE SET customer_id = EXCLUDED.customer_id, customer_name = EXCLUDED.customer_name,
            doc_number = EXCLUDED.doc_number, txn_date = EXCLUDED.txn_date, due_date = EXCLUDED.due_date,
-           total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, synced_at = now(),
+           total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, invoice_link = EXCLUDED.invoice_link, synced_at = now(),
            -- An invoice QuickBooks is returning again is not a closed one. The
            -- mark ends itself here rather than needing anybody to clear it,
            -- the same way the app's own staging flags do.
            sync_closed_at = NULL, sync_closed_reason = NULL, sync_closed_balance_cents = NULL`,
-        [inv.id, inv.customerId, inv.customerName, inv.docNumber, inv.txnDate, inv.dueDate, toCents(inv.totalAmt), toCents(inv.balance)],
+        [inv.id, inv.customerId, inv.customerName, inv.docNumber, inv.txnDate, inv.dueDate, toCents(inv.totalAmt), toCents(inv.balance), inv.invoiceLink],
       );
     }
     console.log(`  ✓ ${invoices.length} invoice(s)`);

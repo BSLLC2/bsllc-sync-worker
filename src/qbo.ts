@@ -255,7 +255,7 @@ export class QboClient {
    *  Only SalesItemLineDetail lines are returned. QBO also emits SubTotal,
    *  Discount and Tax lines in the same array; summing those alongside the
    *  item lines would double-count every invoice that carries one. */
-  async getInvoices(): Promise<{ id: string; docNumber: string | null; txnDate: string | null; dueDate: string | null; totalAmt: number; balance: number; customerId: string | null; customerName: string | null; lines: QboInvoiceLine[] }[]> {
+  async getInvoices(): Promise<{ id: string; docNumber: string | null; txnDate: string | null; dueDate: string | null; totalAmt: number; balance: number; customerId: string | null; customerName: string | null; invoiceLink: string | null; lines: QboInvoiceLine[] }[]> {
     type RawLine = {
       LineNum?: number;
       Amount?: number;
@@ -263,16 +263,19 @@ export class QboClient {
       Description?: string;
       SalesItemLineDetail?: { ItemRef?: { value?: string; name?: string }; Qty?: number };
     };
-    const out: { id: string; docNumber: string | null; txnDate: string | null; dueDate: string | null; totalAmt: number; balance: number; customerId: string | null; customerName: string | null; lines: QboInvoiceLine[] }[] = [];
+    const out: { id: string; docNumber: string | null; txnDate: string | null; dueDate: string | null; totalAmt: number; balance: number; customerId: string | null; customerName: string | null; invoiceLink: string | null; lines: QboInvoiceLine[] }[] = [];
     let start = 1;
     for (;;) {
       const q = encodeURIComponent(`SELECT * FROM Invoice STARTPOSITION ${start} MAXRESULTS 1000`);
-      const res = await this.call<{ QueryResponse?: { Invoice?: { Id: string; DocNumber?: string; TxnDate?: string; DueDate?: string; TotalAmt?: number; Balance?: number; CustomerRef?: { value?: string; name?: string }; Line?: RawLine[] }[] } }>("GET", `query?query=${q}`);
+      const res = await this.call<{ QueryResponse?: { Invoice?: { Id: string; DocNumber?: string; TxnDate?: string; DueDate?: string; TotalAmt?: number; Balance?: number; CustomerRef?: { value?: string; name?: string }; InvoiceLink?: string; Line?: RawLine[] }[] } }>("GET", `query?query=${q}&include=invoiceLink&minorversion=65`);
       const page = res.QueryResponse?.Invoice ?? [];
       out.push(...page.map((i) => ({
         id: i.Id, docNumber: i.DocNumber ?? null, txnDate: i.TxnDate ?? null, dueDate: i.DueDate ?? null,
         totalAmt: i.TotalAmt ?? 0, balance: i.Balance ?? 0,
         customerId: i.CustomerRef?.value ?? null, customerName: i.CustomerRef?.name ?? null,
+        // R121: the customer's pay-online link. QuickBooks returns it only with include=invoiceLink,
+        // and only where online payment is on for the invoice; otherwise null (unread, never invented).
+        invoiceLink: typeof i.InvoiceLink === "string" && /^https:\/\//.test(i.InvoiceLink) ? i.InvoiceLink : null,
         lines: (i.Line ?? [])
           .filter((l) => l.DetailType === "SalesItemLineDetail")
           .map((l, idx) => ({
