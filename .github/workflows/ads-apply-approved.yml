@@ -19,9 +19,10 @@ name: Ads — apply approved changes
 # loses nothing: every run reads ALL rows at status 'approved'.
 on:
   schedule:
-    # Off the busy top of the hour, twice an hour. GitHub drops scheduled runs
-    # at :00-:15 under load; only ~2 a day were firing at :15.
-    - cron: "7,37 * * * *"
+    # Hourly, off the busy :00-:15 window. GitHub drops scheduled runs
+    # there under load; only ~2 a day were firing at :15. Still hourly, so the
+    # derived freshness window (verify-ads-operability) is unchanged.
+    - cron: "7 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
