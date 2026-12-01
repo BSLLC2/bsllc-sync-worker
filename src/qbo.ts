@@ -608,7 +608,7 @@ export interface QboReportRow {
 }
 export interface QboReportColumn { ColTitle?: string; ColType?: string; MetaData?: { Name?: string; Value?: string }[] }
 export interface QboReport {
-  Header?: { StartPeriod?: string; EndPeriod?: string; Time?: string; ReportName?: string };
+  Header?: { StartPeriod?: string; EndPeriod?: string; Time?: string; ReportName?: string; Option?: { Name?: string; Value?: string }[] };
   Columns?: { Column?: QboReportColumn[] };
   Rows?: { Row?: QboReportRow[] };
 }

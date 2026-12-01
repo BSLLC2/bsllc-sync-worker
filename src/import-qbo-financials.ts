@@ -21,7 +21,20 @@ import { QboClient, findReportTotal, findReportTotalPreferred, type QboReport, t
 function env(n: string): string { const v = process.env[n]; if (!v?.trim()) throw new Error(`Missing ${n}`); return v.trim(); }
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 
+/** QuickBooks' own word that a period had no transactions (Header.Option NoReportData).
+ *  That is an answer, nothing happened, so its totals are $0. A report without the
+ *  flag that still lacks a row keeps that row null (unread). */
+export function reportSaysNoData(report: QboReport): boolean {
+  return (report.Header?.Option ?? []).some((o) => o.Name === "NoReportData" && String(o.Value).toLowerCase() === "true");
+}
+
 function pnlSummary(report: QboReport) {
+  if (reportSaysNoData(report)) {
+    return {
+      totalIncomeCents: 0, cogsCents: 0, grossProfitCents: 0, totalExpensesCents: 0, netIncomeCents: 0,
+      netOperatingIncomeCents: 0, otherIncomeCents: 0, otherExpensesCents: 0, netOtherIncomeCents: 0,
+    };
+  }
   return {
     totalIncomeCents: toCents(findReportTotal(report, ["Income", "TotalIncome"])),
     cogsCents: toCents(findReportTotal(report, ["COGS", "TotalCOGS"])),
