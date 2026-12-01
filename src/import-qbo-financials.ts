@@ -2,7 +2,7 @@
 import "dotenv/config";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { QboClient, findReportTotal, type QboReport, type QboReportRow } from "./qbo.js";
+import { QboClient, findReportTotal, findReportTotalPreferred, type QboReport, type QboReportRow } from "./qbo.js";
 
 /**
  * Financials tab (Phase 1 actuals): pulls P&L (month-to-date, quarter-to-date,
@@ -27,7 +27,12 @@ function pnlSummary(report: QboReport) {
     cogsCents: toCents(findReportTotal(report, ["COGS", "TotalCOGS"])),
     grossProfitCents: toCents(findReportTotal(report, ["GrossProfit"])),
     totalExpensesCents: toCents(findReportTotal(report, ["Expenses", "TotalExpenses"])),
-    netIncomeCents: toCents(findReportTotal(report, ["NetIncome", "NetOperatingIncome"])),
+    // NetIncome first (after other income/expense); NetOperatingIncome only if it is absent.
+    netIncomeCents: toCents(findReportTotalPreferred(report, ["NetIncome", "NetOperatingIncome"])),
+    netOperatingIncomeCents: toCents(findReportTotal(report, ["NetOperatingIncome"])),
+    otherIncomeCents: toCents(findReportTotal(report, ["OtherIncome"])),
+    otherExpensesCents: toCents(findReportTotal(report, ["OtherExpenses"])),
+    netOtherIncomeCents: toCents(findReportTotal(report, ["NetOtherIncome"])),
   };
 }
 // QBO's own row-grouping is inconsistent between sections: the Assets
@@ -122,12 +127,15 @@ async function main() {
         synced_at TIMESTAMPTZ NOT NULL DEFAULT now()
       )`);
 
-    const today = new Date();
-    const todayIso = iso(today);
-    const monthStart = iso(new Date(today.getFullYear(), today.getMonth(), 1));
-    const quarterStart = iso(new Date(today.getFullYear(), Math.floor(today.getMonth() / 3) * 3, 1));
-    const yearStart = iso(new Date(today.getFullYear(), 0, 1));
-    const ninetyDaysAgo = iso(new Date(today.getTime() - 90 * 24 * 60 * 60 * 1000));
+    // Today in America/New_York (the runner is UTC), so a run near midnight UTC cannot jump a day or month.
+    const nyParts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const [ty = 0, tm = 1, td = 1] = nyParts.split("-").map(Number); // tm is 1-based
+    const ymd = (y: number, m1: number, d: number) => iso(new Date(Date.UTC(y, m1 - 1, d)));
+    const todayIso = ymd(ty, tm, td);
+    const monthStart = ymd(ty, tm, 1);
+    const quarterStart = ymd(ty, Math.floor((tm - 1) / 3) * 3 + 1, 1);
+    const yearStart = ymd(ty, 1, 1);
+    const ninetyDaysAgo = iso(new Date(Date.UTC(ty, tm - 1, td) - 90 * 24 * 60 * 60 * 1000));
 
     console.log(`import-qbo-financials — as of ${todayIso}${dryRun ? " (dry-run)" : ""}`);
     const qbo = new QboClient(c);
@@ -137,6 +145,8 @@ async function main() {
       { periodType: "month", start: monthStart, end: todayIso },
       { periodType: "quarter", start: quarterStart, end: todayIso },
       { periodType: "ytd", start: yearStart, end: todayIso },
+      { periodType: "ytd_cash", start: yearStart, end: todayIso, method: "Cash" },
+      { periodType: "month_cash", start: monthStart, end: todayIso, method: "Cash" },
     ];
     // Real per-month actuals for every fully-completed calendar month this
     // year (Jan through last month) — periodType "month_actual", distinct
@@ -147,9 +157,10 @@ async function main() {
     // Upsert key already includes period_start/period_end, so this can't
     // collide with the month-to-date row and is safe to re-run daily
     // (self-healing if a past month was ever missed).
-    for (let m = 0; m < today.getMonth(); m++) {
-      const start = iso(new Date(today.getFullYear(), m, 1));
-      const end = iso(new Date(today.getFullYear(), m + 1, 0));
+    // This loop re-reads every closed month of the year on BOTH bases every day; keep it.
+    for (let m1 = 1; m1 < tm; m1++) {
+      const start = ymd(ty, m1, 1);
+      const end = ymd(ty, m1 + 1, 0);
       periods.push({ periodType: "month_actual", start, end });
       // Handoff 115 (R24): the same month on the cash basis. The app reads it already
       // (storage.getMonthlyPnlRowsForYear(year, "month_actual_cash")); the unique key keeps it apart.

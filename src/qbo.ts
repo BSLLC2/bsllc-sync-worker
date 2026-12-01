@@ -118,11 +118,11 @@ export class QboClient {
   }
   /** Current balance of every bank/cash account — more direct and reliable
    *  than parsing a cash line out of the BalanceSheet report's nested rows. */
-  async getCashAccounts(): Promise<{ id: string; name: string; balance: number | null }[]> {
-    const q = encodeURIComponent(`SELECT Id, Name, CurrentBalance FROM Account WHERE AccountType = 'Bank' AND Active = true`);
-    const res = await this.call<{ QueryResponse?: { Account?: { Id: string; Name: string; CurrentBalance?: number }[] } }>("GET", `query?query=${q}`);
+  async getCashAccounts(): Promise<{ id: string; name: string; balance: number | null; parentId: string | null; subAccount: boolean; fullName: string | null }[]> {
+    const q = encodeURIComponent(`SELECT Id, Name, CurrentBalance, ParentRef, SubAccount, FullyQualifiedName FROM Account WHERE AccountType = 'Bank' AND Active = true`);
+    const res = await this.call<{ QueryResponse?: { Account?: { Id: string; Name: string; CurrentBalance?: number; ParentRef?: { value?: string }; SubAccount?: boolean; FullyQualifiedName?: string }[] } }>("GET", `query?query=${q}`);
     // A missing CurrentBalance is unanswered, not $0 (R24): it is kept as null and left out of the total.
-    return (res.QueryResponse?.Account ?? []).map((a) => ({ id: a.Id, name: a.Name, balance: typeof a.CurrentBalance === "number" && Number.isFinite(a.CurrentBalance) ? a.CurrentBalance : null }));
+    return (res.QueryResponse?.Account ?? []).map((a) => ({ id: a.Id, name: a.Name, balance: typeof a.CurrentBalance === "number" && Number.isFinite(a.CurrentBalance) ? a.CurrentBalance : null, parentId: a.ParentRef?.value ?? null, subAccount: a.SubAccount === true, fullName: a.FullyQualifiedName ?? null }));
   }
 
   // ── Depth reads (2026-09-11) — everything below is read-only and feeds
@@ -608,6 +608,18 @@ export interface QboReport {
   Header?: { StartPeriod?: string; EndPeriod?: string; Time?: string; ReportName?: string };
   Columns?: { Column?: QboReportColumn[] };
   Rows?: { Row?: QboReportRow[] };
+}
+
+/** Try group names in priority order: the first name that yields a number wins,
+ *  regardless of where its row sits in the report (findReportTotal returns the
+ *  first row matching ANY name in report order, which put NetOperatingIncome
+ *  ahead of NetIncome on a P&L). */
+export function findReportTotalPreferred(report: QboReport, groupNames: string[]): number | null {
+  for (const g of groupNames) {
+    const n = findReportTotal(report, [g]);
+    if (n != null) return n;
+  }
+  return null;
 }
 
 /** Recursively search a QBO report for a summary row matching any of the
