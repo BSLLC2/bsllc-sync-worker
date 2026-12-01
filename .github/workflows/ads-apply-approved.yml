@@ -11,9 +11,17 @@ name: Ads — apply approved changes
 #
 # The dashboard dispatches this right after an Approve (WORKER_DISPATCH_TOKEN),
 # so the cron is a safety net rather than the main path.
+#
+# Why a dispatched run can wait: the job sits in "queued" until GitHub hands it
+# a hosted runner (measured 3-5 minutes on some runs, 1-2 seconds on others);
+# that wait is on GitHub's side. Only one run can wait behind a running one, so
+# a second dispatch replaces the first waiting run (shown "cancelled"). That
+# loses nothing: every run reads ALL rows at status 'approved'.
 on:
   schedule:
-    - cron: "15 * * * *"
+    # Off the busy top of the hour, twice an hour. GitHub drops scheduled runs
+    # at :00-:15 under load; only ~2 a day were firing at :15.
+    - cron: "7,37 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -28,6 +36,9 @@ concurrency:
 jobs:
   apply:
     runs-on: ubuntu-latest
+    # A hung run holds the group, and cancel-in-progress is false on purpose, so
+    # every later approval would wait behind it for GitHub's 6-hour default.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
