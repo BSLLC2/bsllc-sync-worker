@@ -77,7 +77,7 @@ if (WF_DIR) {
   // Expected longest gap between firings, in hours, from each workflow's cron.
   const EXPECT: Record<string, { hours: number; why: string }> = {
     ads_findings: { hours: 168, why: "Mondays only — a week" },
-    ads_apply_approved: { hours: 1, why: "hourly at :15" },
+    ads_apply_approved: { hours: 1, why: "hourly at :07" },
     ads_verify_outcomes: { hours: 24, why: "daily 06:40 UTC" },
     ads_change_history: { hours: 6, why: "every six hours at :10" },
     // A missed day here is a date nothing can answer "what was live then" for,
