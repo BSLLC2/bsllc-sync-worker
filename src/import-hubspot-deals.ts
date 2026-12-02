@@ -313,11 +313,16 @@ async function main() {
                  owner_name   = CASE WHEN pipeline_set_at IS NULL THEN $7 ELSE owner_name END,
                  closed_at    = CASE WHEN pipeline_set_at IS NULL THEN $8::timestamptz ELSE closed_at END,
                  closed_lost_reason = CASE WHEN pipeline_set_at IS NULL THEN $9 ELSE closed_lost_reason END,
-                 source=COALESCE(source,'hubspot'), last_contacted_at=$10 WHERE id=$11`
+                 source=COALESCE(source,'hubspot'), last_contacted_at=$10,
+                 created_at = COALESCE($12::timestamptz, created_at) WHERE id=$11`
             : `UPDATE deals SET name=$1, company_id=COALESCE($2, company_id), stage=$3, status=$4, amount_cents=$5,
                  close_date=$6, owner_name=$7, closed_at=$8::timestamptz, closed_lost_reason=$9,
-                 source=COALESCE(source,'hubspot'), last_contacted_at=$10 WHERE id=$11`,
-          [name, companyId, stage, status, amountCents, closeDate, ownerName, closedAt, lostReason, lastContacted, existing.rows[0].id],
+                 source=COALESCE(source,'hubspot'), last_contacted_at=$10,
+                 created_at = COALESCE($12::timestamptz, created_at) WHERE id=$11`,
+          // R126: created_at is HubSpot's own createdate. An earlier bulk import stamped 682 deals
+          // with the day it ran (Aug 6), which the new-business model rightly refuses to learn
+          // arrivals from. Every run now puts HubSpot's date back; a deal with none keeps its own.
+          [name, companyId, stage, status, amountCents, closeDate, ownerName, closedAt, lostReason, lastContacted, existing.rows[0].id, d.properties.createdate || null],
         );
         if (held) {
           // Named, never counted silently: a hold nobody can see is the same
