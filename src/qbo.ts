@@ -125,6 +125,16 @@ export class QboClient {
     return (res.QueryResponse?.Account ?? []).map((a) => ({ id: a.Id, name: a.Name, balance: typeof a.CurrentBalance === "number" && Number.isFinite(a.CurrentBalance) ? a.CurrentBalance : null, parentId: a.ParentRef?.value ?? null, subAccount: a.SubAccount === true, fullName: a.FullyQualifiedName ?? null }));
   }
 
+  /** R128: liability accounts that are a line of credit (sub-type "LineOfCredit", or a name that reads as one).
+   *  A liability's CurrentBalance is what is owed, so it is the drawn amount. A missing balance stays null (R24). */
+  async getLineOfCreditAccounts(): Promise<{ id: string; name: string; balance: number | null }[]> {
+    const q = encodeURIComponent(`SELECT Id, Name, CurrentBalance, AccountType, AccountSubType, Classification FROM Account WHERE Classification = 'Liability' AND Active = true MAXRESULTS 1000`);
+    const res = await this.call<{ QueryResponse?: { Account?: { Id: string; Name: string; CurrentBalance?: number; AccountSubType?: string }[] } }>("GET", `query?query=${q}`);
+    return (res.QueryResponse?.Account ?? [])
+      .filter((a) => isLineOfCreditAccount(a.Name, a.AccountSubType))
+      .map((a) => ({ id: a.Id, name: a.Name, balance: typeof a.CurrentBalance === "number" && Number.isFinite(a.CurrentBalance) ? a.CurrentBalance : null }));
+  }
+
   // ── Depth reads (2026-09-11) — everything below is read-only and feeds
   // import-qbo-depth.ts, which stores account-level P&L, the general ledger,
   // aging and the account/vendor/class dimensions so every Financials figure
@@ -255,7 +265,7 @@ export class QboClient {
    *  Only SalesItemLineDetail lines are returned. QBO also emits SubTotal,
    *  Discount and Tax lines in the same array; summing those alongside the
    *  item lines would double-count every invoice that carries one. */
-  async getInvoices(): Promise<{ id: string; docNumber: string | null; txnDate: string | null; dueDate: string | null; totalAmt: number; balance: number; customerId: string | null; customerName: string | null; invoiceLink: string | null; lines: QboInvoiceLine[] }[]> {
+  async getInvoices(): Promise<{ id: string; docNumber: string | null; txnDate: string | null; dueDate: string | null; totalAmt: number; balance: number; customerId: string | null; customerName: string | null; invoiceLink: string | null; emailStatus: string | null; lines: QboInvoiceLine[] }[]> {
     type RawLine = {
       LineNum?: number;
       Amount?: number;
@@ -263,11 +273,11 @@ export class QboClient {
       Description?: string;
       SalesItemLineDetail?: { ItemRef?: { value?: string; name?: string }; Qty?: number };
     };
-    const out: { id: string; docNumber: string | null; txnDate: string | null; dueDate: string | null; totalAmt: number; balance: number; customerId: string | null; customerName: string | null; invoiceLink: string | null; lines: QboInvoiceLine[] }[] = [];
+    const out: { id: string; docNumber: string | null; txnDate: string | null; dueDate: string | null; totalAmt: number; balance: number; customerId: string | null; customerName: string | null; invoiceLink: string | null; emailStatus: string | null; lines: QboInvoiceLine[] }[] = [];
     let start = 1;
     for (;;) {
       const q = encodeURIComponent(`SELECT * FROM Invoice STARTPOSITION ${start} MAXRESULTS 1000`);
-      const res = await this.call<{ QueryResponse?: { Invoice?: { Id: string; DocNumber?: string; TxnDate?: string; DueDate?: string; TotalAmt?: number; Balance?: number; CustomerRef?: { value?: string; name?: string }; InvoiceLink?: string; Line?: RawLine[] }[] } }>("GET", `query?query=${q}&include=invoiceLink&minorversion=65`);
+      const res = await this.call<{ QueryResponse?: { Invoice?: { Id: string; DocNumber?: string; TxnDate?: string; DueDate?: string; TotalAmt?: number; Balance?: number; CustomerRef?: { value?: string; name?: string }; InvoiceLink?: string; EmailStatus?: string; Line?: RawLine[] }[] } }>("GET", `query?query=${q}&include=invoiceLink&minorversion=65`);
       const page = res.QueryResponse?.Invoice ?? [];
       out.push(...page.map((i) => ({
         id: i.Id, docNumber: i.DocNumber ?? null, txnDate: i.TxnDate ?? null, dueDate: i.DueDate ?? null,
@@ -276,6 +286,8 @@ export class QboClient {
         // R121: the customer's pay-online link. QuickBooks returns it only with include=invoiceLink,
         // and only where online payment is on for the invoice; otherwise null (unread, never invented).
         invoiceLink: typeof i.InvoiceLink === "string" && /^https:\/\//.test(i.InvoiceLink) ? i.InvoiceLink : null,
+        // R128: QuickBooks' own send mark ("NeedToSend", "NotSet", "EmailSent"). Null when it is not returned.
+        emailStatus: typeof i.EmailStatus === "string" && i.EmailStatus ? i.EmailStatus : null,
         lines: (i.Line ?? [])
           .filter((l) => l.DetailType === "SalesItemLineDetail")
           .map((l, idx) => ({
@@ -335,6 +347,26 @@ export class QboClient {
             if (linked.TxnType !== "Invoice" || !linked.TxnId) continue;
             out.push({ paymentId: p.Id, invoiceId: linked.TxnId, customerId: p.CustomerRef?.value ?? null, txnDate: p.TxnDate ?? null, amount: line.Amount ?? 0 });
           }
+        }
+      }
+      if (page.length < 1000) break;
+      start += 1000;
+    }
+    return out;
+  }
+
+  /** R128: payments QuickBooks holds that are not (fully) applied to an invoice: Payment.UnappliedAmt above zero.
+   *  The overdue figure on those customers is still counting an invoice the client has paid. */
+  async getUnappliedPayments(): Promise<{ paymentId: string; customerId: string | null; customerName: string | null; txnDate: string | null; unapplied: number }[]> {
+    const out: { paymentId: string; customerId: string | null; customerName: string | null; txnDate: string | null; unapplied: number }[] = [];
+    let start = 1;
+    for (;;) {
+      const q = encodeURIComponent(`SELECT * FROM Payment STARTPOSITION ${start} MAXRESULTS 1000`);
+      const res = await this.call<{ QueryResponse?: { Payment?: { Id: string; TxnDate?: string; CustomerRef?: { value?: string; name?: string }; UnappliedAmt?: number }[] } }>("GET", `query?query=${q}`);
+      const page = res.QueryResponse?.Payment ?? [];
+      for (const p of page) {
+        if (typeof p.UnappliedAmt === "number" && Number.isFinite(p.UnappliedAmt) && p.UnappliedAmt > 0) {
+          out.push({ paymentId: p.Id, customerId: p.CustomerRef?.value ?? null, customerName: p.CustomerRef?.name ?? null, txnDate: p.TxnDate ?? null, unapplied: p.UnappliedAmt });
         }
       }
       if (page.length < 1000) break;
@@ -653,4 +685,10 @@ export function findReportTotal(report: QboReport, groupNames: string[]): number
   };
   walk(report.Rows?.Row);
   return found;
+}
+
+/** R128: is this liability account a line of credit? QuickBooks' sub-type first, then the name. Pure. */
+export function isLineOfCreditAccount(name: string | null | undefined, subType: string | null | undefined): boolean {
+  if (subType === "LineOfCredit") return true;
+  return /line of credit|\bLOC\b/i.test(name ?? "");
 }
