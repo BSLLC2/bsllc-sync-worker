@@ -242,7 +242,7 @@ async function main() {
     // 6) Upsert by hubspot_id. A deal already closed in the APP is never
     //    touched; a deal open here and closed in HubSpot is now closed here;
     //    a closed deal that is not here at all is reported, never created.
-    let created = 0, updated = 0, closedHere = 0, leftClosed = 0;
+    let created = 0, updated = 0, closedHere = 0, leftClosed = 0, createdDated = 0;
     const heldLines: string[] = [];
     const closedNotHere: string[] = [];
     // The app owns the schema (its ensureSchema runs on boot), and this job can
@@ -281,7 +281,19 @@ async function main() {
         [d.id],
       );
       if (existing.rows[0]) {
-        if (existing.rows[0].status !== "open") { leftClosed++; continue; } // leave closed app deals alone
+        if (existing.rows[0].status !== "open") {
+          // Leave closed app deals alone, outcome and all. The one exception is the creation date
+          // (R126): an earlier bulk import stamped most closed deals with Aug 6, and the app learns
+          // how deals arrive from them. HubSpot's createdate is a fact about the deal, not an outcome.
+          if (d.properties.createdate) {
+            const fixed = await c.query(
+              `UPDATE deals SET created_at = $1::timestamptz WHERE id = $2 AND created_at IS DISTINCT FROM $1::timestamptz`,
+              [d.properties.createdate, existing.rows[0].id],
+            );
+            if ((fixed.rowCount ?? 0) > 0) createdDated++;
+          }
+          leftClosed++; continue;
+        }
         // ── A decision somebody made in the app is held here too (app v192).
         //
         // The status guard above was only ever half the rule: it stops this
@@ -367,6 +379,7 @@ async function main() {
     console.log(
       `Done: ${created} created, ${updated} updated, ${closedHere} closed here because HubSpot closed them` +
         `${leftClosed ? `, ${leftClosed} already closed in the app and left alone` : ""}` +
+        `${createdDated ? ` (${createdDated} of them took HubSpot's creation date)` : ""}` +
         `${heldLines.length ? `, ${heldLines.length} held at a decision made in the app` : ""}` +
         `${closedNotHere.length ? `, ${closedNotHere.length} closed in HubSpot and not on this board (reported, not created)` : ""}` +
         `${unreadableClose.length ? `, ${unreadableClose.length} with an unreadable outcome` : ""}` +
