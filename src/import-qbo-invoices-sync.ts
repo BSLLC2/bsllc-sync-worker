@@ -97,6 +97,7 @@ async function main() {
     await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS sync_closed_reason TEXT`);
     await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS sync_closed_balance_cents INTEGER`);
     await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS invoice_link TEXT`);
+    await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS email_status TEXT`); // R128
     await c.query(`CREATE INDEX IF NOT EXISTS idx_qbo_invoices_customer ON qbo_invoices (customer_id)`);
     await c.query(`
       CREATE TABLE IF NOT EXISTS qbo_recurring_invoices (
@@ -145,6 +146,16 @@ async function main() {
       )`);
     await c.query(`CREATE INDEX IF NOT EXISTS idx_qbo_payments_customer ON qbo_payments (customer_id)`);
     await c.query(`CREATE INDEX IF NOT EXISTS idx_qbo_payments_invoice ON qbo_payments (invoice_id)`);
+    // R128: payments QuickBooks holds that are not matched to an invoice (Payment.UnappliedAmt > 0).
+    await c.query(`
+      CREATE TABLE IF NOT EXISTS qbo_unapplied_payments (
+        payment_id TEXT PRIMARY KEY,
+        customer_id TEXT,
+        customer_name TEXT,
+        txn_date TEXT,
+        unapplied_cents INTEGER NOT NULL DEFAULT 0,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`);
 
     console.log(`import-qbo-invoices-sync${dryRun ? " (dry-run)" : ""}`);
     const qbo = new QboClient(c);
@@ -183,16 +194,16 @@ async function main() {
     const invoiceFetchCompleted = true;
     for (const inv of invoices) {
       await c.query(
-        `INSERT INTO qbo_invoices (id, customer_id, customer_name, doc_number, txn_date, due_date, total_cents, balance_cents, invoice_link, synced_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+        `INSERT INTO qbo_invoices (id, customer_id, customer_name, doc_number, txn_date, due_date, total_cents, balance_cents, invoice_link, email_status, synced_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
          ON CONFLICT (id) DO UPDATE SET customer_id = EXCLUDED.customer_id, customer_name = EXCLUDED.customer_name,
            doc_number = EXCLUDED.doc_number, txn_date = EXCLUDED.txn_date, due_date = EXCLUDED.due_date,
-           total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, invoice_link = EXCLUDED.invoice_link, synced_at = now(),
+           total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, invoice_link = EXCLUDED.invoice_link, email_status = EXCLUDED.email_status, synced_at = now(),
            -- An invoice QuickBooks is returning again is not a closed one. The
            -- mark ends itself here rather than needing anybody to clear it,
            -- the same way the app's own staging flags do.
            sync_closed_at = NULL, sync_closed_reason = NULL, sync_closed_balance_cents = NULL`,
-        [inv.id, inv.customerId, inv.customerName, inv.docNumber, inv.txnDate, inv.dueDate, toCents(inv.totalAmt), toCents(inv.balance), inv.invoiceLink],
+        [inv.id, inv.customerId, inv.customerName, inv.docNumber, inv.txnDate, inv.dueDate, toCents(inv.totalAmt), toCents(inv.balance), inv.invoiceLink, inv.emailStatus],
       );
     }
     console.log(`  ✓ ${invoices.length} invoice(s)`);
@@ -267,6 +278,25 @@ async function main() {
       );
     }
     console.log(`  ✓ ${payments.length} payment-to-invoice application(s)`);
+
+    // R128: unmatched payments. Rows are touched only after a full, successful read, so a failed read leaves the
+    // last stored rows; a payment QuickBooks no longer reports as unapplied is set to 0 (never deleted).
+    try {
+      const unapplied = await qbo.getUnappliedPayments();
+      for (const u of unapplied) {
+        await c.query(
+          `INSERT INTO qbo_unapplied_payments (payment_id, customer_id, customer_name, txn_date, unapplied_cents, synced_at)
+           VALUES ($1, $2, $3, $4, $5, now())
+           ON CONFLICT (payment_id) DO UPDATE SET customer_id = EXCLUDED.customer_id, customer_name = EXCLUDED.customer_name,
+             txn_date = EXCLUDED.txn_date, unapplied_cents = EXCLUDED.unapplied_cents, synced_at = now()`,
+          [u.paymentId, u.customerId, u.customerName, u.txnDate, toCents(u.unapplied)],
+        );
+      }
+      await c.query(`UPDATE qbo_unapplied_payments SET unapplied_cents = 0, synced_at = now() WHERE NOT (payment_id = ANY($1::text[]))`, [unapplied.map((u) => u.paymentId)]);
+      console.log(`  ✓ ${unapplied.length} payment(s) not matched to an invoice`);
+    } catch (e) {
+      console.log(`  ✗ Unmatched payments: ${e instanceof Error ? e.message : e}`);
+    }
 
     const recurring = (await qbo.getRecurringInvoiceTemplates()) as RecurringTransactionRow[];
     let recurringSynced = 0;

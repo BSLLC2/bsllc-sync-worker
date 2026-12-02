@@ -139,6 +139,8 @@ async function main() {
         accounts_json TEXT NOT NULL,
         synced_at TIMESTAMPTZ NOT NULL DEFAULT now()
       )`);
+    // R128: QuickBooks line-of-credit liability accounts, read alongside the bank balances. NULL = never read.
+    await c.query(`ALTER TABLE cash_position_snapshots ADD COLUMN IF NOT EXISTS line_of_credit_json TEXT`);
 
     // Today in America/New_York (the runner is UTC), so a run near midnight UTC cannot jump a day or month.
     const nyParts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
@@ -231,6 +233,14 @@ async function main() {
           [randomUUID(), todayIso, cashCents, JSON.stringify(accounts)],
         );
         console.log(`  ✓ Cash position — $${(cashCents / 100).toLocaleString("en-US")} across ${accounts.length} account(s)`);
+        // R128: its own read, so a failure here never loses the bank balances above and leaves the last stored line as it was.
+        try {
+          const loc = await qbo.getLineOfCreditAccounts();
+          await c.query(`UPDATE cash_position_snapshots SET line_of_credit_json = $2 WHERE as_of_date = $1`, [todayIso, JSON.stringify(loc)]);
+          console.log(`  ✓ Line of credit — ${loc.length} account(s) read`);
+        } catch (e) {
+          console.log(`  ✗ Line of credit: ${e instanceof Error ? e.message : e}`);
+        }
       } catch (e) {
         console.log(`  ✗ Cash position: ${e instanceof Error ? e.message : e}`);
       }
