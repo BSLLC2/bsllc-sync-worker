@@ -1,0 +1,28 @@
+name: OCH call breakdown (read-only)
+
+# Explains OCH's monthly call count: inbound vs outbound, answered by talk time, tracking
+# line, time band, unique and repeat callers. SELECT only; prints counts, never a number.
+on:
+  workflow_dispatch:
+    inputs:
+      month:
+        description: "YYYY-MM"
+        required: false
+        default: "2026-11"
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - name: Read
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MONTH: ${{ inputs.month }}
+        run: |
+          echo "$MONTH" | grep -qE '^[0-9]{4}-[0-9]{2}$' || { echo "month must be YYYY-MM"; exit 1; }
+          npx tsx src/och-call-breakdown.ts --month="$MONTH"
