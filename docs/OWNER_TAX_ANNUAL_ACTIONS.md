@@ -20,8 +20,8 @@ the Race St office affects the "for the employer's convenience" test.
 | A. Office square feet | 140 | |
 | B. Total finished square feet of the home | 2,500 | |
 | **Business % = A / B** | 5.6% | |
-| Date exclusive use started | | |
-| **Months of exclusive use this year / 12** | | |
+| Date exclusive use started | Jan 1, 2026 (office only all year) | |
+| **Months of exclusive use this year / 12** | 12/12 | |
 | Mortgage interest for the year (Form 1098) | | |
 | Property tax paid in the year (Hamilton County) | | |
 | Homeowners insurance | | |
