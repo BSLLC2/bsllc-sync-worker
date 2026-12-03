@@ -18,8 +18,8 @@ the Race St office affects the "for the employer's convenience" test.
 | Input (per owner) | Seb | Ben |
 |---|---|---|
 | A. Office square feet | 140 | |
-| B. Total finished square feet of the home | | |
-| **Business % = A / B** | | |
+| B. Total finished square feet of the home | 2,500 | |
+| **Business % = A / B** | 5.6% | |
 | Date exclusive use started | | |
 | **Months of exclusive use this year / 12** | | |
 | Mortgage interest for the year (Form 1098) | | |
