@@ -42,8 +42,8 @@ type Task = {
 
 const TASKS: Task[] = [
   // ── Year-end decisions (Nov–Dec) ──
-  { key: "cpa-projection", title: "CPA year-end projection: method (cash vs accrual), each owner's stock basis (Form 7203), Ohio PTE = no", priority: "P0", assignee: "Sebastien", due: "12-10",
-    description: "Every year by Dec 10. Decides whether any other year-end deduction is worth paying for. Bring: YTD P&L, A/R and A/P aging, distributions per owner, W-2 wages per owner. 2026: accrual profit ~$144.6k, A/R $85.6k uncollected, $103.8k pre-2026 subscriptions to deduct via Form 3115. If the cash method plus the 3115 take taxable income near zero, skip the LOC-funded moves below." },
+  { key: "cpa-projection", title: "CPA year-end projection from the cash-basis P&L: taxable profit, each owner's stock basis (Form 7203), Ohio PTE = no", priority: "P0", assignee: "Sebastien", due: "12-10",
+    description: "Every year by Dec 10. Decides whether any other year-end deduction is worth paying for. BS LLC files on the cash method: use QuickBooks' Cash-basis P&L (accrual books overstate taxable profit by uncollected A/R). Bring: cash-basis P&L, distributions per owner, W-2 wages per owner. 2026: cash profit $68,782.88 thru 12/3 (~$60.5k excl. unrealized UBS gain); distributions $38,416 each exceed each owner's ~$30k share, so check basis. Open: $103.8k pre-2026 subscriptions (Form 3115), EIDL interest. If taxable income or basis is thin, skip the LOC-funded moves below." },
   { key: "plan-changes", title: "401(k) plan changes to ADP (profit-sharing feature, Roth, after-tax) for next year", priority: "P2", assignee: "Sebastien", due: "11-15",
     description: "Every year by mid-November (ADP's cutoff was ~11/17 in 2026). A discretionary profit-sharing feature can also be added retroactively up to the 1120-S due date, so this is about next year's plan, not this year's deduction." },
   { key: "home-office-calc", title: "Home office: each owner measures office sq ft and totals home costs; compute accountable-plan reimbursement", priority: "P1", assignee: "Sebastien", due: "12-12",
