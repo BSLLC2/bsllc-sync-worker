@@ -5,23 +5,51 @@ The numbers behind the "Owner tax & cash — annual actions" project in the OS
 BS LLC is an S-corp owned 50/50 by Ben and Sebastien; both live in Cincinnati
 (Mt. Lookout, North Avondale) and own their homes.
 
-## 1. Accountable-plan reimbursements (phone, internet, mileage)
+## 1. Accountable-plan reimbursements
 
-**No home office.** Both owners work from shared first-floor rooms (dining,
-living, sunroom), which fails the "regular and exclusive use" test, and BS LLC
-has an office (1008 Race). Don't reimburse home costs unless a room becomes a
-dedicated office *and* the CPA agrees the use is for BS LLC's convenience.
+### Home office (from the date a room is used only for BS LLC)
+
+Each owner has a spare room to use as a dedicated office (Seb: 14 x 10 =
+140 sq ft; Ben: measure his). It qualifies only from the date it's used
+**regularly and exclusively** for BS LLC work: no guest bed, no family use.
+Before that (shared dining/living/sunroom) nothing qualifies. Ask the CPA how
+the Race St office affects the "for the employer's convenience" test.
 
 | Input (per owner) | Seb | Ben |
 |---|---|---|
-| Phone bill for the year | | |
-| Phone business-use % (from a one-month sample) | | |
-| Home internet bill for the year | | |
-| Internet business-use % | | |
-| Business miles (log: home → client/meeting sites; not home → Race St) | | |
-| **Reimbursement = phone × % + internet × % + miles × IRS standard rate** | | |
+| A. Office square feet | 140 | |
+| B. Total finished square feet of the home | | |
+| **Business % = A / B** | | |
+| Date exclusive use started | | |
+| **Months of exclusive use this year / 12** | | |
+| Mortgage interest for the year (Form 1098) | | |
+| Property tax paid in the year (Hamilton County) | | |
+| Homeowners insurance | | |
+| Utilities (gas, electric, water, trash) | | |
+| HOA dues | | |
+| Repairs/maintenance for the whole house | | |
+| **C. Total shared home costs** | | |
+| Repairs only to the office (100%) | | |
+| **Home-office reimbursement = Business % x C x months/12 + office-only repairs** | | |
 
-BS LLC deducts these **only when paid** (related-party rule for S-corp
+Example: 140 / 2,000 sq ft = 7%; $10,000 of home costs gives $700 a year.
+
+- Reimbursed mortgage interest and property tax come off Schedule A, so the
+  clear gain is the utilities/insurance/repairs share plus any SALT above the
+  cap.
+- Depreciation share: (home cost basis - land) x business % / 39. It lowers
+  the home's basis and is recaptured (up to 25%) on sale; most owners skip it.
+- Office furniture and equipment can be bought by BS LLC directly.
+
+### Phone, internet, mileage
+
+| Input (per owner) | Seb | Ben |
+|---|---|---|
+| Phone bill for the year x business-use % (one-month sample) | | |
+| Home internet bill x business-use % | | |
+| Business miles x IRS standard rate (log; home office makes home-to-client trips business) | | |
+
+BS LLC deducts reimbursements **only when paid** (related-party rule for S-corp
 shareholders), so pay by Dec 31 under a signed accountable plan.
 
 ## 2. Augusta rule (§280A(g))
@@ -44,7 +72,7 @@ Only when **all three** hold:
    enough stock basis (Form 7203). Otherwise the deduction is worth little or
    creates a basis problem.
 2. The item is deductible **only if paid in 2026** (accountable-plan
-   phone/internet/mileage, Augusta rent). Things that can wait — profit sharing (deadline Sep 15, 2027
+   home office/phone/internet/mileage, Augusta rent). Things that can wait — profit sharing (deadline Sep 15, 2027
    extended), 529s, HSA personal contributions (Apr 15) — never get borrowed
    for.
 3. It's repaid from collections within ~60 days.
