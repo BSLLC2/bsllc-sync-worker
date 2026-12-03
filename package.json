@@ -117,6 +117,7 @@
     "oneoff-seed-dpg-tracker": "tsx src/oneoff-seed-dpg-tracker.ts",
     "debug-d365-won-deal-stats": "tsx src/debug-d365-won-deal-stats.ts",
     "seed-data-readiness-project": "tsx src/seed-data-readiness-project.ts",
+    "seed-owner-annual-actions": "tsx src/seed-owner-annual-actions.ts",
     "daily-brief": "tsx src/daily-brief.ts",
     "audit-and-repair": "tsx src/audit-and-repair.ts",
     "debug-data-health": "tsx src/debug-data-health.ts",
