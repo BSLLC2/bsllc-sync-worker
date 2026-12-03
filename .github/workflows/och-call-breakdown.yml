@@ -3,9 +3,6 @@ name: OCH call breakdown (read-only)
 # Explains OCH's monthly call count: inbound vs outbound, answered by talk time, tracking
 # line, time band, unique and repeat callers. SELECT only; prints counts, never a number.
 on:
-  push:
-    branches: [claude/ohio-health-dashboard-sync-66nale]
-    paths: [src/och-call-breakdown.ts, .github/workflows/och-call-breakdown.yml]
   workflow_dispatch:
     inputs:
       month:
