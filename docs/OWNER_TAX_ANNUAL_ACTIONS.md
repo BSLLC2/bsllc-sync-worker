@@ -5,39 +5,24 @@ The numbers behind the "Owner tax & cash — annual actions" project in the OS
 BS LLC is an S-corp owned 50/50 by Ben and Sebastien; both live in Cincinnati
 (Mt. Lookout, North Avondale) and own their homes.
 
-## 1. Home office (accountable-plan reimbursement)
+## 1. Accountable-plan reimbursements (phone, internet, mileage)
 
-Qualifies if the space is used **regularly and exclusively** for BS LLC work.
+**No home office.** Both owners work from shared first-floor rooms (dining,
+living, sunroom), which fails the "regular and exclusive use" test, and BS LLC
+has an office (1008 Race). Don't reimburse home costs unless a room becomes a
+dedicated office *and* the CPA agrees the use is for BS LLC's convenience.
 
 | Input (per owner) | Seb | Ben |
 |---|---|---|
-| A. Office square feet | | |
-| B. Total finished square feet of the home | | |
-| **Business % = A ÷ B** | | |
-| Mortgage interest for the year (Form 1098) | | |
-| Property tax paid in the year (Hamilton County) | | |
-| Homeowners insurance | | |
-| Utilities (gas, electric, water, trash) | | |
-| HOA dues | | |
-| Repairs/maintenance for the whole house | | |
-| **C. Total shared home costs** | | |
-| Repairs only to the office (100%) | | |
-| Depreciation (optional; see note) | | |
-| **Home-office reimbursement = Business % × C + office-only repairs (+ depreciation)** | | |
+| Phone bill for the year | | |
+| Phone business-use % (from a one-month sample) | | |
+| Home internet bill for the year | | |
+| Internet business-use % | | |
+| Business miles (log: home → client/meeting sites; not home → Race St) | | |
+| **Reimbursement = phone × % + internet × % + miles × IRS standard rate** | | |
 
-Phone and internet, separately: `annual bill × business-use %` (keep a one-month
-usage sample to support the %). Mileage: business miles × the IRS standard mileage rate for the year, with a
-log — not commuting.
-
-Notes:
-- The mortgage interest and property tax you're reimbursed for come off your
-  Schedule A; the rest stays there. Net effect is usually positive because the
-  business share escapes the SALT cap and the standard deduction.
-- Depreciation share: (home cost basis − land) × business % ÷ 39. It lowers
-  your home's basis and is recaptured (up to 25%) when you sell, so most
-  owners skip it. Decide with the CPA.
-- BS LLC deducts the reimbursement **only when paid** (related-party rule for
-  S-corp shareholders), so pay by Dec 31.
+BS LLC deducts these **only when paid** (related-party rule for S-corp
+shareholders), so pay by Dec 31 under a signed accountable plan.
 
 ## 2. Augusta rule (§280A(g))
 
@@ -58,8 +43,8 @@ Only when **all three** hold:
    Form 3115 decisions) still **above** the deduction, and each owner has
    enough stock basis (Form 7203). Otherwise the deduction is worth little or
    creates a basis problem.
-2. The item is deductible **only if paid in 2026** (accountable plan, Augusta
-   rent). Things that can wait — profit sharing (deadline Sep 15, 2027
+2. The item is deductible **only if paid in 2026** (accountable-plan
+   phone/internet/mileage, Augusta rent). Things that can wait — profit sharing (deadline Sep 15, 2027
    extended), 529s, HSA personal contributions (Apr 15) — never get borrowed
    for.
 3. It's repaid from collections within ~60 days.
