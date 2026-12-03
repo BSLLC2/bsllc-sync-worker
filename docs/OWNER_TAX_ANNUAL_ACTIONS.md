@@ -98,3 +98,14 @@ Example: $8,000 for 45 days at 10% APR costs ≈ $99; at ~25% it saves ≈ $2,00
   for owner distributions.
 - Once the CPA confirms 2026 taxable income, cut the $6,500/month Chase Tax
   Account sweep to what's actually needed and send the excess to the LOC.
+
+## 5. Follow up with Brad later
+
+The big-picture email (cash basis) went 12/2/2026. Raise these once he replies:
+
+- 2026 cash-basis projection and each owner's stock basis (Form 7203).
+- Home office: Seb's 140 sq ft room, office-only all year (5.6% of 2,500 sq ft). Does the Race St office hurt the convenience-of-the-employer test?
+- Accountable plan for home office, phone, internet, mileage, paid by Dec 31.
+- Augusta rule rent for real company meetings at both homes.
+- Discretionary profit sharing for 2026, deposited by the 1120-S deadline.
+- Ohio PTE election: leaning skip (it loses the Business Income Deduction).
