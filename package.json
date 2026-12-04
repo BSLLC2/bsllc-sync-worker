@@ -32,6 +32,8 @@
     "import-meta": "tsx src/import-meta.ts",
     "import-gsc-api": "tsx src/import-gsc-api.ts",
     "import-d365": "tsx src/import-d365.ts",
+    "import-plaid-balances": "tsx src/import-plaid-balances.ts",
+    "verify-plaid": "tsx src/verify-plaid.ts",
     "verify-d365": "tsx src/verify-d365.ts",
     "import-email": "tsx src/import-email.ts",
     "backfill-email-bodies": "tsx src/backfill-email-bodies.ts",

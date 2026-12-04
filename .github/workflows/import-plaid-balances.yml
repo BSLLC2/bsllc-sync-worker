@@ -1,0 +1,35 @@
+name: Plaid — Chase balances
+
+# Reads bank balances (read-only, balances only) for each linked Plaid item and
+# stores one row per account. See docs/PLAID-BANK-CASH.md and src/import-plaid-balances.ts.
+on:
+  schedule:
+    - cron: "0 11,14,17,20,23 * * 1-5"   # every 3 hours, 11:00-23:00 UTC, Mon-Fri
+  workflow_dispatch:
+
+concurrency:
+  group: import-plaid-balances
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - name: Read Plaid balances
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PLAID_CLIENT_ID: ${{ secrets.PLAID_CLIENT_ID }}
+          PLAID_SECRET: ${{ secrets.PLAID_SECRET }}
+          PLAID_ENV: ${{ secrets.PLAID_ENV }}
+          PLAID_TOKEN_KEY: ${{ secrets.PLAID_TOKEN_KEY }}
+        run: npm run import-plaid-balances
+      - name: Heartbeat
+        if: always()
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run heartbeat -- --job=plaid_balances --status=${{ job.status }}
