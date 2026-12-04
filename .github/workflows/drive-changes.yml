@@ -1,0 +1,46 @@
+name: Drive changes (PM change feed)
+
+# R154: reads each team mailbox's Google Drive changes feed from its saved page
+# token and stores each changed file (name, link, who, when, folder path, a short
+# excerpt for Docs and Sheets) in the dashboard's change_items. The PM run reads
+# them through GET /api/agent/changes. Only what changed since the last run.
+# Needs drive.readonly on the service account's domain-wide delegation; without
+# it the heartbeat goes broken with that line.
+on:
+  schedule:
+    - cron: "11 * * * *" # hourly
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Read and count only, write nothing (true/false)."
+        required: false
+        default: "false"
+
+concurrency:
+  group: drive-changes
+  cancel-in-progress: false
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - name: Read Drive changes
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          EMAIL_LOG_MAILBOXES: ${{ secrets.EMAIL_LOG_MAILBOXES }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          set -o pipefail
+          if [ "${{ inputs.dry_run }}" = "true" ]; then npm run drive-changes -- --dry-run 2>&1 | tee run.log
+          else npm run drive-changes 2>&1 | tee run.log; fi
+      - name: Heartbeat
+        if: always()
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run heartbeat -- --job=drive_changes --status=${{ job.status }} --log=run.log

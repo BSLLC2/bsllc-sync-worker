@@ -1,0 +1,42 @@
+name: Slack changes (PM change feed)
+
+# R154: catch-up read of each active client's Slack channel and its threads since
+# the newest ts saved, into client_slack_messages with each reply's thread root.
+# The app's webhook stores messages live; this fills what an event missed.
+on:
+  schedule:
+    - cron: "23 */4 * * *" # every 4 hours
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Read and count only, write nothing (true/false)."
+        required: false
+        default: "false"
+
+concurrency:
+  group: slack-changes
+  cancel-in-progress: false
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - name: Read Slack changes
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+        run: |
+          set -o pipefail
+          if [ "${{ inputs.dry_run }}" = "true" ]; then npm run slack-changes -- --dry-run 2>&1 | tee run.log
+          else npm run slack-changes 2>&1 | tee run.log; fi
+      - name: Heartbeat
+        if: always()
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run heartbeat -- --job=slack_changes --status=${{ job.status }} --log=run.log
