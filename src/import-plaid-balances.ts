@@ -60,6 +60,9 @@ export async function run(db: Db, creds: PlaidCreds, tokenKey: string | undefine
 function env(n: string): string { const v = process.env[n]; if (!v?.trim()) throw new Error(`Missing ${n}`); return v.trim(); }
 
 async function main() {
+  // Until the owner adds the Plaid keys, the job says so and stops cleanly rather than failing every run.
+  const missing = ["PLAID_CLIENT_ID", "PLAID_SECRET", "PLAID_ENV", "PLAID_TOKEN_KEY"].filter((n) => !process.env[n]?.trim());
+  if (missing.length) { console.log(`import-plaid-balances: Plaid is not set up yet (missing ${missing.join(", ")}). Nothing read.`); return; }
   const creds: PlaidCreds = { clientId: env("PLAID_CLIENT_ID"), secret: env("PLAID_SECRET"), env: env("PLAID_ENV") };
   const c = new pg.Client({ connectionString: env("DATABASE_URL") });
   await c.connect();
