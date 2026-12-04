@@ -1,11 +1,11 @@
 /**
  * R154: where each change reader got to, in the dashboard's `change_feed_cursors`
- * table (created by the app's ensureSchema, v335). Keys: `drive:<mailbox>`
+ * table (created by the app's ensureSchema, v336). Keys: `drive:<mailbox>`
  * (Drive page token), `gmail:<mailbox>` (Gmail history id), `slack:<channel>`
  * (newest Slack ts read).
  *
  * The table may not exist yet on a database the app has not booted against
- * since v335: reads then return an empty map and writes are skipped, and the
+ * since v336: reads then return an empty map and writes are skipped, and the
  * caller says so, so a reader never fails a run because of it.
  */
 import type pg from "pg";

@@ -141,7 +141,7 @@ async function main() {
     const hc = await db.query<{ name: string; aliases: string | null }>("SELECT name, aliases FROM clients WHERE healthcare = true AND status <> 'churned'");
     const healthcareNames = hc.rows.flatMap((r) => [r.name, ...(r.aliases ?? "").split(/[,;\n]/)]).map((s) => s.trim()).filter(Boolean);
     const { cursors, tableMissing } = await readCursors(db, "drive:");
-    if (tableMissing) throw new Error("change_feed_cursors is missing: the dashboard has not booted on schema v335 yet. Deploy the app, then re-run.");
+    if (tableMissing) throw new Error("change_feed_cursors is missing: the dashboard has not booted on schema v336 yet. Deploy the app, then re-run.");
     console.log(`Drive changes — ${mailboxes.length} mailbox(es)${dryRun ? " (dry-run)" : ""}`);
 
     let stored = 0, seen = 0, failed = 0;
