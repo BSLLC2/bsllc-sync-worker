@@ -37,6 +37,8 @@ const SLA_FALLBACK: Record<string, number> = {
   // The ads pipeline. Real values come from each workflow's own cron via
   // job-cadence.ts; these are only the off-checkout fallback.
   ads_findings: 252, ads_apply_approved: 3, ads_verify_outcomes: 36, ads_vendor_briefs: 612,
+  // R154 change readers for the PM feed (real values from their workflows' crons).
+  drive_changes: 3, slack_changes: 12,
 };
 // Metric sources are refreshed by one importer each; a source's freshness
 // SLA is that importer's cadence.
@@ -56,6 +58,7 @@ const LABEL: Record<string, string> = {
   backfill_client_since: "Contract-start backfill",
   ads_findings: "Ads findings audit (weekly)", ads_apply_approved: "Ads apply-approved drain",
   ads_verify_outcomes: "Ads outcome verification", ads_vendor_briefs: "Ads vendor briefs",
+  drive_changes: "Drive changes (PM feed)", slack_changes: "Slack catch-up (PM feed)",
 };
 const label = (s: string) => LABEL[s] ?? s;
 

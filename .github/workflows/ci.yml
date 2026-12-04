@@ -24,6 +24,8 @@ jobs:
       - run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      - name: Change readers for the PM feed (Drive, Slack catch-up, Gmail history id)
+        run: npm run verify-change-readers
       - name: Lead cadence guard
         run: npm run verify:lead-cadence
       - name: Ads findings guard

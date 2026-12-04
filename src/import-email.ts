@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { JWT } from "google-auth-library";
 import pg from "pg";
+import { readCursors, writeCursor } from "./change-feed-cursors.js";
 import {
   FIRST_SEEN_BACKFILL_DAYS, activeStaffEmails, buildMailboxList, isDelegationError, loadMailScope, messageInScope, readSeen, unreadableLine, writeSeen,
 } from "./email-mailboxes.js";
@@ -286,6 +287,66 @@ export function windowQueries(days: number, now: Date = new Date()): Array<{ lab
 }
 
 /**
+ * R154: incremental reads by Gmail history id. A mailbox read cleanly last run
+ * has its history id saved (`gmail:<mailbox>` in change_feed_cursors); the
+ * next scheduled run asks Gmail only for messages added since then, instead
+ * of re-listing two days of mail every 30 minutes. A backfill, a wider
+ * --days, a first-seen mailbox, or a history id Gmail no longer holds (404)
+ * all fall back to the window queries above.
+ */
+export const HISTORY_PREFIX = "history:";
+export const HISTORY_LABEL = "since last run";
+export const historyQuery = (historyId: string): string => `${HISTORY_PREFIX}${historyId}`;
+export const isHistoryQuery = (q: string): boolean => q.startsWith(HISTORY_PREFIX);
+
+/** The queries for one mailbox: its history id when it has one and the run is a plain scheduled one, else the windows. */
+export function mailboxQueries(
+  opts: { days: number; backfill: boolean; firstSeen: boolean; historyId: string | null; now?: Date },
+): Array<{ label: string; q: string }> {
+  if (opts.historyId && !opts.backfill && !opts.firstSeen && opts.days <= PAGE_BY_DAY_OVER) return [{ label: HISTORY_LABEL, q: historyQuery(opts.historyId) }];
+  return windowQueries(opts.days, opts.now);
+}
+
+/** Message ids added since the history id, in order, de-duplicated; drafts and chats left out (as the window queries do). */
+export function idsFromHistory(pages: ReadonlyArray<{ history?: Array<{ messagesAdded?: Array<{ message?: { id?: string; labelIds?: string[] } }> }> }>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const p of pages) for (const h of p.history ?? []) for (const a of h.messagesAdded ?? []) {
+    const id = a.message?.id;
+    const labels = a.message?.labelIds ?? [];
+    if (!id || seen.has(id) || labels.includes("DRAFT") || labels.includes("CHAT")) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/** Messages added since `historyId`. Throws with status 404 when Gmail no longer holds that history. */
+export async function fetchHistory(token: string, mailbox: string, historyId: string, cap: number = MAX_PER_WINDOW): Promise<{ messages: FetchedMessage[]; capped: boolean }> {
+  const pages: any[] = [];
+  let pageToken: string | undefined;
+  do {
+    const pt = pageToken ? `&pageToken=${pageToken}` : "";
+    const page = await gmailGet(token, `/users/me/history?startHistoryId=${encodeURIComponent(historyId)}&historyTypes=messageAdded&maxResults=500${pt}`);
+    pages.push(page);
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  const ids = idsFromHistory(pages);
+  const out: FetchedMessage[] = [];
+  for (const id of ids) {
+    try { out.push(await fetchMessage(token, mailbox, id)); } catch (e) { if ((e as any)?.status !== 404) throw e; } // deleted since
+    if (out.length >= cap) return { messages: out, capped: true };
+  }
+  return { messages: out, capped: false };
+}
+
+/** The mailbox's current history id: read BEFORE fetching, so nothing that arrives during the run is skipped next time. */
+export async function currentHistoryId(token: string): Promise<string | null> {
+  const p = await gmailGet(token, "/users/me/profile");
+  return p?.historyId ? String(p.historyId) : null;
+}
+
+/**
  * Fetch ONE message, headers and body.
  *
  * `format=full` rather than `format=metadata`: the metadata form returns no
@@ -426,10 +487,15 @@ async function main() {
   let mailboxes: string[];
   let seen = new Set<string>();
   let scope: Awaited<ReturnType<typeof loadMailScope>> | null = null;
+  let historyIds = new Map<string, string>();
+  let cursorTableMissing = false;
   try {
     mailboxes = args.mailboxes ?? buildMailboxList(await activeStaffEmails(db), process.env.EMAIL_LOG_MAILBOXES);
     seen = await readSeen(db);
     if (mailboxes.some((m) => !seen.has(m))) scope = await loadMailScope(db);
+    const c = await readCursors(db, "gmail:");
+    cursorTableMissing = c.tableMissing;
+    for (const [k, v] of Array.from(c.cursors)) historyIds.set(k.slice("gmail:".length), v);
   } finally {
     await db.end();
   }
@@ -438,17 +504,30 @@ async function main() {
 
   console.log(`Email import — ${mailboxes.length} mailbox(es)${firstSeen.size ? ` (${firstSeen.size} first seen: ${FIRST_SEEN_BACKFILL_DAYS}d body backfill)` : ""}: ${mailboxes.join(", ")} · last ${args.days}d${args.days > PAGE_BY_DAY_OVER ? " (paged by day)" : ""}${args.backfill ? " · BACKFILL" : ""}${args.dryRun ? " (dry-run)" : ""}`);
   const now = new Date();
+  const getToken = tokenCache(sa);
+  // R154: each mailbox's history id as of now, read before any fetch, saved once the mailbox is read cleanly.
+  const startIds = new Map<string, string>();
+  if (!args.dryRun && !cursorTableMissing) {
+    for (const m of mailboxes) {
+      try { const h = await currentHistoryId(await getToken(m)); if (h) startIds.set(m, h); } catch { /* unreadable: the window read below reports it */ }
+    }
+  }
   const batches = planBatches(mailboxes.map((mailbox) => ({
     mailbox,
-    queries: windowQueries(firstSeen.has(mailbox) ? Math.max(args.days, FIRST_SEEN_BACKFILL_DAYS) : args.days, now),
+    queries: mailboxQueries({
+      days: firstSeen.has(mailbox) ? Math.max(args.days, FIRST_SEEN_BACKFILL_DAYS) : args.days,
+      backfill: args.backfill, firstSeen: firstSeen.has(mailbox), historyId: historyIds.get(mailbox) ?? null, now,
+    }),
   })));
+  const byHistory = batches.filter((b) => b.label === HISTORY_LABEL).reduce((n, b) => n + b.items.length, 0);
+  if (byHistory) console.log(`  ${byHistory} mailbox(es) read by Gmail history id (only what arrived since the last run)`);
+  if (cursorTableMissing) console.log("  change_feed_cursors not there yet (dashboard below schema v336): reading by window, as before");
 
   const aliases: Record<string, string> = {};
   for (const pair of (process.env.EMAIL_ALIASES ?? "").split(",")) {
     const [alias, user] = pair.split("=").map((s) => s?.trim().toLowerCase());
     if (alias && user) aliases[alias] = user;
   }
-  const getToken = tokenCache(sa);
   const dir = mkdtempSync(join(tmpdir(), "emailimport-"));
   const file = join(dir, "emails.json");
   let failedStatus: number | null = null;
@@ -456,7 +535,21 @@ async function main() {
   const { read, messages } = await runBatches(batches, {
     async fetchWindow(mailbox, q, label) {
       const token = await getToken(mailbox);
-      const { messages: got, capped } = await fetchQuery(token, mailbox, q);
+      let res: { messages: FetchedMessage[]; capped: boolean };
+      if (isHistoryQuery(q)) {
+        try {
+          res = await fetchHistory(token, mailbox, q.slice(HISTORY_PREFIX.length));
+        } catch (e) {
+          if ((e as any)?.status !== 404) throw e;
+          // Gmail no longer holds that history (it keeps about a week): read the window instead, once.
+          console.warn(`  ${mailbox}: saved history id expired; reading the last ${args.days}d instead`);
+          const all: FetchedMessage[] = [];
+          let capped = false;
+          for (const w of windowQueries(args.days, now)) { const r = await fetchQuery(token, mailbox, w.q); all.push(...r.messages); capped ||= r.capped; }
+          res = { messages: all, capped };
+        }
+      } else res = await fetchQuery(token, mailbox, q);
+      const { messages: got, capped } = res;
       if (capped) console.warn(`  ${mailbox}: window ${label} hit the ${MAX_PER_WINDOW}-message cap — narrow the window or raise MAX_PER_WINDOW; some messages in that window were NOT fetched.`);
       return firstSeen.has(mailbox) && scope ? got.filter((m) => messageInScope(m, scope!)) : got;
     },
@@ -491,7 +584,11 @@ async function main() {
   if (!args.dryRun && read.size) {
     const wr = new pg.Client({ connectionString: databaseUrl });
     await wr.connect();
-    try { await writeSeen(wr, new Set([...seen, ...read])); } finally { await wr.end(); }
+    try {
+      await writeSeen(wr, new Set([...seen, ...read]));
+      // R154: the next run reads only what arrived after the history id taken at the start of this one.
+      for (const m of Array.from(read)) { const h = startIds.get(m); if (h) await writeCursor(wr, `gmail:${m}`, h); }
+    } finally { await wr.end(); }
   }
   process.exit(0);
 }
