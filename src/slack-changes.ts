@@ -59,7 +59,7 @@ async function main() {
   await db.connect();
   try {
     const { cursors, tableMissing } = await readCursors(db, "slack:");
-    if (tableMissing) throw new Error("change_feed_cursors is missing: the dashboard has not booted on schema v335 yet. Deploy the app, then re-run.");
+    if (tableMissing) throw new Error("change_feed_cursors is missing: the dashboard has not booted on schema v336 yet. Deploy the app, then re-run.");
     const chans = await db.query<{ id: string; slack_channel_id: string }>(
       "SELECT id, slack_channel_id FROM clients WHERE status <> 'churned' AND slack_channel_id IS NOT NULL AND slack_channel_id <> ''");
     let stored = 0, failed = 0;

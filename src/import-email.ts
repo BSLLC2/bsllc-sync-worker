@@ -521,7 +521,7 @@ async function main() {
   })));
   const byHistory = batches.filter((b) => b.label === HISTORY_LABEL).reduce((n, b) => n + b.items.length, 0);
   if (byHistory) console.log(`  ${byHistory} mailbox(es) read by Gmail history id (only what arrived since the last run)`);
-  if (cursorTableMissing) console.log("  change_feed_cursors not there yet (dashboard below schema v335): reading by window, as before");
+  if (cursorTableMissing) console.log("  change_feed_cursors not there yet (dashboard below schema v336): reading by window, as before");
 
   const aliases: Record<string, string> = {};
   for (const pair of (process.env.EMAIL_ALIASES ?? "").split(",")) {
