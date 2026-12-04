@@ -1,4 +1,4 @@
-# Real bank cash from Chase via Plaid (R153, owner 2026-12-04)
+# Real bank cash from Chase via Plaid (R155, owner 2026-12-04)
 
 Owner: "I want the real cash." QuickBooks' posted balance leaves out bank lines still under For review, and
 Intuit's API cannot read the bank-feed balance. Typing a balance by hand is rejected. So the OS reads Chase
