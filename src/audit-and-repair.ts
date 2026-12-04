@@ -41,6 +41,8 @@ const DAILY: Record<string, { step: string; hours: number }> = {
   qbo_invoices_sync: { step: "qbo", hours: 26 },
   qbo_financials: { step: "qbo_financials", hours: 26 },
   qbo_depth: { step: "qbo_depth", hours: 26 },
+  // R155: Chase balances every 3 hours on weekdays; 75 hours covers Friday 23:00 to Monday 11:00 with a run to spare.
+  plaid_balances: { step: "plaid_balances", hours: 75 },
   seo_import: { step: "seo", hours: 8 * 24 },
   aeo_import: { step: "aeo", hours: 8 * 24 },
   domain_authority_import: { step: "authority", hours: 8 * 24 },

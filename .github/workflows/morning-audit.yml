@@ -150,6 +150,16 @@ jobs:
           QBO_REALM_ID: ${{ secrets.QBO_REALM_ID }}
           QBO_REFRESH_TOKEN: ${{ secrets.QBO_REFRESH_TOKEN }}
         run: npm run import-qbo-depth && npm run heartbeat -- --job=qbo_depth --status=success
+      - name: Re-run Plaid balances
+        if: inputs.dry_run != 'true' && contains(steps.plan.outputs.rerun, 'plaid_balances')
+        continue-on-error: true
+        working-directory: worker
+        env:
+          PLAID_CLIENT_ID: ${{ secrets.PLAID_CLIENT_ID }}
+          PLAID_SECRET: ${{ secrets.PLAID_SECRET }}
+          PLAID_ENV: ${{ secrets.PLAID_ENV }}
+          PLAID_TOKEN_KEY: ${{ secrets.PLAID_TOKEN_KEY }}
+        run: npm run import-plaid-balances && npm run heartbeat -- --job=plaid_balances --status=success
 
       - name: Apply — auto-fixes and findings → tasks
         working-directory: worker
