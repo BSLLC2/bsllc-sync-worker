@@ -1,0 +1,60 @@
+name: Auto-merge agent PRs
+
+# Matches .github/workflows/auto-merge.yml in BSLLC2/bsllc-account-health:
+# an agent PR (`claude/*` branch) into main merges itself once CI is green on
+# its head commit. The workflow waits for a successful CI run on the branch,
+# finds that branch's open PR into main, checks the PR still points at the
+# commit CI tested and that CI's jobs actually ran, and squash-merges it.
+#
+# A person stops it by marking the PR draft or adding the label `hold`.
+# The worker has no deploy: its jobs run from main in Actions, so a merge is live.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# One queue per branch, so each CI completion does not replace another branch's.
+concurrency:
+  group: auto-merge-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'claude/')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Merge the branch's PR if it is still the commit CI passed
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list -R "$REPO" --head "$BRANCH" --base main --state open \
+                 --json number,headRefOid,isDraft,labels \
+                 --jq '.[0] // empty')
+          if [ -z "$pr" ]; then echo "No open PR into main for $BRANCH."; exit 0; fi
+          num=$(jq -r .number <<<"$pr")
+          head=$(jq -r .headRefOid <<<"$pr")
+          draft=$(jq -r .isDraft <<<"$pr")
+          hold=$(jq -r '[.labels[].name] | index("hold") != null' <<<"$pr")
+          if [ "$draft" = "true" ]; then echo "#$num is a draft: not merging."; exit 0; fi
+          if [ "$hold" = "true" ]; then echo "#$num has the hold label: not merging."; exit 0; fi
+          if [ "$head" != "$SHA" ]; then echo "#$num moved on to $head; CI passed $SHA. Waiting for the newer run."; exit 0; fi
+          # Merge only when CI's jobs actually ran and passed (a run that skipped every job still reads "success").
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[]]')
+          ran=$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$jobs")
+          notok=$(jq '[.[] | select(.conclusion != "success")] | length' <<<"$jobs")
+          if [ "$ran" -eq 0 ] || [ "$notok" -ne 0 ]; then
+            echo "CI run $RUN_ID did not run its jobs ($ran passed, $notok skipped or not passed): not merging."; exit 0
+          fi
+          gh pr merge "$num" -R "$REPO" --squash --match-head-commit "$SHA"
+          echo "Merged #$num."
