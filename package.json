@@ -168,6 +168,7 @@
     "verify-ctm": "tsx src/verify-ctm.ts",
     "backfill-calls-from-ctm": "tsx src/backfill-calls-from-ctm.ts",
     "verify-call-backfill": "tsx src/verify-call-backfill.ts",
+    "verify-och-call-breakdown": "tsx src/verify-och-call-breakdown.ts",
     "verify-page-history": "tsx src/verify-page-history.ts",
     "verify-query-months": "tsx src/verify-query-months.ts",
     "verify-webops": "tsx src/verify-webops.ts",

@@ -1,0 +1,59 @@
+/**
+ * The queries and printing behind `och-call-breakdown.ts`, kept apart so a test can run them
+ * against a throwaway table. READ-ONLY: SELECT statements only, counts only, never a phone
+ * number, a caller hash or any patient detail.
+ *
+ * Rows are read with `rowMode: "array"`. The old script read them as objects, and Postgres
+ * names every bare `count(*)` column "count", so all but the last count in a row collapsed
+ * into one key and only one number printed per line (the totals line showed just 6).
+ */
+import type pg from "pg";
+
+/**
+ * Admissions vs other. OCH's admissions intake (the ORC Queue) is fed by its marketing
+ * tracking numbers: every number on the ads, the website, Google Business Profile and the
+ * directories carries a tracking label in CallTrackingMetrics. Calls with no tracking label
+ * reached OCH some other way (the main line, operations, an untracked number).
+ * Rule: an inbound call is an admissions call when its tracking label is set and not blank.
+ * The menu key a caller pressed (1 = ORC Queue) is not stored, so it cannot be used here.
+ */
+export const ADMISSIONS_SQL = `(tracking_label IS NOT NULL AND btrim(tracking_label) <> '')`;
+export const isAdmissionsCall = (trackingLabel: string | null | undefined): boolean =>
+  trackingLabel != null && trackingLabel.trim() !== "";
+const LINE = `CASE WHEN ${ADMISSIONS_SQL} THEN 'admissions (tracking label set)' ELSE 'other (no tracking label)' END`;
+
+const ANSWERED = `(status='answered' AND talk_seconds >= 30)`;
+const NOT_ANSWERED = `NOT (status='answered' AND coalesce(talk_seconds,0) >= 30)`;
+const ans = `CASE WHEN status='answered' AND talk_seconds >= 30 THEN 'answered 30s+' WHEN status='answered' AND talk_seconds >= 1 THEN 'answered under 30s' WHEN status='answered' THEN 'answered, talk unread' ELSE coalesce(status,'(none)') END`;
+const hrs = `CASE WHEN extract(isodow from called_at AT TIME ZONE 'America/New_York') >= 6 THEN 'weekend' WHEN extract(hour from called_at AT TIME ZONE 'America/New_York') < 8 THEN 'weekday before 8' WHEN extract(hour from called_at AT TIME ZONE 'America/New_York') >= 18 THEN 'weekday 6pm+' ELSE 'weekday 8-6' END`;
+const base = `FROM ctm_calls WHERE client_id = $1 AND to_char(called_at AT TIME ZONE 'America/New_York','YYYY-MM') = $2`;
+const inbound = `${base} AND coalesce(direction,'inbound')='inbound'`;
+
+export const SECTIONS: { title: string; sql: string }[] = [
+  { title: "total | inbound | outbound | direction unread", sql: `SELECT count(*), count(*) FILTER (WHERE direction='inbound'), count(*) FILTER (WHERE direction='outbound'), count(*) FILTER (WHERE direction IS NULL) ${base}` },
+  { title: "inbound admissions vs other: line | calls | answered 30s+ | not", sql: `SELECT ${LINE}, count(*), count(*) FILTER (WHERE ${ANSWERED}), count(*) FILTER (WHERE ${NOT_ANSWERED}) ${inbound} GROUP BY 1 ORDER BY 1` },
+  { title: "inbound admissions vs other by time band: line | band | calls | answered 30s+ | not", sql: `SELECT ${LINE}, ${hrs}, count(*), count(*) FILTER (WHERE ${ANSWERED}), count(*) FILTER (WHERE ${NOT_ANSWERED}) ${inbound} GROUP BY 1, 2 ORDER BY 1, 2` },
+  { title: "inbound by outcome: outcome | calls", sql: `SELECT ${ans} AS outcome, count(*) ${inbound} GROUP BY 1 ORDER BY 2 DESC, 1` },
+  { title: "inbound unique callers | first-time | repeat-tagged", sql: `SELECT count(DISTINCT caller_hash), count(*) FILTER (WHERE tags_repeat IS NOT TRUE), count(*) FILTER (WHERE tags_repeat) ${inbound}` },
+  { title: "unique callers never answered 30s+ in the month", sql: `SELECT count(*) FROM (SELECT caller_hash, bool_or(${ANSWERED}) AS got ${inbound} AND caller_hash IS NOT NULL GROUP BY 1) t WHERE NOT got` },
+  { title: "inbound by tracking label: label | calls | answered 30s+ | not", sql: `SELECT coalesce(tracking_label,'(none)'), count(*), count(*) FILTER (WHERE ${ANSWERED}), count(*) FILTER (WHERE ${NOT_ANSWERED}) ${inbound} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 25` },
+  { title: "inbound by line source: source | calls | answered 30s+", sql: `SELECT coalesce(line_source,'(none)'), count(*), count(*) FILTER (WHERE ${ANSWERED}) ${inbound} GROUP BY 1 ORDER BY 2 DESC, 1` },
+  { title: "inbound by time band: band | calls | answered 30s+ | not", sql: `SELECT ${hrs}, count(*), count(*) FILTER (WHERE ${ANSWERED}), count(*) FILTER (WHERE ${NOT_ANSWERED}) ${inbound} GROUP BY 1 ORDER BY 1` },
+  { title: "inbound Google Ads (gclid or Google Ads tag): calls | answered 30s+", sql: `SELECT count(*), count(*) FILTER (WHERE ${ANSWERED}) ${inbound} AND (gclid IS NOT NULL OR tags_google_ads_conversion)` },
+  { title: "talk-time buckets, all inbound: bucket | calls", sql: `SELECT CASE WHEN talk_seconds IS NULL THEN '(unread)' WHEN talk_seconds=0 THEN '0s' WHEN talk_seconds<30 THEN '1-29s' WHEN talk_seconds<60 THEN '30-59s' ELSE '60s+' END, count(*) ${inbound} GROUP BY 1 ORDER BY 1` },
+];
+
+/** One printed line per row, every column in order, `(none)` for a null. */
+export function formatRows(rows: unknown[][]): string[] {
+  return rows.map((row) => "  " + row.map((v) => (v === null || v === undefined ? "(none)" : String(v))).join(" | "));
+}
+
+export async function breakdown(c: pg.Client, clientId: string, month: string): Promise<string[]> {
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error("--month must be YYYY-MM");
+  const out = [`OCH calls, ${month} (America/New_York). Counts only.`, `Admissions rule: an inbound call whose tracking label is set (OCH's marketing tracking numbers feed admissions); other = no tracking label.`];
+  for (const s of SECTIONS) {
+    const r = await c.query({ text: s.sql, values: [clientId, month], rowMode: "array" });
+    out.push("", `## ${s.title}`, ...formatRows(r.rows as unknown[][]));
+  }
+  return out;
+}
