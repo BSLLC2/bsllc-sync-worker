@@ -501,16 +501,22 @@ export class QboClient {
    *  where a client can save a card, so this is the one piece of "autopay"
    *  actually settable via the public Accounting API — see the doc comment
    *  on createRecurringInvoiceTemplate for what isn't. */
-  async createInvoice(customerId: string, lines: QboLine[], opts?: { email?: string | null; dueDate?: string | null; allowOnlinePayment?: boolean }): Promise<string> {
+  async createInvoice(customerId: string, lines: QboLine[], opts?: { email?: string | null; dueDate?: string | null; allowOnlinePayment?: boolean; customerMemo?: string | null }): Promise<string> {
+    return (await this.createInvoiceFull(customerId, lines, opts)).id;
+  }
+
+  /** Same as createInvoice but also returns QBO's DocNumber (the number the client sees). */
+  async createInvoiceFull(customerId: string, lines: QboLine[], opts?: { email?: string | null; dueDate?: string | null; allowOnlinePayment?: boolean; customerMemo?: string | null }): Promise<{ id: string; docNumber: string | null }> {
     const body: Record<string, unknown> = {
       CustomerRef: { value: customerId },
       Line: this.buildLines(lines),
     };
     if (opts?.email) { body.BillEmail = { Address: opts.email }; body.EmailStatus = "NeedToSend"; }
     if (opts?.dueDate) body.DueDate = opts.dueDate;
+    if (opts?.customerMemo) body.CustomerMemo = { value: opts.customerMemo.slice(0, 1000) };
     if (opts?.allowOnlinePayment) { body.AllowOnlineACHPayment = true; body.AllowOnlineCreditCardPayment = true; }
-    const inv = await this.call<{ Invoice: { Id: string } }>("POST", "invoice", body);
-    return inv.Invoice.Id;
+    const inv = await this.call<{ Invoice: { Id: string; DocNumber?: string } }>("POST", "invoice", body);
+    return { id: inv.Invoice.Id, docNumber: inv.Invoice.DocNumber ?? null };
   }
 
   /** (Re)send an existing invoice by email — QBO's own dedicated endpoint,
