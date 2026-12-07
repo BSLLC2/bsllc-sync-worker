@@ -149,7 +149,7 @@ f = fake({ summary: false }); o = await runClient("acme-co", entry, "dry", f.dep
 check("an unread sheet stops the run", o.status === "stopped");
 f = fake(); f.store["offline_value:c1"] = JSON.stringify({ mode: "capped" }); o = await runClient("acme-co", entry, "validate", f.deps);
 check("no ceiling stops the run", o.status === "stopped" && /ceiling/.test(o.stop ?? "") && f.bodies.length === 0);
-f = fake(); o = await runClient("franklin-brazing", entry, "dry", f.deps);
+f = fake(); o = await runClient("not-a-client", entry, "dry", f.deps);
 check("a slug that is not a client stops", o.status === "stopped");
 
 console.log("7. the files themselves");
