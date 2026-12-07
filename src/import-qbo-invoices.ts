@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { QboClient } from "./qbo.js";
 import { ymd } from "./dates.js";
 import { buildQuotePdf } from "./quote-pdf.js";
+import { signingInvoicePlan, signingInvoiceLines, remainingScheduleMemo, lineTotalCents } from "./quote-schedule.js";
 
 /**
  * On quote signature → QuickBooks, once an AM presses "Launch invoicing" on
@@ -128,6 +129,31 @@ function withCcFee(lines: QuoteLine[], accounting: { paysByCard: boolean; ccFeeP
   return [...lines, { name: `Credit card processing fee (${accounting.ccFeePct}%)`, description: null, amount: fee, itemId: null, monthly: false }];
 }
 
+const MILESTONE_SQL = `UPDATE billing_milestones SET status='invoiced', invoiced_at=now(), invoiced_by='QuickBooks signing invoice', invoice_ref=$2
+   WHERE quote_id=$1 AND source='quote' AND sort_order=0 AND status='planned'`;
+
+/** Row 0 of the quote's schedule is the signing invoice: mark it invoiced so the OS stops showing it as ready to invoice. */
+async function markSigningMilestoneInvoiced(c: { query: (q: string, p?: unknown[]) => Promise<{ rowCount?: number | null }> }, quoteId: string, ref: string) {
+  try { await c.query(MILESTONE_SQL, [quoteId, ref]); }
+  catch (e) { console.log(`  … could not mark milestone invoiced for quote ${quoteId}: ${e instanceof Error ? e.message : e}`); }
+}
+
+/** Idempotent catch-up: signed designer quotes already invoiced whose row-0 milestone is still planned. */
+async function reconcileSigningMilestones(c: { query: (q: string, p?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> }, dryRun: boolean) {
+  try {
+    const { rows } = await c.query(
+      `SELECT q.id, q.quote_number, q.qbo_invoice_id, COALESCE(i.doc_number, q.qbo_invoice_id) AS ref
+         FROM pricing_quotes q
+         LEFT JOIN qbo_invoices i ON i.id = q.qbo_invoice_id
+        WHERE q.status IN ('signed','legacy') AND q.kind='designer' AND q.qbo_invoice_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM billing_milestones m WHERE m.quote_id=q.id AND m.source='quote' AND m.sort_order=0 AND m.status='planned')`);
+    for (const q of rows) {
+      console.log(`  ${dryRun ? "would mark" : "marking"} signing milestone invoiced for ${q.quote_number} (invoice ${q.ref})`);
+      if (!dryRun) await markSigningMilestoneInvoiced(c, q.id, q.ref);
+    }
+  } catch (e) { console.log(`  … milestone reconcile skipped: ${e instanceof Error ? e.message : e}`); }
+}
+
 async function main() {
   const dryRun = process.argv.slice(2).includes("--dry-run");
   const c = new pg.Client({ connectionString: env("DATABASE_URL") });
@@ -151,13 +177,13 @@ async function main() {
       comments: string | null; sow_text: string | null; contract_text: string | null;
       payment_terms: string | null; payment_months: number | null;
       deposit_cents: number | null; deposit_type: string | null; deposit_percent: number | null;
-      accepted_price_cents: number | null; terms_label: string | null;
+      accepted_price_cents: number | null; state_json: string | null; terms_label: string | null;
     }>(
       `SELECT q.id, q.quote_number, q.client_name, q.line_items_json, q.signed_name, q.signed_email, q.signed_at, q.signed_ip,
               q.retainer_term_months, q.deal_id, q.company_id, co.name AS company_name,
               q.qbo_invoice_id, q.qbo_recurring_template_id, q.qbo_invoice_sent_at,
               q.comments, q.sow_text, q.contract_text, q.payment_terms, q.payment_months,
-              q.deposit_cents, q.deposit_type, q.deposit_percent, q.accepted_price_cents,
+              q.deposit_cents, q.deposit_type, q.deposit_percent, q.accepted_price_cents, q.state_json,
               tv.label AS terms_label
          FROM pricing_quotes q
          LEFT JOIN companies co ON co.id = q.company_id
@@ -174,6 +200,7 @@ async function main() {
         LIMIT 50`,
     );
     console.log(`import-qbo-invoices — ${rows.length} signed quote(s) to sync${dryRun ? " (dry-run)" : ""}`);
+    await reconcileSigningMilestones(c, dryRun);
     if (rows.length === 0) return;
 
     const qbo = new QboClient(c);
@@ -256,7 +283,9 @@ async function main() {
           needSendExisting && `send previously-unsent invoice ${r.qbo_invoice_id} to ${accounting.email}`,
           wantsSendExisting && !needSendExisting && `invoice ${r.qbo_invoice_id} still has no billing email — nothing to send yet`,
         ];
-        console.log(`  would ${parts.filter(Boolean).join(" + ")} for ${r.client_name} (${r.quote_number}) — $${total}${feeNote}`);
+        const dp = wantsInvoice ? signingInvoicePlan(oneTimeLines, r.state_json, { depositType: r.deposit_type, depositCents: r.deposit_cents, depositPercent: r.deposit_percent, paymentMonths: r.payment_months }) : null;
+        const planNote = dp ? ` [plan: ${dp.kind}${dp.kind === "hold" ? ` — ${dp.reason}` : ` $${(dp.amountCents / 100).toFixed(2)}`}]` : "";
+        console.log(`  would ${parts.filter(Boolean).join(" + ")} for ${r.client_name} (${r.quote_number}) — $${total}${feeNote}${planNote}`);
         done++; continue;
       }
       try {
@@ -299,9 +328,23 @@ async function main() {
           await c.query(`UPDATE pricing_quotes SET qbo_sync_error=$2 WHERE id=$1`, [r.id, msg]);
           console.log(`  ⚠ ${r.client_name} (${r.quote_number}): ${msg}`);
         }
-        if (needInvoice && !tooSoonToInvoice) {
+        const plan = needInvoice && !tooSoonToInvoice
+          ? signingInvoicePlan(oneTimeLines, r.state_json, { depositType: r.deposit_type, depositCents: r.deposit_cents, depositPercent: r.deposit_percent, paymentMonths: r.payment_months })
+          : null;
+        const planLines = plan && plan.kind !== "hold" ? signingInvoiceLines(plan, oneTimeLines, r.quote_number) : [];
+        let planHold: string | null = plan?.kind === "hold" ? plan.reason : null;
+        if (plan && plan.kind !== "hold" && lineTotalCents(planLines) !== plan.amountCents) {
+          planHold = `Held: the invoice lines total ${lineTotalCents(planLines) / 100} but the payment plan says ${plan.amountCents / 100}. Nothing was invoiced.`;
+        }
+        if (planHold) {
+          await c.query(`UPDATE pricing_quotes SET qbo_sync_error=$2 WHERE id=$1`, [r.id, planHold.slice(0, 500)]);
+          console.log(`  ⚠ ${r.client_name} (${r.quote_number}): ${planHold}`);
+        }
+        if (plan && !planHold) {
           const billTo = accounting.email ?? r.signed_email;
-          const invoiceId = await qbo.createInvoice(customerId, withCcFee(oneTimeLines, accounting), { email: billTo, allowOnlinePayment: accounting.paysByCard });
+          const created = await qbo.createInvoiceFull(customerId, withCcFee(planLines, accounting), { email: billTo, allowOnlinePayment: accounting.paysByCard, customerMemo: remainingScheduleMemo(plan) });
+          const invoiceId = created.id;
+          if (plan.kind === "first-payment") await markSigningMilestoneInvoiced(c, r.id, created.docNumber ?? invoiceId);
           await c.query(`UPDATE pricing_quotes SET qbo_invoice_id=$2, qbo_synced_at=now(), qbo_sync_error=NULL WHERE id=$1`, [r.id, invoiceId]);
           console.log(`  ✓ ${r.client_name} (${r.quote_number}) → invoice ${invoiceId}`);
           try {
