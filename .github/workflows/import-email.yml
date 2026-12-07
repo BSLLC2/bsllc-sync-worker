@@ -6,7 +6,7 @@ name: Import email activity
 # Idempotent (dedup by Gmail message id) and honors the admin "never log" list.
 on:
   schedule:
-    - cron: "*/30 * * * *" # every 30 min — near-real-time team visibility
+    - cron: "7,37 * * * *" # every 30 min, offset (GitHub drops :00/:30 under load) — near-real-time team visibility
   workflow_dispatch:
     inputs:
       days:
