@@ -1,0 +1,25 @@
+# Dependency security and version checks (Plaid security review, 2026-12-07).
+# Security fixes open as PRs whenever GitHub learns of a vulnerable package
+# (needs "Dependabot security updates" on in Settings -> Code security).
+# Routine updates are grouped weekly so they arrive as one PR, not dozens.
+# Dependabot PRs are not on a claude/* branch, so they do not auto-merge:
+# a person merges them once CI is green.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      actions:
+        patterns: ["*"]
