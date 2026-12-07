@@ -99,6 +99,23 @@ async function main() {
     await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS invoice_link TEXT`);
     await c.query(`ALTER TABLE qbo_invoices ADD COLUMN IF NOT EXISTS email_status TEXT`); // R128
     await c.query(`CREATE INDEX IF NOT EXISTS idx_qbo_invoices_customer ON qbo_invoices (customer_id)`);
+    // R163: each invoice's item lines, so the app can tell fee revenue from
+    // pass-through (ad spend, media) once a partner marks which QuickBooks
+    // products are which. Mirrored in the dashboard's ensureSchema (v340).
+    // Replaced whole per invoice on every read: QuickBooks is the record.
+    await c.query(`
+      CREATE TABLE IF NOT EXISTS qbo_invoice_lines (
+        invoice_id TEXT NOT NULL,
+        line_num INTEGER NOT NULL,
+        item_id TEXT,
+        item_name TEXT,
+        description TEXT,
+        qty DOUBLE PRECISION,
+        amount_cents INTEGER NOT NULL DEFAULT 0,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (invoice_id, line_num)
+      )`);
+    await c.query(`CREATE INDEX IF NOT EXISTS idx_qbo_invoice_lines_item ON qbo_invoice_lines (item_id)`);
     await c.query(`
       CREATE TABLE IF NOT EXISTS qbo_recurring_invoices (
         id TEXT PRIMARY KEY,
@@ -192,6 +209,7 @@ async function main() {
     // known. The read that succeeds and is still SHORT is a different failure
     // and is caught by QuickBooks' own count, not by this flag.
     const invoiceFetchCompleted = true;
+    let lineCount = 0;
     for (const inv of invoices) {
       await c.query(
         `INSERT INTO qbo_invoices (id, customer_id, customer_name, doc_number, txn_date, due_date, total_cents, balance_cents, invoice_link, email_status, synced_at)
@@ -205,8 +223,28 @@ async function main() {
            sync_closed_at = NULL, sync_closed_reason = NULL, sync_closed_balance_cents = NULL`,
         [inv.id, inv.customerId, inv.customerName, inv.docNumber, inv.txnDate, inv.dueDate, toCents(inv.totalAmt), toCents(inv.balance), inv.invoiceLink, inv.emailStatus],
       );
+      // R163: the invoice's lines, replaced whole in one transaction so a
+      // reader never sees half an old set and half a new one.
+      await c.query("BEGIN");
+      try {
+        await c.query(`DELETE FROM qbo_invoice_lines WHERE invoice_id = $1`, [inv.id]);
+        for (const l of inv.lines) {
+          await c.query(
+            `INSERT INTO qbo_invoice_lines (invoice_id, line_num, item_id, item_name, description, qty, amount_cents, synced_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+             ON CONFLICT (invoice_id, line_num) DO UPDATE SET item_id = EXCLUDED.item_id, item_name = EXCLUDED.item_name,
+               description = EXCLUDED.description, qty = EXCLUDED.qty, amount_cents = EXCLUDED.amount_cents, synced_at = now()`,
+            [inv.id, l.lineNum, l.itemId, l.itemName, l.description, l.qty, l.amountCents],
+          );
+          lineCount++;
+        }
+        await c.query("COMMIT");
+      } catch (e) {
+        await c.query("ROLLBACK");
+        throw e;
+      }
     }
-    console.log(`  ✓ ${invoices.length} invoice(s)`);
+    console.log(`  ✓ ${invoices.length} invoice(s), ${lineCount} item line(s)`);
 
     // ── Reconciliation: the closing half the upsert above has never had ──
     //
