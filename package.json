@@ -97,6 +97,7 @@
     "oneoff-delete-future-ga4-snapshots": "tsx src/oneoff-delete-future-ga4-snapshots.ts",
     "oneoff-backfill-company-qbo-links": "tsx src/oneoff-backfill-company-qbo-links.ts",
     "oneoff-enrich-contacts": "tsx src/oneoff-enrich-contacts.ts",
+    "oneoff-ads-state": "tsx src/oneoff-ads-state.ts",
     "debug-contact-cleanup-scope": "tsx src/debug-contact-cleanup-scope.ts",
     "debug-fathom-webhook-status": "tsx src/debug-fathom-webhook-status.ts",
     "dump-fathom-log": "tsx src/dump-fathom-log.ts",
