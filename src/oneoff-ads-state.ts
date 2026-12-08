@@ -44,6 +44,17 @@ async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, la
   const mStart = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
   const yday = ymd(new Date(Date.now() - 86_400_000));
 
+  if (PART === "7") {
+    const ag = await q(c, "ad groups", `SELECT campaign.name, ad_group.name, ad_group.status, ad_group.primary_status FROM ad_group WHERE campaign.status = 'ENABLED' AND ad_group.status != 'REMOVED'`);
+    for (const r of ag) console.log(`adgroup "${r.campaign.name}" > "${r.ad_group.name}" ${name(enums.AdGroupStatus, r.ad_group.status)} ${name(enums.AdGroupPrimaryStatus, r.ad_group.primary_status)}`);
+    const kw = await q(c, "dayton keywords", `SELECT ad_group.name, ad_group_criterion.keyword.text, ad_group_criterion.status, ad_group_criterion.approval_status FROM keyword_view WHERE ad_group.name = 'Dayton & Middletown'`);
+    for (const r of kw) console.log(`dkw "${r.ad_group_criterion.keyword?.text}" ${name(enums.AdGroupCriterionStatus, r.ad_group_criterion.status)} ${name(enums.AdGroupCriterionApprovalStatus, r.ad_group_criterion.approval_status)}`);
+    const ads = await q(c, "dayton ads", `SELECT ad_group.name, ad_group_ad.status, ad_group_ad.policy_summary.approval_status, ad_group_ad.policy_summary.review_status, ad_group_ad.ad.final_urls FROM ad_group_ad WHERE ad_group.name = 'Dayton & Middletown'`);
+    for (const r of ads) console.log(`dad ${name(enums.AdGroupAdStatus, r.ad_group_ad.status)} ${name(enums.PolicyApprovalStatus, r.ad_group_ad.policy_summary?.approval_status)} ${name(enums.PolicyReviewStatus, r.ad_group_ad.policy_summary?.review_status)} ${(r.ad_group_ad.ad?.final_urls || []).join(",")}`);
+    const cs = await q(c, "budgets", `SELECT campaign.name, campaign.primary_status, campaign_budget.amount_micros FROM campaign WHERE campaign.status = 'ENABLED'`);
+    for (const r of cs) console.log(`camp "${r.campaign.name}" ${name(enums.CampaignPrimaryStatus, r.campaign.primary_status)} ${usd(r.campaign_budget.amount_micros)}`);
+    return;
+  }
   if (PART === "6") {
     const os = await q(c, "opt score", `SELECT customer.optimization_score FROM customer`);
     for (const r of os) console.log(`optscore account ${pct(r.customer.optimization_score)}`);
