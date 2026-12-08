@@ -44,6 +44,14 @@ async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, la
   const mStart = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
   const yday = ymd(new Date(Date.now() - 86_400_000));
 
+  if (PART === "3") {
+    const from = ymd(new Date(Date.now() - 29 * 86_400_000));
+    const ev = await q(c, "change events", `SELECT change_event.change_date_time, change_event.change_resource_type, change_event.resource_change_operation, change_event.client_type, change_event.changed_fields, change_event.campaign, change_event.asset_group, campaign.name FROM change_event WHERE change_event.change_date_time >= '${from}' AND change_event.change_date_time <= '${ymd(now)} 23:59:59' AND change_event.change_resource_type IN ('CAMPAIGN','ASSET_GROUP','CAMPAIGN_BUDGET','ASSET_GROUP_ASSET') ORDER BY change_event.change_date_time ASC LIMIT 500`);
+    for (const r of ev) { const e = r.change_event; console.log(`- ${e.change_date_time} ${name(enums.ChangeEventResourceType, e.change_resource_type)} ${name(enums.ResourceChangeOperation, e.resource_change_operation)} by ${name(enums.ChangeClientType, e.client_type)} campaign "${r.campaign?.name ?? e.campaign ?? ""}" ${e.asset_group ?? ""} fields ${JSON.stringify(e.changed_fields ?? "").slice(0, 160)}`); }
+    const removed = await q(c, "removed campaigns", `SELECT campaign.id, campaign.name, campaign.status, campaign.end_date, campaign.advertising_channel_type FROM campaign WHERE campaign.status = 'REMOVED'`);
+    for (const r of removed) console.log(`REMOVED "${r.campaign.name}" id=${r.campaign.id} ${name(enums.AdvertisingChannelType, r.campaign.advertising_channel_type)} end ${r.campaign.end_date ?? "-"}`);
+    return;
+  }
   if (PART === "0") {
     const camps0 = await q(c, "campaigns", `SELECT campaign.name, campaign.bidding_strategy_type, campaign.target_cpa.target_cpa_micros, campaign.maximize_conversions.target_cpa_micros, campaign.bidding_strategy, campaign_budget.amount_micros FROM campaign WHERE campaign.status != 'REMOVED'`);
     for (const r of camps0) console.log(JSON.stringify({ name: r.campaign.name, type: name(enums.BiddingStrategyType, r.campaign.bidding_strategy_type), tcpa: r.campaign.target_cpa, maxconv: r.campaign.maximize_conversions, portfolio: r.campaign.bidding_strategy, budget: r.campaign_budget?.amount_micros }));
