@@ -44,6 +44,24 @@ async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, la
   const mStart = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
   const yday = ymd(new Date(Date.now() - 86_400_000));
 
+  if (PART === "6") {
+    const os = await q(c, "opt score", `SELECT customer.optimization_score FROM customer`);
+    for (const r of os) console.log(`optscore account ${pct(r.customer.optimization_score)}`);
+    const cs = await q(c, "campaigns now", `SELECT campaign.name, campaign.status, campaign.primary_status, campaign.primary_status_reasons, campaign.optimization_score, campaign.bidding_strategy_type, campaign.target_cpa.target_cpa_micros, campaign.maximize_conversions.target_cpa_micros, campaign_budget.amount_micros FROM campaign WHERE campaign.status = 'ENABLED'`);
+    for (const r of cs) console.log(`camp "${r.campaign.name}" ${name(enums.CampaignPrimaryStatus, r.campaign.primary_status)} [${(r.campaign.primary_status_reasons || []).map((x: any) => name(enums.CampaignPrimaryStatusReason, x)).join(",")}] budget ${usd(r.campaign_budget.amount_micros)} ${name(enums.BiddingStrategyType, r.campaign.bidding_strategy_type)} tcpa ${usd(r.campaign.target_cpa?.target_cpa_micros ?? r.campaign.maximize_conversions?.target_cpa_micros)} opt ${pct(r.campaign.optimization_score)}`);
+    const ag = await q(c, "asset groups now", `SELECT campaign.name, asset_group.name, asset_group.status, asset_group.primary_status, asset_group.primary_status_reasons, asset_group.ad_strength FROM asset_group WHERE asset_group.status != 'REMOVED'`);
+    for (const r of ag) console.log(`ag "${r.campaign.name}" > "${r.asset_group.name}" ${name(enums.AssetGroupStatus, r.asset_group.status)} ${name(enums.AssetGroupPrimaryStatus, r.asset_group.primary_status)} [${(r.asset_group.primary_status_reasons || []).map((x: any) => name(enums.AssetGroupPrimaryStatusReason, x)).join(",")}] strength ${name(enums.AdStrength, r.asset_group.ad_strength)}`);
+    const rec = await q(c, "recommendations", `SELECT recommendation.type, recommendation.campaign, recommendation.dismissed, recommendation.impact.base_metrics.conversions, recommendation.impact.potential_metrics.conversions, recommendation.impact.base_metrics.cost_micros, recommendation.impact.potential_metrics.cost_micros FROM recommendation`);
+    const camps: Record<string, string> = {};
+    for (const r of await q(c, "campaign names", `SELECT campaign.resource_name, campaign.name FROM campaign`)) camps[r.campaign.resource_name] = r.campaign.name;
+    for (const r of rec) { const i = r.recommendation.impact; console.log(`rec ${name(enums.RecommendationType, r.recommendation.type)} "${camps[r.recommendation.campaign] ?? "account"}" dismissed=${!!r.recommendation.dismissed} conv ${n1(i?.base_metrics?.conversions)}->${n1(i?.potential_metrics?.conversions)} cost ${usd(i?.base_metrics?.cost_micros)}->${usd(i?.potential_metrics?.cost_micros)}`); }
+    if (!rec.length) console.log("rec none returned");
+    const kr = await q(c, "keyword recs", `SELECT recommendation.campaign, recommendation.keyword_recommendation.keyword.text, recommendation.keyword_recommendation.keyword.match_type FROM recommendation WHERE recommendation.type = 'KEYWORD'`);
+    for (const r of kr) console.log(`reckw "${camps[r.recommendation.campaign] ?? "-"}" "${r.recommendation.keyword_recommendation?.keyword?.text}" ${name(enums.KeywordMatchType, r.recommendation.keyword_recommendation?.keyword?.match_type)}`);
+    const br = await q(c, "budget recs", `SELECT recommendation.campaign, recommendation.campaign_budget_recommendation.recommended_budget_amount_micros, recommendation.campaign_budget_recommendation.current_budget_amount_micros FROM recommendation WHERE recommendation.type IN ('CAMPAIGN_BUDGET','FORECASTING_CAMPAIGN_BUDGET','MARGINAL_ROI_CAMPAIGN_BUDGET')`);
+    for (const r of br) console.log(`recbudget "${camps[r.recommendation.campaign] ?? "-"}" ${usd(r.recommendation.campaign_budget_recommendation?.current_budget_amount_micros)} -> ${usd(r.recommendation.campaign_budget_recommendation?.recommended_budget_amount_micros)}`);
+    return;
+  }
   if (PART === "5") {
     const ag = await q(c, "all asset groups", `SELECT campaign.id, campaign.name, asset_group.id, asset_group.name, asset_group.status FROM asset_group WHERE campaign.id = 23174695410`);
     for (const r of ag) console.log(`ag "${r.campaign.name}" > "${r.asset_group.name}" id=${r.asset_group.id} ${name(enums.AssetGroupStatus, r.asset_group.status)}`);
