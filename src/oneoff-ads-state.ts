@@ -44,13 +44,20 @@ async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, la
   const mStart = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
   const yday = ymd(new Date(Date.now() - 86_400_000));
 
+  if (PART === "0") {
+    const camps0 = await q(c, "campaigns", `SELECT campaign.name, campaign.bidding_strategy_type, campaign.target_cpa.target_cpa_micros, campaign.maximize_conversions.target_cpa_micros, campaign.bidding_strategy, campaign_budget.amount_micros FROM campaign WHERE campaign.status != 'REMOVED'`);
+    for (const r of camps0) console.log(JSON.stringify({ name: r.campaign.name, type: name(enums.BiddingStrategyType, r.campaign.bidding_strategy_type), tcpa: r.campaign.target_cpa, maxconv: r.campaign.maximize_conversions, portfolio: r.campaign.bidding_strategy, budget: r.campaign_budget?.amount_micros }));
+    const bs = await q(c, "portfolio strategies", `SELECT bidding_strategy.name, bidding_strategy.type, bidding_strategy.maximize_conversions.target_cpa_micros, bidding_strategy.target_cpa.target_cpa_micros FROM bidding_strategy`);
+    for (const r of bs) console.log("portfolio", JSON.stringify(r.bidding_strategy));
+    return;
+  }
   if (PART !== "2") {
   console.log(`\nCAMPAIGNS (settings now)`);
   const camps = await q(c, "campaigns", `SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type,
       campaign.bidding_strategy_type, campaign.target_cpa.target_cpa_micros, campaign.maximize_conversions.target_cpa_micros,
       campaign.target_impression_share.location, campaign.target_impression_share.location_fraction_micros,
       campaign.target_impression_share.cpc_bid_ceiling_micros, campaign.manual_cpc.enhanced_cpc_enabled,
-      campaign.maximize_clicks.cpc_bid_ceiling_micros, campaign_budget.name, campaign_budget.amount_micros,
+      campaign.target_spend.cpc_bid_ceiling_micros, campaign.maximize_conversion_value.target_roas, campaign.bidding_strategy, campaign_budget.name, campaign_budget.amount_micros,
       campaign_budget.explicitly_shared, campaign.network_settings.target_search_network, campaign.network_settings.target_content_network
     FROM campaign WHERE campaign.status != 'REMOVED' ORDER BY campaign.name`);
   for (const r of camps) {
@@ -61,7 +68,7 @@ async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, la
       + (k.target_cpa?.target_cpa_micros ? ` tCPA ${usd(k.target_cpa.target_cpa_micros)}` : "")
       + (k.maximize_conversions?.target_cpa_micros ? ` maxConv tCPA ${usd(k.maximize_conversions.target_cpa_micros)}` : "")
       + (k.target_impression_share?.location_fraction_micros ? ` tIS ${(Number(k.target_impression_share.location_fraction_micros) / 10_000).toFixed(0)}% ${name(enums.TargetImpressionShareLocation, k.target_impression_share.location)} ceiling ${usd(k.target_impression_share.cpc_bid_ceiling_micros)}` : "")
-      + (k.maximize_clicks?.cpc_bid_ceiling_micros ? ` maxClicks ceiling ${usd(k.maximize_clicks.cpc_bid_ceiling_micros)}` : "")
+      + (k.target_spend?.cpc_bid_ceiling_micros ? ` maxClicks ceiling ${usd(k.target_spend.cpc_bid_ceiling_micros)}` : "") + (k.bidding_strategy ? ` portfolio ${k.bidding_strategy}` : "")
       + ` | search partners ${k.network_settings?.target_search_network ? "on" : "off"}, display ${k.network_settings?.target_content_network ? "on" : "off"}`);
   }
 
