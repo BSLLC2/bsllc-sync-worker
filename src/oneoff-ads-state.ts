@@ -32,6 +32,8 @@ async function q(customer: any, label: string, gaql: string): Promise<any[]> {
 
 function ymd(d: Date) { return d.toISOString().slice(0, 10); }
 
+const PART = (process.argv.slice(2).find((a) => a.startsWith("--part="))?.slice(7) || "all").trim();
+
 async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, label: string, id: string) {
   console.log(`\n${"=".repeat(80)}\n${label} [${id}]  READ ONLY\n${"=".repeat(80)}`);
   let c: any;
@@ -42,6 +44,7 @@ async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, la
   const mStart = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
   const yday = ymd(new Date(Date.now() - 86_400_000));
 
+  if (PART !== "2") {
   console.log(`\nCAMPAIGNS (settings now)`);
   const camps = await q(c, "campaigns", `SELECT campaign.id, campaign.name, campaign.status, campaign.advertising_channel_type,
       campaign.bidding_strategy_type, campaign.target_cpa.target_cpa_micros, campaign.maximize_conversions.target_cpa_micros,
@@ -143,6 +146,8 @@ async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, la
   const kst = await q(c, "keyword status", `SELECT campaign.name, ad_group.name, ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type, ad_group_criterion.primary_status, ad_group_criterion.primary_status_reasons, ad_group_criterion.approval_status FROM ad_group_criterion WHERE ad_group_criterion.type = 'KEYWORD' AND ad_group_criterion.negative = FALSE AND ad_group_criterion.status = 'ENABLED' AND campaign.status = 'ENABLED'`);
   for (const r of kst) { const st = name(enums.AdGroupCriterionPrimaryStatus, r.ad_group_criterion.primary_status); if (st === "ELIGIBLE") continue; console.log(`- "${r.campaign.name}" > "${r.ad_group.name}" "${r.ad_group_criterion.keyword?.text}" [${name(enums.KeywordMatchType, r.ad_group_criterion.keyword?.match_type)}] ${st} reasons: ${(r.ad_group_criterion.primary_status_reasons ?? []).map((x: unknown) => name(enums.AdGroupCriterionPrimaryStatusReason, x)).join(", ") || "-"} approval ${name(enums.AdGroupCriterionApprovalStatus, r.ad_group_criterion.approval_status)}`); }
 
+  }
+  if (PART === "1") return;
   console.log(`\nNEGATIVE KEYWORDS (campaign level, then ad group level, then shared lists)`);
   const cn = await q(c, "campaign negatives", `SELECT campaign.name, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type FROM campaign_criterion WHERE campaign_criterion.negative = TRUE AND campaign_criterion.type = 'KEYWORD' AND campaign.status != 'REMOVED'`);
   for (const r of cn) console.log(`- C "${r.campaign.name}" [${name(enums.KeywordMatchType, r.campaign_criterion.keyword?.match_type)}] "${r.campaign_criterion.keyword?.text}"`);
