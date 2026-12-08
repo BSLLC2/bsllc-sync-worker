@@ -44,6 +44,15 @@ async function account(api: GoogleAdsApi, cfg: ReturnType<typeof loadConfig>, la
   const mStart = ymd(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
   const yday = ymd(new Date(Date.now() - 86_400_000));
 
+  if (PART === "5") {
+    const ag = await q(c, "all asset groups", `SELECT campaign.id, campaign.name, asset_group.id, asset_group.name, asset_group.status FROM asset_group WHERE campaign.id = 23174695410`);
+    for (const r of ag) console.log(`ag "${r.campaign.name}" > "${r.asset_group.name}" id=${r.asset_group.id} ${name(enums.AssetGroupStatus, r.asset_group.status)}`);
+    if (!ag.length) console.log("ag none, not even removed");
+    const ev = await q(c, "recent events", `SELECT change_event.change_date_time, change_event.change_resource_type, change_event.resource_change_operation, change_event.client_type, change_event.change_resource_name, campaign.name FROM change_event WHERE change_event.change_date_time >= '${ymd(new Date(Date.now() - 29 * 86_400_000))}' AND change_event.change_date_time <= '${ymd(now)} 23:59:59' AND campaign.id = 23174695410 ORDER BY change_event.change_date_time DESC LIMIT 200`);
+    for (const r of ev) { const e = r.change_event; console.log(`event ${e.change_date_time} ${name(enums.ChangeEventResourceType, e.change_resource_type)} ${name(enums.ResourceChangeOperation, e.resource_change_operation)} by ${name(enums.ChangeClientType, e.client_type)} ${e.change_resource_name}`); }
+    if (!ev.length) console.log("event none in 29 days for this campaign");
+    return;
+  }
   if (PART === "4") {
     const m = await q(c, "spend by campaign id", `SELECT campaign.id, campaign.name, campaign.status, segments.date, metrics.cost_micros FROM campaign WHERE segments.date BETWEEN '2026-11-01' AND '${ymd(now)}' AND metrics.cost_micros > 0 AND campaign.advertising_channel_type = 'PERFORMANCE_MAX' ORDER BY segments.date`);
     for (const r of m) console.log(`spend ${r.segments.date} id=${r.campaign.id} "${r.campaign.name}" ${name(enums.CampaignStatus, r.campaign.status)} ${usd(r.metrics.cost_micros)}`);
