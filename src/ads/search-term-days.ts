@@ -54,7 +54,7 @@ export const NO_ACCOUNTS_NOTE = "no Google Ads account is mapped, so no search t
 
 export const SEARCH_TERM_DAYS_GAQL = `
   SELECT campaign.id, campaign.name, ad_group.id, ad_group.name,
-         search_term_view.search_term, segments.date,
+         search_term_view.search_term, search_term_view.status, segments.date,
          segments.keyword.info.text, segments.keyword.info.match_type,
          metrics.impressions, metrics.clicks, metrics.cost_micros,
          metrics.conversions, metrics.conversions_value
@@ -88,6 +88,8 @@ export interface SearchTermDayRow {
   costMicros: number;
   conversions: number | null;
   conversionsValue: number | null;
+  /** search_term_view.status enum name: ADDED | EXCLUDED | ADDED_EXCLUDED | NONE. NULL = not read. */
+  termStatus: string | null;
 }
 
 type Normal = Omit<SearchTermDayRow, "conversions" | "conversionsValue"> & { conversions: number; conversionsValue: number };
@@ -105,6 +107,7 @@ export function normalizeSearchTermDay(row: any, report?: UnrecognisedEnum[]): N
     term, matchedKeyword: kw,
     matchType: kw ? (snapshotEnum(KEYWORD_MATCH_TYPE, row?.segments?.keyword?.info?.match_type, "segments.keyword.info.match_type", report) ?? "") : "",
     date,
+    termStatus: snapshotEnum(SEARCH_TERM_STATUS, row?.search_term_view?.status, "search_term_view.status", report),
     impressions: Math.max(0, Math.round(finite(m.impressions))),
     clicks: Math.max(0, Math.round(finite(m.clicks))),
     costMicros: Math.max(0, Math.round(finite(m.cost_micros ?? m.costMicros))),
@@ -112,6 +115,9 @@ export function normalizeSearchTermDay(row: any, report?: UnrecognisedEnum[]): N
     conversionsValue: Math.max(0, finite(m.conversions_value ?? m.conversionsValue)),
   };
 }
+
+/** Library enum SearchTermTargetingStatus, as names (the REST transport returns integers). */
+export const SEARCH_TERM_STATUS: Record<string, string> = { "0": "UNSPECIFIED", "1": "UNKNOWN", "2": "ADDED", "3": "EXCLUDED", "4": "ADDED_EXCLUDED", "5": "NONE" };
 
 export const rowKey = (r: { campaignId: string; adGroupId: string; term: string; matchedKeyword: string; matchType: string; date: string }): string =>
   [r.campaignId, r.adGroupId, r.term, r.matchedKeyword, r.matchType, r.date].join("|");
@@ -128,6 +134,7 @@ export function buildSearchTermRows(raw: readonly any[], report?: UnrecognisedEn
     if (have) {
       have.impressions += n.impressions; have.clicks += n.clicks; have.costMicros += n.costMicros;
       have.conversions += n.conversions; have.conversionsValue += n.conversionsValue;
+      have.termStatus = have.termStatus ?? n.termStatus;
     } else by.set(k, n);
   }
   const all = Array.from(by.values());
@@ -151,7 +158,9 @@ export async function ensureSearchTermTables(c: pg.Client): Promise<void> {
       term TEXT NOT NULL, matched_keyword TEXT NOT NULL DEFAULT '', match_type TEXT NOT NULL DEFAULT '', day TEXT NOT NULL,
       impressions BIGINT NOT NULL DEFAULT 0, clicks BIGINT NOT NULL DEFAULT 0, cost_micros BIGINT NOT NULL DEFAULT 0,
       conversions DOUBLE PRECISION, conversions_value DOUBLE PRECISION, impression_share DOUBLE PRECISION,
+      term_status TEXT,
       synced_at TIMESTAMPTZ NOT NULL DEFAULT now());
+    ALTER TABLE ads_search_term_days ADD COLUMN IF NOT EXISTS term_status TEXT;
     CREATE UNIQUE INDEX IF NOT EXISTS uq_ads_search_term_days_key ON ads_search_term_days (platform, account_id, campaign_id, ad_group_id, term, matched_keyword, match_type, day);
     CREATE INDEX IF NOT EXISTS idx_ads_search_term_days_client ON ads_search_term_days (client_id, day);
     CREATE TABLE IF NOT EXISTS ads_search_term_scans (
@@ -170,9 +179,9 @@ export async function storeSearchTermDays(
     await c.query(`DELETE FROM ads_search_term_days WHERE platform = $1 AND account_id = $2 AND day BETWEEN $3 AND $4`, [PLATFORM, accountId, window.start, window.end]);
     for (const r of rows) {
       await c.query(
-        `INSERT INTO ads_search_term_days (id, client_id, platform, account_id, campaign_id, campaign_name, ad_group_id, ad_group_name, term, matched_keyword, match_type, day, impressions, clicks, cost_micros, conversions, conversions_value, impression_share, synced_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULL, now())`,
-        [randomUUID(), clientId, PLATFORM, accountId, r.campaignId, r.campaignName, r.adGroupId, r.adGroupName, r.term, r.matchedKeyword, r.matchType, r.date, r.impressions, r.clicks, r.costMicros, r.conversions, r.conversionsValue],
+        `INSERT INTO ads_search_term_days (id, client_id, platform, account_id, campaign_id, campaign_name, ad_group_id, ad_group_name, term, matched_keyword, match_type, day, impressions, clicks, cost_micros, conversions, conversions_value, impression_share, term_status, synced_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULL,$18, now())`,
+        [randomUUID(), clientId, PLATFORM, accountId, r.campaignId, r.campaignName, r.adGroupId, r.adGroupName, r.term, r.matchedKeyword, r.matchType, r.date, r.impressions, r.clicks, r.costMicros, r.conversions, r.conversionsValue, r.termStatus],
       );
     }
     await c.query(`DELETE FROM ads_search_term_days WHERE platform = $1 AND account_id = $2 AND day < $3`, [PLATFORM, accountId, addDays(window.end, -RETAIN_DAYS)]);

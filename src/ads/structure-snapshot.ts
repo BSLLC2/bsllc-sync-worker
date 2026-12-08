@@ -805,7 +805,8 @@ export const CONVERSION_ACTION_GAQL = `
   SELECT conversion_action.id, conversion_action.name, conversion_action.status, conversion_action.type,
          conversion_action.category, conversion_action.origin, conversion_action.primary_for_goal,
          conversion_action.include_in_conversions_metric, conversion_action.counting_type,
-         conversion_action.value_settings.default_value, conversion_action.value_settings.always_use_default_value
+         conversion_action.value_settings.default_value, conversion_action.value_settings.always_use_default_value,
+         conversion_action.phone_call_duration_seconds
     FROM conversion_action
    WHERE conversion_action.status != 'REMOVED'`;
 
@@ -976,6 +977,7 @@ export function normalizeConversionAction(row: any, report?: UnrecognisedEnum[])
       counting_type: a.counting_type == null ? null : String(a.counting_type),
       default_value_account_currency: a.value_settings?.default_value == null ? null : Number(a.value_settings.default_value),
       always_use_default_value: a.value_settings?.always_use_default_value == null ? null : Boolean(a.value_settings.always_use_default_value),
+      callLengthSeconds: a.phone_call_duration_seconds == null || !Number.isFinite(Number(a.phone_call_duration_seconds)) ? null : Number(a.phone_call_duration_seconds),
     },
   };
 }

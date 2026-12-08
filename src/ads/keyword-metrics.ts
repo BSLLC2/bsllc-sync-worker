@@ -43,7 +43,7 @@ export const PLATFORM = "google_ads";
 export const WINDOW_DAYS = 30;
 export const RETAIN_DAYS = 120;
 export const MAX_ROWS = 50_000;
-export const PARTS = ["keywords", "conversion_actions"] as const;
+export const PARTS = ["keywords", "conversion_actions", "keyword_share"] as const;
 export type Part = (typeof PARTS)[number];
 
 export const NO_ACCOUNTS_NOTE = "no Google Ads account is mapped, so no keyword figure was captured for any client";
@@ -52,6 +52,23 @@ export const KEYWORD_METRICS_GAQL = `
   SELECT campaign.id, ad_group.id, ad_group_criterion.criterion_id,
          ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type,
          metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions
+    FROM keyword_view
+   WHERE segments.date BETWEEN '{{start}}' AND '{{end}}'
+     AND ad_group_criterion.negative = FALSE
+     AND ad_group_criterion.status != 'REMOVED'`;
+
+/**
+ * Impression share per keyword, its own query so a refused field costs only the
+ * three share columns. search_budget_lost_impression_share is NOT selected: it
+ * is a campaign-level budget measure, the proven keyword_view query
+ * (oneoff-ads-state) never carried it, and the library's field list names
+ * fields without saying which resource they combine with. The column
+ * (search_budget_lost_is) stays NULL and the dashboard uses the campaign's
+ * figure, labelled campaign-level.
+ */
+export const KEYWORD_SHARE_GAQL = `
+  SELECT campaign.id, ad_group.id, ad_group_criterion.criterion_id,
+         metrics.search_impression_share, metrics.search_rank_lost_impression_share
     FROM keyword_view
    WHERE segments.date BETWEEN '{{start}}' AND '{{end}}'
      AND ad_group_criterion.negative = FALSE
@@ -86,6 +103,11 @@ export interface KeywordMetricRow {
   clicks: number;
   costMicros: number;
   conversions: number | null;
+  /** 0..1 as the platform reports it ("< 10%" arrives as 0.0999). NULL = not read or the platform returned "--". */
+  searchImpressionShare: number | null;
+  searchRankLostIs: number | null;
+  /** Never read at keyword level (see KEYWORD_SHARE_GAQL); always NULL. */
+  searchBudgetLostIs: number | null;
 }
 
 /** Same id shape the structure snapshot uses for an ad group keyword (`ag:<adGroup>:<criterion>`). */
@@ -93,7 +115,17 @@ export function keywordEntityId(adGroupId: string, criterionId: string): string 
   return `ag:${adGroupId}:${criterionId}`;
 }
 
-export function normalizeKeywordMetric(row: any, report?: UnrecognisedEnum[]): Omit<KeywordMetricRow, "conversions"> & { conversions: number } | null {
+type KeywordNormal = Omit<KeywordMetricRow, "conversions" | "searchImpressionShare" | "searchRankLostIs" | "searchBudgetLostIs"> & { conversions: number };
+
+/** A share figure as a fraction in 0..1, or NULL when the platform sent nothing (absent, "--", not a number). Never 0 for absent. */
+export function shareValue(v: unknown): number | null {
+  if (v == null || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 1) return null;
+  return n;
+}
+
+export function normalizeKeywordMetric(row: any, report?: UnrecognisedEnum[]): KeywordNormal | null {
   const adGroupId = digits(row?.ad_group?.id);
   const criterionId = digits(row?.ad_group_criterion?.criterion_id);
   const campaignId = digits(row?.campaign?.id);
@@ -113,7 +145,7 @@ export function normalizeKeywordMetric(row: any, report?: UnrecognisedEnum[]): O
 
 /** One row per keyword (the platform can return a keyword once per segment, so repeats are summed), conversions nulled where nothing in the window shows they are counted. */
 export function buildKeywordRows(raw: readonly any[], report?: UnrecognisedEnum[]): KeywordMetricRow[] {
-  const by = new Map<string, NonNullable<ReturnType<typeof normalizeKeywordMetric>>>();
+  const by = new Map<string, KeywordNormal>();
   for (const r of raw) {
     const n = normalizeKeywordMetric(r, report);
     if (!n) continue;
@@ -125,8 +157,27 @@ export function buildKeywordRows(raw: readonly any[], report?: UnrecognisedEnum[
   }
   const all = Array.from(by.values());
   const window = all.map((r) => r.conversions);
-  return all.map((r) => ({ ...r, conversions: evidencedMetric(r.conversions, window) }))
+  return all.map((r) => ({ ...r, conversions: evidencedMetric(r.conversions, window), searchImpressionShare: null, searchRankLostIs: null, searchBudgetLostIs: null }))
     .sort((a, b) => a.entityId.localeCompare(b.entityId));
+}
+
+/** Put the optional share read onto the keyword rows, matched on (ad group, criterion). A keyword the share read did not return keeps NULL. */
+export function mergeKeywordShare(rows: readonly KeywordMetricRow[], shareRaw: readonly any[]): KeywordMetricRow[] {
+  const by = new Map<string, { is: number | null; rank: number | null }>();
+  for (const r of shareRaw) {
+    const adGroupId = digits(r?.ad_group?.id);
+    const criterionId = digits(r?.ad_group_criterion?.criterion_id);
+    if (!adGroupId || !criterionId) continue;
+    const m = r?.metrics ?? {};
+    by.set(keywordEntityId(adGroupId, criterionId), {
+      is: shareValue(m.search_impression_share ?? m.searchImpressionShare),
+      rank: shareValue(m.search_rank_lost_impression_share ?? m.searchRankLostImpressionShare),
+    });
+  }
+  return rows.map((r) => {
+    const h = by.get(r.entityId);
+    return h ? { ...r, searchImpressionShare: h.is, searchRankLostIs: h.rank } : r;
+  });
 }
 
 export interface ConversionActionRow {
@@ -173,7 +224,7 @@ export function buildConversionActionRows(raw: readonly any[]): ConversionAction
 }
 
 export const accountLine = (name: string, part: Part, rows: number, window: { start: string; end: string }): string =>
-  `  ${name}: ${rows} ${part === "keywords" ? "keyword" : "campaign conversion action"} row${rows === 1 ? "" : "s"}, ${window.start} to ${window.end}`;
+  `  ${name}: ${rows} ${part === "keywords" ? "keyword" : part === "keyword_share" ? "keyword share" : "campaign conversion action"} row${rows === 1 ? "" : "s"}, ${window.start} to ${window.end}`;
 
 // ── Store ───────────────────────────────────────────────────────────────────
 /** Idempotent. The dashboard's ensureSchema() makes the same tables (v277);
@@ -188,6 +239,9 @@ export async function ensureKeywordMetricTables(c: pg.Client): Promise<void> {
       conversions DOUBLE PRECISION, synced_at TIMESTAMPTZ NOT NULL DEFAULT now());
     CREATE UNIQUE INDEX IF NOT EXISTS uq_ads_keyword_metrics_window ON ads_keyword_metrics (platform, account_id, ad_group_id, criterion_id, window_end);
     CREATE INDEX IF NOT EXISTS idx_ads_keyword_metrics_client ON ads_keyword_metrics (client_id, window_end);
+    ALTER TABLE ads_keyword_metrics ADD COLUMN IF NOT EXISTS search_impression_share DOUBLE PRECISION;
+    ALTER TABLE ads_keyword_metrics ADD COLUMN IF NOT EXISTS search_rank_lost_is DOUBLE PRECISION;
+    ALTER TABLE ads_keyword_metrics ADD COLUMN IF NOT EXISTS search_budget_lost_is DOUBLE PRECISION;
     CREATE TABLE IF NOT EXISTS ads_campaign_conversion_actions (
       id TEXT PRIMARY KEY, client_id TEXT NOT NULL, platform TEXT NOT NULL, account_id TEXT NOT NULL,
       campaign_id TEXT NOT NULL, conversion_action_id TEXT NOT NULL, conversion_action_name TEXT,
@@ -221,19 +275,21 @@ async function writeScan(
 /** Replace this window's keyword rows and move the scan, in one transaction. */
 export async function storeKeywordMetrics(
   c: pg.Client, clientId: string, accountId: string, rows: readonly KeywordMetricRow[], window: { start: string; end: string },
+  share?: { ok: boolean; note: string },
 ): Promise<void> {
   await c.query("BEGIN");
   try {
     await c.query(`DELETE FROM ads_keyword_metrics WHERE platform = $1 AND account_id = $2 AND window_end = $3`, [PLATFORM, accountId, window.end]);
     for (const r of rows) {
       await c.query(
-        `INSERT INTO ads_keyword_metrics (id, client_id, platform, account_id, campaign_id, ad_group_id, criterion_id, entity_id, keyword_text, match_type, window_start, window_end, impressions, clicks, cost_micros, conversions, synced_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16, now())`,
-        [randomUUID(), clientId, PLATFORM, accountId, r.campaignId, r.adGroupId, r.criterionId, r.entityId, r.keywordText, r.matchType, window.start, window.end, r.impressions, r.clicks, r.costMicros, r.conversions],
+        `INSERT INTO ads_keyword_metrics (id, client_id, platform, account_id, campaign_id, ad_group_id, criterion_id, entity_id, keyword_text, match_type, window_start, window_end, impressions, clicks, cost_micros, conversions, search_impression_share, search_rank_lost_is, search_budget_lost_is, synced_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19, now())`,
+        [randomUUID(), clientId, PLATFORM, accountId, r.campaignId, r.adGroupId, r.criterionId, r.entityId, r.keywordText, r.matchType, window.start, window.end, r.impressions, r.clicks, r.costMicros, r.conversions, r.searchImpressionShare, r.searchRankLostIs, r.searchBudgetLostIs],
       );
     }
     await c.query(`DELETE FROM ads_keyword_metrics WHERE platform = $1 AND account_id = $2 AND window_end < $3`, [PLATFORM, accountId, addDays(window.end, -RETAIN_DAYS)]);
     await writeScan(c, clientId, accountId, "keywords", window, true, rows.length, `${rows.length} keywords, ${window.start} to ${window.end}`);
+    if (share?.ok) await writeScan(c, clientId, accountId, "keyword_share", window, true, rows.filter((r) => r.searchImpressionShare != null || r.searchRankLostIs != null).length, share.note);
     await c.query("COMMIT");
   } catch (e) {
     await c.query("ROLLBACK").catch(() => {});

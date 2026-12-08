@@ -7,8 +7,8 @@ import { openCustomer } from "./apply-ads-changes.js";
 import { mappedAccounts } from "./ads/store.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import {
-  CONVERSION_ACTION_METRICS_GAQL, KEYWORD_METRICS_GAQL, MAX_ROWS, NO_ACCOUNTS_NOTE, PLATFORM,
-  accountLine, buildConversionActionRows, buildKeywordRows, ensureKeywordMetricTables, metricsWindow,
+  CONVERSION_ACTION_METRICS_GAQL, KEYWORD_METRICS_GAQL, KEYWORD_SHARE_GAQL, MAX_ROWS, NO_ACCOUNTS_NOTE, PLATFORM,
+  accountLine, buildConversionActionRows, buildKeywordRows, ensureKeywordMetricTables, mergeKeywordShare, metricsWindow,
   recordKeywordMetricFailure, storeConversionActionMetrics, storeKeywordMetrics, type Part,
 } from "./ads/keyword-metrics.js";
 import type { UnrecognisedEnum } from "./ads/structure-snapshot.js";
@@ -83,13 +83,29 @@ async function main() {
             throw new Error(`the ${part} read came back at the ${MAX_ROWS}-row ceiling, so it cannot be called complete and nothing was written`);
           }
           const report: UnrecognisedEnum[] = [];
-          const rows = part === "keywords" ? buildKeywordRows(list, report) : buildConversionActionRows(list);
+          let rows: ReturnType<typeof buildKeywordRows> | ReturnType<typeof buildConversionActionRows> = part === "keywords" ? buildKeywordRows(list, report) : buildConversionActionRows(list);
+          let share: { ok: boolean; note: string } | undefined;
+          if (part === "keywords") {
+            // Its own optional query: a refused share field costs the share columns (left NULL), never the keyword rows.
+            try {
+              const shareRaw: any[] = await customer.query(query(KEYWORD_SHARE_GAQL));
+              const shareList = Array.isArray(shareRaw) ? shareRaw : [];
+              if (shareList.length >= MAX_ROWS) throw new Error(`the keyword_share read came back at the ${MAX_ROWS}-row ceiling`);
+              rows = mergeKeywordShare(rows as ReturnType<typeof buildKeywordRows>, shareList);
+              share = { ok: true, note: `${shareList.length} keyword share rows, ${window.start} to ${window.end}` };
+            } catch (e) {
+              const msg = e instanceof Error ? e.message : String((e as any)?.errors?.[0]?.message ?? JSON.stringify(e)).slice(0, 200);
+              problems.push(`${t.clientName} keyword_share failed: ${msg.slice(0, 200)}`);
+              console.log(`  ⚠ ${t.clientName} (keyword_share): ${msg.slice(0, 200)}`);
+              if (!dryRun) share = undefined, await recordKeywordMetricFailure(c, t.clientId, accountId, "keyword_share", window, msg).catch(() => {});
+            }
+          }
           console.log(accountLine(t.clientName, part, rows.length, window));
           for (const u of report.slice(0, 3)) problems.push(`${t.clientName}: ${u.field} = ${u.raw} stored as UNRECOGNISED`);
           okParts += 1;
           if (part === "keywords") totalKeywords += rows.length; else totalActions += rows.length;
           if (dryRun) { console.log(`      (dry run, nothing written)`); continue; }
-          if (part === "keywords") await storeKeywordMetrics(c, t.clientId, accountId, rows as ReturnType<typeof buildKeywordRows>, window);
+          if (part === "keywords") await storeKeywordMetrics(c, t.clientId, accountId, rows as ReturnType<typeof buildKeywordRows>, window, share);
           else await storeConversionActionMetrics(c, t.clientId, accountId, rows as ReturnType<typeof buildConversionActionRows>, window);
         } catch (e) {
           // One part must not take the other down, and a failure is a row that says so, never a clean read.
