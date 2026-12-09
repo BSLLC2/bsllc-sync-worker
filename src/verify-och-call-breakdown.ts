@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import pg from "pg";
-import { breakdown, formatRows, isAdmissionsCall, SECTIONS } from "./och-call-breakdown-lib.js";
+import { breakdown, CLARITY_SECTIONS, formatRows, isAdmissionsCall, SECTIONS } from "./och-call-breakdown-lib.js";
 
 let n = 0;
 const check = async (name: string, fn: () => void | Promise<void>) => { await fn(); n++; console.log(`  ✓ ${name}`); };
@@ -25,10 +25,16 @@ await check("admissions rule: a tracking label makes it an admissions call; none
   assert.equal(isAdmissionsCall("   "), false);
 });
 await check("every query is a SELECT and never writes", () => {
-  for (const s of SECTIONS) {
+  for (const s of [...SECTIONS, ...CLARITY_SECTIONS]) {
     assert.match(s.sql, /^SELECT /);
     assert.doesNotMatch(s.sql, /\b(INSERT|UPDATE|DELETE|DROP|ALTER)\b/i);
   }
+});
+
+await check("the Clarity sections are four, read-only, one client and one month each", () => {
+  assert.equal(CLARITY_SECTIONS.length, 4);
+  for (const s of CLARITY_SECTIONS) { assert.match(s.sql, /client_id = \$1/); assert.match(s.sql, /\$2/); }
+  assert.deepEqual(formatRows([[null, null, 3, null, null]]), ["  (none) | (none) | 3 | (none) | (none)"]);
 });
 
 const url = process.env.ADS_VERIFY_DATABASE_URL;
@@ -60,6 +66,12 @@ if (!url) {
       await c.query(`INSERT INTO ctm_calls (id, client_id, called_at, tracking_label, status, talk_seconds, direction, caller_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
         [`r${i}`, client, at, label, status, talk, dir, hash]);
     }
+    await c.query(`CREATE TABLE seo_clarity_days (client_id TEXT, page_path TEXT, day TEXT, sessions INT, bot_sessions INT, engagement_seconds REAL, total_time_seconds REAL)`);
+    await c.query(`CREATE TABLE seo_clarity_account_days (client_id TEXT, day TEXT, human_sessions INT, bot_sessions INT)`);
+    await c.query(`CREATE TABLE seo_clarity_segment_days (client_id TEXT, page_path TEXT, day TEXT, dim TEXT, value TEXT, sessions INT, bot_sessions INT, active_time_seconds REAL, total_time_seconds REAL)`);
+    await c.query(`INSERT INTO seo_clarity_days VALUES ('och','/a','2026-11-03',10,2,30,60),('och','/a','2026-11-04',30,0,10,20),('och','/b','2026-11-03',5,NULL,NULL,NULL),('och','/a','2026-10-31',99,0,1,1),('x','/a','2026-11-03',99,0,1,1)`);
+    await c.query(`INSERT INTO seo_clarity_account_days VALUES ('och','2026-11-03',15,2),('och','2026-11-04',30,NULL),('nh','2026-11-03',NULL,5)`);
+    await c.query(`INSERT INTO seo_clarity_segment_days VALUES ('och','','2026-11-03','device','Mobile',10,1,20,40),('och','','2026-11-03','device','Desktop',3,NULL,NULL,NULL),('och','/a','2026-11-03','device','Mobile',8,1,20,40),('och','/b','2026-11-03','device','Mobile',2,NULL,NULL,NULL),('och','','2026-11-03','referrer','google.com',9,NULL,NULL,NULL),('och','','2026-11-03','channel','Direct',4,NULL,NULL,NULL),('och','/a','2026-11-03','channel','Direct',99,NULL,NULL,NULL)`);
     const out = await breakdown(c, "och", "2026-11");
     const after = (title: string) => out[out.findIndex((l) => l.startsWith(`## ${title}`)) + 1]!;
     const block = (title: string) => { const s = out.findIndex((l) => l.startsWith(`## ${title}`)) + 1; const e = out.indexOf("", s); return out.slice(s, e === -1 ? undefined : e); };
@@ -74,6 +86,16 @@ if (!url) {
       assert.ok(lines.some((l) => l.includes("admissions (tracking label set) | weekend | 1 | 0 | 1")));
     });
     await check("real SQL: tracking-label rows print label and three counts", () => assert.ok(block("inbound by tracking label").includes("  Treatment Center | 2 | 1 | 1")));
+    await check("real SQL: Clarity device, channel, day totals and top pages", () => {
+      assert.deepEqual(block("Clarity by device"), ["  Mobile | 10 | 1 | 20.0 | 40.0", "  Desktop | 3 | (none) | (none) | (none)"]);
+      assert.deepEqual(block("Clarity by channel"), ["  Direct | 4 | (none) | (none) | (none)"]);
+      assert.deepEqual(block("Clarity project day totals"), ["  2 | 45 | 2 | 4.3"]);
+      assert.deepEqual(block("Clarity top 10 pages by sessions, per page"), ["  /a | 40 | 2 | 15.0 | 30.0", "  /b | 5 | (none) | (none) | (none)"]);
+    });
+    await check("real SQL: a null human count gives a null bot share, never a made-up one", async () => {
+      const r = await c.query({ text: CLARITY_SECTIONS[2]!.sql, values: ["nh", "2026-11"], rowMode: "array" });
+      assert.deepEqual(formatRows(r.rows as unknown[][]), ["  1 | (none) | 5 | (none)"]);
+    });
     await check("real SQL: no caller hash appears in the output", () => assert.ok(!out.some((l) => /caller-/.test(l))));
   } finally {
     await c.query(`DROP SCHEMA ${schema} CASCADE`).catch(() => {});
