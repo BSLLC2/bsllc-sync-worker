@@ -26,6 +26,10 @@ const ANSWERED = `(status='answered' AND talk_seconds >= 30)`;
 const NOT_ANSWERED = `NOT (status='answered' AND coalesce(talk_seconds,0) >= 30)`;
 const ans = `CASE WHEN status='answered' AND talk_seconds >= 30 THEN 'answered 30s+' WHEN status='answered' AND talk_seconds >= 1 THEN 'answered under 30s' WHEN status='answered' THEN 'answered, talk unread' ELSE coalesce(status,'(none)') END`;
 const hrs = `CASE WHEN extract(isodow from called_at AT TIME ZONE 'America/New_York') >= 6 THEN 'weekend' WHEN extract(hour from called_at AT TIME ZONE 'America/New_York') < 8 THEN 'weekday before 8' WHEN extract(hour from called_at AT TIME ZONE 'America/New_York') >= 18 THEN 'weekday 6pm+' ELSE 'weekday 8-6' END`;
+const A60 = `(status='answered' AND talk_seconds >= 60)`;
+const NOPICK = `(status IS NULL OR status <> 'answered')`;
+const HOUR = `lpad(extract(hour from called_at AT TIME ZONE 'America/New_York')::int::text, 2, '0')`;
+const DOW = `to_char(called_at AT TIME ZONE 'America/New_York', 'ID Dy')`;
 const base = `FROM ctm_calls WHERE client_id = $1 AND to_char(called_at AT TIME ZONE 'America/New_York','YYYY-MM') = $2`;
 const inbound = `${base} AND coalesce(direction,'inbound')='inbound'`;
 
@@ -43,6 +47,14 @@ export const SECTIONS: { title: string; sql: string }[] = [
   { title: "talk-time buckets, all inbound: bucket | calls", sql: `SELECT CASE WHEN talk_seconds IS NULL THEN '(unread)' WHEN talk_seconds=0 THEN '0s' WHEN talk_seconds<30 THEN '1-29s' WHEN talk_seconds<60 THEN '30-59s' ELSE '60s+' END, count(*) ${inbound} GROUP BY 1 ORDER BY 1` },
   { title: "inbound admissions vs other at JB's rule (60 seconds of talk): line | calls | answered 60s+ | not", sql: `SELECT ${LINE}, count(*), count(*) FILTER (WHERE status='answered' AND talk_seconds >= 60), count(*) FILTER (WHERE NOT (status='answered' AND coalesce(talk_seconds,0) >= 60)) ${inbound} GROUP BY 1 ORDER BY 1` },
   { title: "admissions calls at 60s by time band: band | calls | answered 60s+", sql: `SELECT ${hrs}, count(*), count(*) FILTER (WHERE status='answered' AND talk_seconds >= 60) ${inbound} AND ${ADMISSIONS_SQL} GROUP BY 1 ORDER BY 1` },
+  { title: "admissions by band and outcome: band | calls | answered 60s+ | answered under 60s | rang, no pickup", sql: `SELECT ${hrs}, count(*), count(*) FILTER (WHERE ${A60}), count(*) FILTER (WHERE status='answered' AND coalesce(talk_seconds,0) < 60), count(*) FILTER (WHERE ${NOPICK}) ${inbound} AND ${ADMISSIONS_SQL} GROUP BY 1 ORDER BY 1` },
+  { title: "admissions, weekday 8-6, by hour: hour | calls | answered 60s+ | answered under 60s | rang, no pickup", sql: `SELECT ${HOUR}, count(*), count(*) FILTER (WHERE ${A60}), count(*) FILTER (WHERE status='answered' AND coalesce(talk_seconds,0) < 60), count(*) FILTER (WHERE ${NOPICK}) ${inbound} AND ${ADMISSIONS_SQL} AND ${hrs} = 'weekday 8-6' GROUP BY 1 ORDER BY 1` },
+  { title: "admissions, weekday 8-6, by day: day | calls | answered 60s+ | rang, no pickup", sql: `SELECT ${DOW}, count(*), count(*) FILTER (WHERE ${A60}), count(*) FILTER (WHERE ${NOPICK}) ${inbound} AND ${ADMISSIONS_SQL} AND ${hrs} = 'weekday 8-6' GROUP BY 1 ORDER BY 1` },
+  { title: "admissions no-pickup status words: status | calls", sql: `SELECT coalesce(status,'(none)'), count(*) ${inbound} AND ${ADMISSIONS_SQL} AND ${NOPICK} GROUP BY 1 ORDER BY 2 DESC` },
+  { title: "admissions callers: callers | reached 60s+ at least once | never reached | never reached, tried only after hours | never reached, tried in business hours", sql: `SELECT count(*), count(*) FILTER (WHERE got), count(*) FILTER (WHERE NOT got), count(*) FILTER (WHERE NOT got AND NOT biz), count(*) FILTER (WHERE NOT got AND biz) FROM (SELECT caller_hash, bool_or(${A60}) AS got, bool_or(${hrs} = 'weekday 8-6') AS biz ${inbound} AND ${ADMISSIONS_SQL} AND caller_hash IS NOT NULL GROUP BY 1) t` },
+  { title: "admissions callers never reached, by calls made: calls made | callers", sql: `SELECT CASE WHEN n >= 3 THEN '3+' ELSE n::text END, count(*) FROM (SELECT caller_hash, count(*) AS n, bool_or(${A60}) AS got ${inbound} AND ${ADMISSIONS_SQL} AND caller_hash IS NOT NULL GROUP BY 1) t WHERE NOT got GROUP BY 1 ORDER BY 1` },
+  { title: "admissions calls from Google Ads: calls | answered 60s+ | rang, no pickup", sql: `SELECT count(*), count(*) FILTER (WHERE ${A60}), count(*) FILTER (WHERE ${NOPICK}) ${inbound} AND ${ADMISSIONS_SQL} AND (gclid IS NOT NULL OR tags_google_ads_conversion)` },
+  { title: "admissions answered under 60s, talk length: bucket | calls", sql: `SELECT CASE WHEN coalesce(talk_seconds,0)=0 THEN '0s' WHEN talk_seconds<15 THEN '1-14s' WHEN talk_seconds<30 THEN '15-29s' ELSE '30-59s' END, count(*) ${inbound} AND ${ADMISSIONS_SQL} AND status='answered' AND coalesce(talk_seconds,0) < 60 GROUP BY 1 ORDER BY 1` },
 ];
 
 /** One printed line per row, every column in order, `(none)` for a null. */
