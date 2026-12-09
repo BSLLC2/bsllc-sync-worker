@@ -2,9 +2,9 @@
 import "dotenv/config";
 import { appendFileSync } from "node:fs";
 import pg from "pg";
-import { readClarity, parseTokens, recentlyRead, hostsDetail, CLARITY_ROW_LIMIT } from "./page-behaviour/clarity.js";
+import { readClarity, parseTokens, recentlyRead, hostsDetail, CLARITY_ROW_LIMIT, CLARITY_CALLS } from "./page-behaviour/clarity.js";
 import { realFetch, safeMessage } from "./page-behaviour/http.js";
-import { CLARITY_KEEP_DAYS, DELETE_OLD_CLARITY, writeClarity, writeRun } from "./page-behaviour/store.js";
+import { CLARITY_KEEP_DAYS, DELETE_OLD_CLARITY, DELETE_OLD_CLARITY_ACCOUNT, DELETE_OLD_CLARITY_SEGMENTS, writeClarity, writeClarityAccount, writeClaritySegments, writeRun } from "./page-behaviour/store.js";
 import { addDays, ymd } from "./page-behaviour/paths.js";
 import type { RunOut } from "./page-behaviour/types.js";
 
@@ -17,7 +17,10 @@ import type { RunOut } from "./page-behaviour/types.js";
  *   npm run read-clarity -- --dry-run
  *
  * Clarity allows ten export calls a day per project and reaches back three days,
- * so this makes ONE call per client per run and refuses a second inside six hours.
+ * so this makes FIVE calls per client per run (page; page by device, channel and
+ * campaign; project total) and refuses a second run inside six hours: at most two
+ * runs, ten calls, a day. Each call stands alone; one that fails is recorded as
+ * could_not_read and the others still write.
  * The export token is a secret of this repository: CLARITY_TOKENS_JSON, an object
  * of client slug to token. The dashboard app holds only the project id.
  *
@@ -46,10 +49,12 @@ async function main() {
   await c.connect();
   let read = 0, noToken = 0, failed = 0, skipped = 0;
   try {
-    for (const t of ["seo_clarity_days", "seo_ux_runs"]) {
+    for (const t of ["seo_clarity_days", "seo_ux_runs", "seo_clarity_account_days", "seo_clarity_segment_days"]) {
       const r = await c.query(`SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1`, [t]);
-      if (r.rowCount !== 1) throw new Error(`The table ${t} does not exist yet. Deploy the dashboard app (schema v252) first, then run this again.`);
+      if (r.rowCount !== 1) throw new Error(`The table ${t} does not exist yet. Deploy the dashboard app (schema v342) first, then run this again.`);
     }
+    const newCol = await c.query(`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'seo_clarity_days' AND column_name = 'bot_sessions'`);
+    if (newCol.rowCount !== 1) throw new Error("seo_clarity_days has no bot_sessions column yet. Deploy the dashboard app (schema v342) first, then run this again.");
     const mapped = (await c.query<{ client_id: string; name: string }>(
       `SELECT cm.client_id, c.name FROM connector_mappings cm JOIN clients c ON c.id = cm.client_id
         WHERE cm.source = 'clarity' AND cm.enabled = true AND cm.external_id IS NOT NULL AND btrim(cm.external_id) <> ''
@@ -72,16 +77,27 @@ async function main() {
         continue;
       }
       try {
-        const parsed = await readClarity(realFetch, token, day);
+        const got = await readClarity(realFetch, token, day);
+        const parsed = got.parsed;
+        const anyOk = CLARITY_CALLS.some((k) => got.status[k.key] === "ok");
+        if (!anyOk) throw new Error(`Clarity could not be read (${got.callsDetail}).`);
+        for (const l of got.probe) console.log(l);
         read += 1;
-        const out: RunOut = parsed.rows.length === 0
-          ? { source: "clarity", status: "no_data", detail: ["Clarity listed no pages for the day. The tag is not recording, or the project has no traffic.", hostsDetail(parsed.hosts)].filter(Boolean).join("; "), rows: 0, capped: false, totalFound: parsed.urlsSeen, windowEnd: day }
-          : { source: "clarity", status: parsed.capped ? "capped" : "ok", detail: [parsed.capped ? `Clarity returned its row limit of ${CLARITY_ROW_LIMIT} pages, so quieter pages are missing.` : null, hostsDetail(parsed.hosts)].filter(Boolean).join("; ") || null, rows: parsed.rows.length, capped: parsed.capped, totalFound: parsed.urlsSeen, windowEnd: day };
-        console.log(`${dryRun ? "(dry run) " : ""}${m.name}: ${parsed.rows.length} pages for ${day}`);
+        const calls = `calls: ${got.callsDetail}`;
+        const out: RunOut = got.status.url !== "ok"
+          ? { source: "clarity", status: "error", detail: `Clarity's page read could not be read; other reads still saved. ${calls}`, rows: 0, capped: false, totalFound: null, windowEnd: null }
+          : parsed.rows.length === 0
+          ? { source: "clarity", status: "no_data", detail: ["Clarity listed no pages for the day. The tag is not recording, or the project has no traffic.", hostsDetail(parsed.hosts), calls].filter(Boolean).join("; "), rows: 0, capped: false, totalFound: parsed.urlsSeen, windowEnd: day }
+          : { source: "clarity", status: parsed.capped ? "capped" : "ok", detail: [parsed.capped ? `Clarity returned its row limit of ${CLARITY_ROW_LIMIT} pages, so quieter pages are missing.` : null, hostsDetail(parsed.hosts), calls].filter(Boolean).join("; "), rows: parsed.rows.length, capped: parsed.capped, totalFound: parsed.urlsSeen, windowEnd: day };
+        console.log(`${dryRun ? "(dry run) " : ""}${m.name}: ${parsed.rows.length} pages, ${got.segments.length} segment rows for ${day} (${got.callsDetail})`);
         if (dryRun) continue;
         await writeClarity(c, m.client_id, parsed.rows, now);
+        if (got.account) await writeClarityAccount(c, m.client_id, got.account, now);
+        await writeClaritySegments(c, m.client_id, got.segments, now);
         await writeRun(c, m.client_id, out, now);
         await c.query(DELETE_OLD_CLARITY, [m.client_id, addDays(day, -CLARITY_KEEP_DAYS)]);
+        await c.query(DELETE_OLD_CLARITY_SEGMENTS, [m.client_id, addDays(day, -CLARITY_KEEP_DAYS)]);
+        await c.query(DELETE_OLD_CLARITY_ACCOUNT, [m.client_id, addDays(day, -CLARITY_KEEP_DAYS)]);
       } catch (e) {
         failed += 1;
         const msg = safeMessage(e, [token]);

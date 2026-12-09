@@ -23,10 +23,10 @@ import { normPath, siteOrigin, addDays, isRealPath } from "./page-behaviour/path
 import { ga4Windows, parsePages, parseEvents, pagesRequest, eventsRequest, PAGE_METRIC_LADDER, readGa4Pages, readGa4Events, cleanSection, windowsFor } from "./page-behaviour/ga4.js";
 import { gscRequest, parsePageDevice, parsePageQuery, readGscPages, gscWindows, GSC_ROW_LIMIT } from "./page-behaviour/gsc.js";
 import { parseCrux, readCrux, vitalRow, parsePsi, psiRow, psiUrl, cruxRequest, isCruxNoData } from "./page-behaviour/vitals.js";
-import { parseClarity, parseTokens, clarityUrlFor, recentlyRead, SKIP_WITHIN_MS, CLARITY_ROW_LIMIT } from "./page-behaviour/clarity.js";
+import { parseClarity, parseClaritySegments, parseClarityTotal, parseClarityReferrers, readClarity, CLARITY_CALLS, CLARITY_DAILY_CALL_CAP, parseTokens, clarityUrlFor, recentlyRead, SKIP_WITHIN_MS, CLARITY_ROW_LIMIT } from "./page-behaviour/clarity.js";
 import { HttpError, safeMessage } from "./page-behaviour/http.js";
 import { readClientBehaviour, type ClientCtx, type Deps } from "./page-behaviour/run.js";
-import { INSERT_BEHAVIOUR, INSERT_EVENTS, INSERT_VITALS, INSERT_CLARITY, INSERT_RUN, writeBehaviour, writeEvents, writeVitals, writeClarity, writeRun, type Queryable } from "./page-behaviour/store.js";
+import { INSERT_BEHAVIOUR, INSERT_EVENTS, INSERT_VITALS, INSERT_CLARITY, INSERT_CLARITY_ACCOUNT, INSERT_CLARITY_SEGMENT, INSERT_RUN, writeBehaviour, writeEvents, writeVitals, writeClarity, writeClarityAccount, writeClaritySegments, writeRun, type Queryable } from "./page-behaviour/store.js";
 import { PACK_EVENT_NAMES, SECTION_DIMENSION } from "./page-behaviour/pack.js";
 import { PAGE_CAP, WINDOW_DAYS, GA4_LAG_DAYS, GSC_LAG_DAYS, CRUX_PAGES, PSI_PAGES, TOP_QUERIES, UX_SOURCES, RUN_STATUSES, type FetchLike } from "./page-behaviour/types.js";
 
@@ -275,7 +275,58 @@ hr("7. Clarity: page aggregates, parsed defensively, never a visitor");
   ok("a read over six hours ago, a failed read and no read at all are repeated", !recentlyRead({ ranAt: "2026-10-14T05:00:00Z", status: "ok" }, now) && !recentlyRead({ ranAt: "2026-10-14T11:00:00Z", status: "error" }, now) && !recentlyRead({ ranAt: "2026-10-14T11:00:00Z", status: "no_token" }, now) && !recentlyRead(undefined, now));
   ok("six hours is the line", SKIP_WITHIN_MS === 6 * 3_600_000);
   ok("the call is one day with the page as the dimension", clarityUrlFor().includes("numOfDays=1") && clarityUrlFor().includes("dimension1=URL"));
-  ok("the stored row has only counts and shares (no url, element, recording or visitor field)", Object.keys(p.rows[0]!).sort().join(",") === "day,deadClickPct,engagementSeconds,pagePath,quickbackPct,rageClickPct,scrollDepthAvg,sessions");
+  ok("the stored row has only counts and shares (no url, element, recording or visitor field)", Object.keys(p.rows[0]!).sort().join(",") === "botSessions,day,deadClickPct,distinctUsers,engagementSeconds,errorClickPct,excessiveScrollPct,pagePath,pagesPerSession,quickbackPct,rageClickPct,scriptErrorPct,scrollDepthAvg,sessions,totalTimeSeconds");
+
+  // ── the five calls, the full set of metrics and the segments ──
+  const U = "https://x.test";
+  const sample = (extra: Record<string, unknown> = {}) => ({ totalSessionCount: "200", totalBotSessionCount: "15", distantUserCount: "150", PagesPerSessionPercentage: 1.8, OS: "Other", ...extra });
+  const full = (dimKeys: Record<string, string>) => [
+    { metricName: "Traffic", information: [sample(dimKeys)] },
+    { metricName: "Scroll Depth", information: [{ averageScrollDepth: "55.5", ...dimKeys }] },
+    { metricName: "Engagement Time", information: [{ totalTime: "95", activeTime: 40.5, ...dimKeys }] },
+    { metricName: "Dead Click Count", information: [{ sessionsWithMetricPercentage: 3, ...dimKeys }] },
+    { metricName: "Rage Click Count", information: [{ sessionsWithMetricPercentage: 2, ...dimKeys }] },
+    { metricName: "Quickback Click", information: [{ sessionsWithMetricPercentage: 7, ...dimKeys }] },
+    { metricName: "Error Click Count", information: [{ sessionsWithMetricPercentage: 1.5, ...dimKeys }] },
+    { metricName: "Script Error Count", information: [{ sessionsWithMetricPercentage: 0.5, ...dimKeys }] },
+    { metricName: "Excessive Scroll", information: [{ sessionsWithMetricPercentage: 12, ...dimKeys }] },
+  ];
+  const a1 = parseClarity(full({ Url: `${U}/svc/` }), "2026-10-14").rows[0]!;
+  ok("every metric parses (metric names ignore case and spaces; distantUserCount is distinct users)", a1.sessions === 200 && a1.botSessions === 15 && a1.distinctUsers === 150 && a1.pagesPerSession === 1.8 && a1.scrollDepthAvg === 55.5 && a1.errorClickPct === 1.5 && a1.scriptErrorPct === 0.5 && a1.excessiveScrollPct === 12 && a1.deadClickPct === 3 && a1.rageClickPct === 2 && a1.quickbackPct === 7);
+  ok("activeTime is engagement_seconds and totalTime is total_time_seconds (string or number)", a1.engagementSeconds === 40.5 && a1.totalTimeSeconds === 95);
+  ok("bot sessions are never added into sessions", a1.sessions === 200);
+  ok("distinctUserCount is also accepted", parseClarity([{ metricName: "Traffic", information: [{ totalSessionCount: 1, distinctUserCount: 9, Url: `${U}/a` }] }], "d").rows[0]!.distinctUsers === 9);
+  const miss = parseClarity([{ metricName: "Traffic", information: [{ totalSessionCount: 5, Url: `${U}/a` }] }, { metricName: "EngagementTime", information: [{ Url: `${U}/a` }] }], "d").rows[0]!;
+  ok("a missing metric or a missing field is null, never 0", miss.botSessions === null && miss.totalTimeSeconds === null && miss.engagementSeconds === null && miss.errorClickPct === null && miss.excessiveScrollPct === null);
+  const dev = parseClaritySegments([{ metricName: "Traffic", information: [{ Url: `${U}/a`, Device: "Mobile", totalSessionCount: 7, totalBotSessionCount: 1 }, { Url: `${U}/a`, device: "", totalSessionCount: 3 }, { Url: `${U}/a`, Device: "PC", totalSessionCount: 2 }] }, { metricName: "EngagementTime", information: [{ Url: `${U}/a`, Device: "Mobile", activeTime: 11, totalTime: 22 }] }], "2026-10-14", "device");
+  const mob = dev.find((r) => r.value === "Mobile")!;
+  ok("segment rows are keyed by page and the second dimension, with the day and dim", mob.pagePath === "/a" && mob.dim === "device" && mob.day === "2026-10-14" && mob.sessions === 7 && mob.botSessions === 1 && mob.activeTimeSeconds === 11 && mob.totalTimeSeconds === 22);
+  ok("a blank second value is (not set); a metric on another value does not leak across", dev.some((r) => r.value === "(not set)" && r.sessions === 3 && r.activeTimeSeconds === null) && dev.find((r) => r.value === "PC")!.activeTimeSeconds === null && dev.length === 3);
+  const tot = parseClarityTotal([...full({}), { metricName: "Referrer URL", information: [{ referrerUrl: "https://google.com/", sessionsCount: 30 }, { referrerUrl: "", sessionsCount: 4 }] }], "2026-10-14", "total:ok");
+  ok("the project total carries human, bot, users and timing", tot.sessions === 200 && tot.botSessions === 15 && tot.distinctUsers === 150 && tot.activeTimeSeconds === 40.5 && tot.totalTimeSeconds === 95 && tot.callsDetail === "total:ok");
+  const refs = parseClarityReferrers([{ metricName: "ReferrerUrl", information: [{ referrerUrl: "https://google.com/", sessionsCount: 30 }, { sessionsCount: 4 }, { referrerUrl: "x" }] }], "d");
+  ok("referrer rows have page '' and dim referrer; a blank referrer is (not set); no count means no row", refs.length === 2 && refs.every((r) => r.pagePath === "" && r.dim === "referrer") && refs.some((r) => r.value === "(not set)" && r.sessions === 4));
+  ok("an empty total is a null row, not zeros", parseClarityTotal([], "d", "x").sessions === null && parseClarityTotal(null, "d", "x").activeTimeSeconds === null);
+
+  const reply = (urlRe: RegExp, dims: Record<string, string>) => [urlRe, { body: full(dims) }] as [RegExp, Reply];
+  const allOk = pretend([
+    reply(/dimension2=Device/, { Url: `${U}/a`, Device: "Mobile" }), reply(/dimension2=Channel/, { Url: `${U}/a`, Channel: "Organic" }),
+    reply(/dimension2=Campaign/, { Url: `${U}/a`, Campaign: "spring" }), reply(/dimension1=URL/, { Url: `${U}/a` }), reply(/numOfDays=1 $/, {}),
+  ]);
+  const good = await readClarity(allOk.fetch, "SECRET-TOK", "2026-10-14");
+  ok("a run makes five calls, well under the ten a day the export allows", allOk.calls.length === 5 && CLARITY_CALLS.length * 2 <= CLARITY_DAILY_CALL_CAP && allOk.calls.every((c) => c.url.includes("numOfDays=1")));
+  ok("the calls are page; page by device, channel, campaign; and the total with no dimension", allOk.calls.map((c) => c.url.split("?")[1]).join("|") === "numOfDays=1&dimension1=URL|numOfDays=1&dimension1=URL&dimension2=Device|numOfDays=1&dimension1=URL&dimension2=Channel|numOfDays=1&dimension1=URL&dimension2=Campaign|numOfDays=1");
+  ok("calls_detail names each call", good.callsDetail === "url:ok url_device:ok url_channel:ok url_campaign:ok total:ok");
+  ok("device, channel and campaign rows are all kept, and the referrer rows from the total", ["device", "channel", "campaign"].every((d) => good.segments.some((s) => s.dim === d)) && good.account?.sessions === 200 && good.parsed.rows.length === 1);
+  ok("the units probe names the metrics and keys and the raw timing, with no token", good.probe.some((l) => l.includes("Engagement Time keys=[totalTime, activeTime")) && good.probe.some((l) => l.includes("top page /a") && l.includes('activeTime=40.5') && l.includes('totalTime="95"')) && !good.probe.join("\n").includes("SECRET-TOK"));
+  const flaky = pretend([
+    [/dimension2=Channel/, { status: 429, body: "limit" }], [/dimension2=Device/, () => { throw new Error("socket hang up"); }],
+    reply(/dimension2=Campaign/, { Url: `${U}/a`, Campaign: "spring" }), reply(/dimension1=URL/, { Url: `${U}/a` }), reply(/numOfDays=1 $/, {}),
+  ]);
+  const part = await readClarity(flaky.fetch, "SECRET-TOK", "2026-10-14");
+  ok("a thrown call and a 429 are could_not_read, and the other calls still write", part.callsDetail === "url:ok url_device:could_not_read url_channel:could_not_read url_campaign:ok total:ok" && part.segments.some((s) => s.dim === "campaign") && !part.segments.some((s) => s.dim === "device" || s.dim === "channel") && part.account != null && part.parsed.rows.length === 1);
+  const noA = await readClarity(pretend([[/dimension1=URL&dimension2|numOfDays=1 $/, { body: full({}) }]]).fetch, "T", "d");
+  ok("when the page call fails the others are kept", noA.status.url === "could_not_read" && noA.parsed.rows.length === 0 && noA.account != null);
   const tokens = parseTokens('{"Studio-B1":" tok-1 ","bad":5,"empty":""}');
   ok("tokens are keyed by lower-cased slug and a non-string is no token", tokens.get("studio-b1") === "tok-1" && !tokens.has("bad") && !tokens.has("empty"));
   let threw = false; try { parseTokens("{nope"); } catch { threw = true; }
@@ -360,7 +411,7 @@ hr("9. the writes: literal columns, deterministic ids, nulls stay null");
 {
   const countCols = (sql: string) => (/\(([^)]*)\)\s*VALUES/s.exec(sql)?.[1] ?? "").split(",").map((c) => c.trim()).filter(Boolean);
   const countParams = (sql: string) => Array.from(new Set(Array.from(sql.matchAll(/\$(\d+)/g)).map((m) => Number(m[1])))).length;
-  for (const [name, sql, tbl] of [["behaviour", INSERT_BEHAVIOUR, "seo_page_behaviour"], ["events", INSERT_EVENTS, "seo_page_events"], ["vitals", INSERT_VITALS, "seo_page_vitals"], ["clarity", INSERT_CLARITY, "seo_clarity_days"], ["run", INSERT_RUN, "seo_ux_runs"]] as const) {
+  for (const [name, sql, tbl] of [["behaviour", INSERT_BEHAVIOUR, "seo_page_behaviour"], ["events", INSERT_EVENTS, "seo_page_events"], ["vitals", INSERT_VITALS, "seo_page_vitals"], ["clarity", INSERT_CLARITY, "seo_clarity_days"], ["clarity account", INSERT_CLARITY_ACCOUNT, "seo_clarity_account_days"], ["clarity segment", INSERT_CLARITY_SEGMENT, "seo_clarity_segment_days"], ["run", INSERT_RUN, "seo_ux_runs"]] as const) {
     const cols = countCols(sql);
     ok(`${name}: ${cols.length} literal columns, one placeholder each`, cols.length > 5 && cols.length === countParams(sql) && new RegExp(`INSERT INTO ${tbl}\\b`).test(sql));
     ok(`${name}: an upsert, never a bare insert`, /ON CONFLICT \([^)]+\) DO UPDATE SET/.test(sql));
@@ -383,8 +434,15 @@ hr("9. the writes: literal columns, deterministic ids, nulls stay null");
   await writeEvents(db, "c1", [{ pagePath: "/a", device: "mobile", eventName: "cta_click", section: "", period: "current", windowStart: "a", windowEnd: "b", eventCount: 3 }], at);
   ok("an event with no section is bound as the empty string (never NULL, so it can be keyed)", rec[0]!.params[5] === "");
   rec.length = 0;
-  await writeClarity(db, "c1", [{ pagePath: "/a", day: "2026-10-14", sessions: 5, scrollDepthAvg: null, engagementSeconds: null, deadClickPct: null, rageClickPct: null, quickbackPct: null }], at);
-  ok("a Clarity share the export did not give is bound as NULL", rec[0]!.params.slice(5, 10).every((v) => v === null));
+  await writeClarity(db, "c1", [{ pagePath: "/a", day: "2026-10-14", sessions: 5, scrollDepthAvg: null, engagementSeconds: null, deadClickPct: null, rageClickPct: null, quickbackPct: null, botSessions: null, distinctUsers: null, pagesPerSession: null, totalTimeSeconds: null, errorClickPct: null, scriptErrorPct: null, excessiveScrollPct: null }], at);
+  ok("a Clarity share the export did not give is bound as NULL", rec[0]!.params.slice(5, 10).every((v) => v === null) && rec[0]!.params.slice(11, 18).every((v) => v === null));
+  rec.length = 0;
+  const nf = { sessions: null, botSessions: null, distinctUsers: null, pagesPerSession: null, scrollDepthAvg: null, activeTimeSeconds: null, totalTimeSeconds: null, deadClickPct: null, rageClickPct: null, quickbackPct: null, errorClickPct: null, scriptErrorPct: null, excessiveScrollPct: null };
+  await writeClarityAccount(db, "c1", { ...nf, day: "2026-10-14", callsDetail: "total:ok" }, at);
+  ok("the account day binds nulls as NULL and keeps calls_detail", rec[0]!.params.slice(2, 15).every((v) => v === null) && rec[0]!.params[15] === "total:ok");
+  rec.length = 0;
+  await writeClaritySegments(db, "c1", [{ ...nf, pagePath: "/a", day: "2026-10-14", dim: "device", value: "" }], at);
+  ok("a segment with a blank value is written as (not set)", rec[0]!.params[4] === "(not set)" && rec[0]!.params[3] === "device" && rec[0]!.params[2] === "/a");
   rec.length = 0;
   await writeRun(db, "c1", { source: "crux", status: "no_key", detail: "x", rows: 0, capped: false, totalFound: null, windowEnd: null }, at);
   ok("a run row carries its status", rec[0]!.params[2] === "no_key");
@@ -410,8 +468,8 @@ hr("10. discipline read from the source");
   selfTest("an unlisted host is caught", (t) => Array.from(t.matchAll(/https:\/\/([a-z0-9.-]+)/g)).every((m) => allowed.includes(m[1]!)), "https://www.clarity.ms/x", "https://tracker.example.io/x");
 
   const writesToDb = Array.from(all.matchAll(/\b(INSERT INTO|UPDATE|DELETE FROM)\s+([a-z_]+)/g)).map((m) => `${m[1]} ${m[2]}`);
-  const allowedWrites = new Set(["INSERT INTO seo_page_behaviour", "INSERT INTO seo_page_events", "INSERT INTO seo_page_vitals", "INSERT INTO seo_clarity_days", "INSERT INTO seo_ux_runs", "DELETE FROM seo_clarity_days", "INSERT INTO seo_page_months", "DELETE FROM seo_page_months"]);
-  ok("it writes six tables and deletes only old Clarity days and its own page-month rows", writesToDb.every((w) => allowedWrites.has(w)), writesToDb.join("; "));
+  const allowedWrites = new Set(["INSERT INTO seo_page_behaviour", "INSERT INTO seo_page_events", "INSERT INTO seo_page_vitals", "INSERT INTO seo_clarity_days", "INSERT INTO seo_clarity_account_days", "INSERT INTO seo_clarity_segment_days", "INSERT INTO seo_ux_runs", "DELETE FROM seo_clarity_days", "DELETE FROM seo_clarity_segment_days", "DELETE FROM seo_clarity_account_days", "INSERT INTO seo_page_months", "DELETE FROM seo_page_months"]);
+  ok("it writes eight tables and deletes only old Clarity days and its own page-month rows", writesToDb.every((w) => allowedWrites.has(w)), writesToDb.join("; "));
   selfTest("a stray write is caught", (t) => Array.from(t.matchAll(/\b(INSERT INTO|UPDATE|DELETE FROM)\s+([a-z_]+)/g)).every((m) => allowedWrites.has(`${m[1]} ${m[2]}`)), `${"INSERT"} ${"INTO"} seo_ux_runs (a) VALUES ($1)`, "UPDATE clients SET name = $1");
 
   const insertBlocks = Array.from(all.matchAll(/INSERT INTO ([a-z_]+)\s*\(([^)]*)\)/g)).map((m) => m[2]!);
