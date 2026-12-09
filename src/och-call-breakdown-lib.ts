@@ -34,6 +34,7 @@ const base = `FROM ctm_calls WHERE client_id = $1 AND to_char(called_at AT TIME 
 const inbound = `${base} AND coalesce(direction,'inbound')='inbound'`;
 
 export const SECTIONS: { title: string; sql: string }[] = [
+  { title: "first and last call in the month (ET): first | last", sql: `SELECT min(called_at AT TIME ZONE 'America/New_York'), max(called_at AT TIME ZONE 'America/New_York') ${base}` },
   { title: "total | inbound | outbound | direction unread", sql: `SELECT count(*), count(*) FILTER (WHERE direction='inbound'), count(*) FILTER (WHERE direction='outbound'), count(*) FILTER (WHERE direction IS NULL) ${base}` },
   { title: "inbound admissions vs other: line | calls | answered 30s+ | not", sql: `SELECT ${LINE}, count(*), count(*) FILTER (WHERE ${ANSWERED}), count(*) FILTER (WHERE ${NOT_ANSWERED}) ${inbound} GROUP BY 1 ORDER BY 1` },
   { title: "inbound admissions vs other by time band: line | band | calls | answered 30s+ | not", sql: `SELECT ${LINE}, ${hrs}, count(*), count(*) FILTER (WHERE ${ANSWERED}), count(*) FILTER (WHERE ${NOT_ANSWERED}) ${inbound} GROUP BY 1, 2 ORDER BY 1, 2` },
