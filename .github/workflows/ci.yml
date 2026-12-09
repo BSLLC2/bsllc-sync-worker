@@ -42,6 +42,8 @@ jobs:
         run: npm run verify-ads-google-recs
       - name: Ads daily metrics reader (read-only, null versus zero, coverage)
         run: npm run verify-ads-daily-metrics
+      - name: GA4 sessions by day (whole property, explicit zeros, row limit)
+        run: npm run verify-ga4-property-days
       - name: Ads click map (read-only, keeps only a click that became a lead)
         run: npm run verify-ads-click-map
       - name: Ads data gaps (keyword metrics, RSA and negatives in the snapshot, conversion actions)
