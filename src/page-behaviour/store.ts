@@ -57,9 +57,9 @@ export const INSERT_CLARITY = `INSERT INTO seo_clarity_days
 
 /** Call E: one row per client and day, the project total. */
 export const INSERT_CLARITY_ACCOUNT = `INSERT INTO seo_clarity_account_days
-  (client_id, day, human_sessions, bot_sessions, distinct_users, pages_per_session, scroll_depth_avg, active_time_seconds, total_time_seconds,
+  (id, client_id, day, human_sessions, bot_sessions, distinct_users, pages_per_session, scroll_depth_avg, active_time_seconds, total_time_seconds,
    dead_click_pct, rage_click_pct, quickback_pct, error_click_pct, script_error_pct, excessive_scroll_pct, calls_detail, synced_at)
- VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
  ON CONFLICT (client_id, day) DO UPDATE SET
    human_sessions = EXCLUDED.human_sessions, bot_sessions = EXCLUDED.bot_sessions, distinct_users = EXCLUDED.distinct_users,
    pages_per_session = EXCLUDED.pages_per_session, scroll_depth_avg = EXCLUDED.scroll_depth_avg,
@@ -70,9 +70,9 @@ export const INSERT_CLARITY_ACCOUNT = `INSERT INTO seo_clarity_account_days
 
 /** Calls B, C, D and the referrers of E: one row per page, day, dimension and value. */
 export const INSERT_CLARITY_SEGMENT = `INSERT INTO seo_clarity_segment_days
-  (client_id, day, page_path, dim, value, sessions, bot_sessions, distinct_users, pages_per_session, scroll_depth_avg,
+  (id, client_id, day, page_path, dim, value, sessions, bot_sessions, distinct_users, pages_per_session, scroll_depth_avg,
    active_time_seconds, total_time_seconds, dead_click_pct, rage_click_pct, quickback_pct, error_click_pct, script_error_pct, excessive_scroll_pct, synced_at)
- VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
  ON CONFLICT (client_id, page_path, day, dim, value) DO UPDATE SET
    sessions = EXCLUDED.sessions, bot_sessions = EXCLUDED.bot_sessions, distinct_users = EXCLUDED.distinct_users,
    pages_per_session = EXCLUDED.pages_per_session, scroll_depth_avg = EXCLUDED.scroll_depth_avg,
@@ -127,7 +127,7 @@ export async function writeClarity(c: Queryable, clientId: string, rows: readonl
 
 export async function writeClarityAccount(c: Queryable, clientId: string, r: ClarityAccountOut, at: Date): Promise<void> {
   await c.query(INSERT_CLARITY_ACCOUNT, [
-    clientId, r.day, r.sessions, r.botSessions, r.distinctUsers, r.pagesPerSession, r.scrollDepthAvg, r.activeTimeSeconds, r.totalTimeSeconds,
+    id("ca", clientId, r.day), clientId, r.day, r.sessions, r.botSessions, r.distinctUsers, r.pagesPerSession, r.scrollDepthAvg, r.activeTimeSeconds, r.totalTimeSeconds,
     r.deadClickPct, r.rageClickPct, r.quickbackPct, r.errorClickPct, r.scriptErrorPct, r.excessiveScrollPct, r.callsDetail, at,
   ]);
 }
@@ -135,7 +135,7 @@ export async function writeClarityAccount(c: Queryable, clientId: string, r: Cla
 export async function writeClaritySegments(c: Queryable, clientId: string, rows: readonly ClaritySegmentOut[], at: Date): Promise<void> {
   for (const r of rows) {
     await c.query(INSERT_CLARITY_SEGMENT, [
-      clientId, r.day, r.pagePath, r.dim, r.value || "(not set)", r.sessions, r.botSessions, r.distinctUsers, r.pagesPerSession, r.scrollDepthAvg,
+      id("cs", clientId, r.pagePath, r.day, r.dim, r.value || "(not set)"), clientId, r.day, r.pagePath, r.dim, r.value || "(not set)", r.sessions, r.botSessions, r.distinctUsers, r.pagesPerSession, r.scrollDepthAvg,
       r.activeTimeSeconds, r.totalTimeSeconds, r.deadClickPct, r.rageClickPct, r.quickbackPct, r.errorClickPct, r.scriptErrorPct, r.excessiveScrollPct, at,
     ]);
   }
