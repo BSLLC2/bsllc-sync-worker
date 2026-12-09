@@ -95,6 +95,14 @@ export const ADS_JOBS: AdsJobSpec[] = [
     fix: "Open bsllc-sync-worker → Actions → \"Google's ad recommendations (read-only)\" and re-run it. It is a SELECT against the recommendation resource and writes nothing to any ad account; the API's apply and dismiss calls are not used anywhere. A GOOGLE_ADS_* secret that expired shows as an auth error on the first account. Dispatch it with dry_run=true first to see what it would store.",
   },
   {
+    job: "ads_serving_status",
+    workflow: "ads-serving-status.yml",
+    label: "Ads serving status",
+    cadence: "daily 04:50 UTC",
+    quiet: "An account with nothing off-status genuinely stores plain eligible rows, and the note's accounts/read/rows counts say so. What this job must never do is stop silently: the dashboard's serving-status reading says when each part was last read, and a part that failed reads \"could not read\", never \"nothing wrong\". A failed part keeps the earlier rows.",
+    fix: "Open bsllc-sync-worker \u2192 Actions \u2192 \"Ads serving status (read-only)\" and re-run it. Every query is a SELECT and nothing is written to any ad account. A GOOGLE_ADS_* secret that expired shows as an auth error on the first account. Dispatch it with dry_run=true first to see what it would store.",
+  },
+  {
     job: "ads_daily_metrics",
     workflow: "ads-daily-metrics.yml",
     label: "Ads daily metrics",

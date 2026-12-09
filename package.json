@@ -228,6 +228,8 @@
     "verify-ads-volume-limited": "tsx src/verify-ads-volume-limited.ts",
     "verify-ads-google-recs": "tsx src/verify-ads-google-recs.ts",
     "ads-google-recs": "tsx src/ads-google-recs.ts",
+    "ads-serving-status": "tsx src/ads-serving-status.ts",
+    "verify-ads-serving-status": "tsx src/verify-ads-serving-status.ts",
     "verify-ads-run-summary": "tsx src/verify-ads-run-summary.ts",
     "verify-ads-keyword-coverage": "tsx src/verify-ads-keyword-coverage.ts",
     "verify-ads-growth": "tsx src/verify-ads-growth.ts",

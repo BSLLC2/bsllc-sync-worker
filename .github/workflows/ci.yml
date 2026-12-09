@@ -40,6 +40,8 @@ jobs:
         run: npm run verify-ads-volume-limited
       - name: Google's ad recommendations reader (read-only, closes only on a whole read)
         run: npm run verify-ads-google-recs
+      - name: Ads serving status reader (read-only, enum names, null versus zero)
+        run: npm run verify-ads-serving-status
       - name: Ads daily metrics reader (read-only, null versus zero, coverage)
         run: npm run verify-ads-daily-metrics
       - name: GA4 sessions by day (whole property, explicit zeros, row limit)

@@ -223,7 +223,7 @@ async function storeSection(url: string) {
     const win = { start: "2026-10-03", end: "2026-11-01" };
     const mk = (i: number, imp: number, conv: number | null): KeywordMetricRow => ({
       campaignId: "9", adGroupId: "77", criterionId: String(i), entityId: keywordEntityId("77", String(i)), keywordText: `k${i}`,
-      matchType: "PHRASE", impressions: imp, clicks: Math.round(imp / 10), costMicros: imp * 1000, conversions: conv,
+      matchType: "PHRASE", impressions: imp, clicks: Math.round(imp / 10), costMicros: imp * 1000, conversions: conv, searchImpressionShare: null, searchRankLostIs: null, searchBudgetLostIs: null,
     });
     await storeKeywordMetrics(c, "CL", ACCT, [mk(1, 1000, 2), mk(2, 50, null)], win);
     let n = (await c.query<{ n: string }>(`SELECT count(*) AS n FROM ads_keyword_metrics`)).rows[0]!.n;
