@@ -23,7 +23,7 @@ import { normPath, siteOrigin, addDays, isRealPath } from "./page-behaviour/path
 import { ga4Windows, parsePages, parseEvents, pagesRequest, eventsRequest, PAGE_METRIC_LADDER, readGa4Pages, readGa4Events, cleanSection, windowsFor } from "./page-behaviour/ga4.js";
 import { gscRequest, parsePageDevice, parsePageQuery, readGscPages, gscWindows, GSC_ROW_LIMIT } from "./page-behaviour/gsc.js";
 import { parseCrux, readCrux, vitalRow, parsePsi, psiRow, psiUrl, cruxRequest, isCruxNoData } from "./page-behaviour/vitals.js";
-import { parseClarity, parseClaritySegments, parseClarityTotal, parseClarityReferrers, readClarity, CLARITY_CALLS, CLARITY_DAILY_CALL_CAP, parseTokens, clarityUrlFor, recentlyRead, SKIP_WITHIN_MS, CLARITY_ROW_LIMIT } from "./page-behaviour/clarity.js";
+import { parseClarity, parseClaritySegments, parseClarityProjectSegments, parseClarityTotal, parseClarityReferrers, readClarity, CLARITY_CALLS, CLARITY_DAILY_CALL_CAP, parseTokens, clarityUrlFor, recentlyRead, SKIP_WITHIN_MS, CLARITY_ROW_LIMIT } from "./page-behaviour/clarity.js";
 import { HttpError, safeMessage } from "./page-behaviour/http.js";
 import { readClientBehaviour, type ClientCtx, type Deps } from "./page-behaviour/run.js";
 import { INSERT_BEHAVIOUR, INSERT_EVENTS, INSERT_VITALS, INSERT_CLARITY, INSERT_CLARITY_ACCOUNT, INSERT_CLARITY_SEGMENT, INSERT_RUN, writeBehaviour, writeEvents, writeVitals, writeClarity, writeClarityAccount, writeClaritySegments, writeRun, type Queryable } from "./page-behaviour/store.js";
@@ -271,9 +271,9 @@ hr("7. Clarity: page aggregates, parsed defensively, never a visitor");
   const big = parseClarity([{ metricName: "Traffic", information: Array.from({ length: CLARITY_ROW_LIMIT }, (_, i) => ({ totalSessionCount: 1, Url: `https://x.test/p${i}` })) }], "d");
   ok("an answer at the row limit says it may be missing quieter pages", big.capped === true && parseClarity(shape("Url"), "d").capped === false);
   const now = new Date("2026-10-14T12:00:00Z");
-  ok("a good read under six hours ago is not repeated", recentlyRead({ ranAt: "2026-10-14T08:00:00Z", status: "ok" }, now) && recentlyRead({ ranAt: "2026-10-14T08:00:00Z", status: "capped" }, now));
-  ok("a read over six hours ago, a failed read and no read at all are repeated", !recentlyRead({ ranAt: "2026-10-14T05:00:00Z", status: "ok" }, now) && !recentlyRead({ ranAt: "2026-10-14T11:00:00Z", status: "error" }, now) && !recentlyRead({ ranAt: "2026-10-14T11:00:00Z", status: "no_token" }, now) && !recentlyRead(undefined, now));
-  ok("six hours is the line", SKIP_WITHIN_MS === 6 * 3_600_000);
+  ok("a good read under twenty hours ago is not repeated", recentlyRead({ ranAt: "2026-10-14T08:00:00Z", status: "ok" }, now) && recentlyRead({ ranAt: "2026-10-14T08:00:00Z", status: "capped" }, now));
+  ok("a read over twenty hours ago, a failed read and no read at all are repeated", !recentlyRead({ ranAt: "2026-10-13T05:00:00Z", status: "ok" }, now) && !recentlyRead({ ranAt: "2026-10-14T11:00:00Z", status: "error" }, now) && !recentlyRead({ ranAt: "2026-10-14T11:00:00Z", status: "no_token" }, now) && !recentlyRead(undefined, now));
+  ok("twenty hours is the line, so at most one full run a day", SKIP_WITHIN_MS === 20 * 3_600_000);
   ok("the call is one day with the page as the dimension", clarityUrlFor().includes("numOfDays=1") && clarityUrlFor().includes("dimension1=URL"));
   ok("the stored row has only counts and shares (no url, element, recording or visitor field)", Object.keys(p.rows[0]!).sort().join(",") === "botSessions,day,deadClickPct,distinctUsers,engagementSeconds,errorClickPct,excessiveScrollPct,pagePath,pagesPerSession,quickbackPct,rageClickPct,scriptErrorPct,scrollDepthAvg,sessions,totalTimeSeconds");
 
@@ -312,19 +312,23 @@ hr("7. Clarity: page aggregates, parsed defensively, never a visitor");
   const allOk = pretend([
     reply(/dimension2=Device/, { Url: `${U}/a`, Device: "Mobile" }), reply(/dimension2=Channel/, { Url: `${U}/a`, Channel: "Organic" }),
     reply(/dimension2=Campaign/, { Url: `${U}/a`, Campaign: "spring" }), reply(/dimension1=URL/, { Url: `${U}/a` }), reply(/numOfDays=1 $/, {}),
+    reply(/dimension1=Device/, { Device: "Mobile" }), reply(/dimension1=Channel/, { Channel: "Organic" }),
   ]);
   const good = await readClarity(allOk.fetch, "SECRET-TOK", "2026-10-14");
-  ok("a run makes five calls, well under the ten a day the export allows", allOk.calls.length === 5 && CLARITY_CALLS.length * 2 <= CLARITY_DAILY_CALL_CAP && allOk.calls.every((c) => c.url.includes("numOfDays=1")));
-  ok("the calls are page; page by device, channel, campaign; and the total with no dimension", allOk.calls.map((c) => c.url.split("?")[1]).join("|") === "numOfDays=1&dimension1=URL|numOfDays=1&dimension1=URL&dimension2=Device|numOfDays=1&dimension1=URL&dimension2=Channel|numOfDays=1&dimension1=URL&dimension2=Campaign|numOfDays=1");
-  ok("calls_detail names each call", good.callsDetail === "url:ok url_device:ok url_channel:ok url_campaign:ok total:ok");
+  ok("a run makes seven calls, at most the ten a day the export allows, and SKIP_WITHIN_MS lets one full run a day", allOk.calls.length === 7 && CLARITY_CALLS.length <= CLARITY_DAILY_CALL_CAP && CLARITY_CALLS.length * 2 > CLARITY_DAILY_CALL_CAP && SKIP_WITHIN_MS >= 20 * 3_600_000 && allOk.calls.every((c) => c.url.includes("numOfDays=1")));
+  ok("the calls are page; page by device, channel, campaign; and the total with no dimension", allOk.calls.map((c) => c.url.split("?")[1]).join("|") === "numOfDays=1&dimension1=URL|numOfDays=1&dimension1=URL&dimension2=Device|numOfDays=1&dimension1=URL&dimension2=Channel|numOfDays=1&dimension1=URL&dimension2=Campaign|numOfDays=1|numOfDays=1&dimension1=Device|numOfDays=1&dimension1=Channel");
+  ok("calls_detail names each call", good.callsDetail === "url:ok url_device:ok url_channel:ok url_campaign:ok total:ok device:ok channel:ok");
+  const pd = good.segments.filter((x) => x.pagePath === "" && x.dim === "device");
+  ok("project-level device and channel rows are keyed page_path '' (not summed across pages)", pd.length === 1 && pd[0]!.value === "Mobile" && pd[0]!.sessions === 200 && good.segments.some((x) => x.pagePath === "" && x.dim === "channel" && x.value === "Organic") && parseClarityProjectSegments([], "d", "device").length === 0);
   ok("device, channel and campaign rows are all kept, and the referrer rows from the total", ["device", "channel", "campaign"].every((d) => good.segments.some((s) => s.dim === d)) && good.account?.sessions === 200 && good.parsed.rows.length === 1);
   ok("the units probe names the metrics and keys and the raw timing, with no token", good.probe.some((l) => l.includes("Engagement Time keys=[totalTime, activeTime")) && good.probe.some((l) => l.includes("top page /a") && l.includes('activeTime=40.5') && l.includes('totalTime="95"')) && !good.probe.join("\n").includes("SECRET-TOK"));
   const flaky = pretend([
     [/dimension2=Channel/, { status: 429, body: "limit" }], [/dimension2=Device/, () => { throw new Error("socket hang up"); }],
     reply(/dimension2=Campaign/, { Url: `${U}/a`, Campaign: "spring" }), reply(/dimension1=URL/, { Url: `${U}/a` }), reply(/numOfDays=1 $/, {}),
+    [/dimension1=Device|dimension1=Channel/, { status: 429, body: "limit" }],
   ]);
   const part = await readClarity(flaky.fetch, "SECRET-TOK", "2026-10-14");
-  ok("a thrown call and a 429 are could_not_read, and the other calls still write", part.callsDetail === "url:ok url_device:could_not_read url_channel:could_not_read url_campaign:ok total:ok" && part.segments.some((s) => s.dim === "campaign") && !part.segments.some((s) => s.dim === "device" || s.dim === "channel") && part.account != null && part.parsed.rows.length === 1);
+  ok("a thrown call and a 429 are could_not_read, and the other calls still write", part.callsDetail === "url:ok url_device:could_not_read url_channel:could_not_read url_campaign:ok total:ok device:could_not_read channel:could_not_read" && part.segments.some((s) => s.dim === "campaign") && !part.segments.some((s) => s.dim === "device" || s.dim === "channel") && part.account != null && part.parsed.rows.length === 1);
   const noA = await readClarity(pretend([[/dimension1=URL&dimension2|numOfDays=1 $/, { body: full({}) }]]).fetch, "T", "d");
   ok("when the page call fails the others are kept", noA.status.url === "could_not_read" && noA.parsed.rows.length === 0 && noA.account != null);
   const tokens = parseTokens('{"Studio-B1":" tok-1 ","bad":5,"empty":""}');

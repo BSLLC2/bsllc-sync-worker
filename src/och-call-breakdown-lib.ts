@@ -46,17 +46,17 @@ export const SECTIONS: { title: string; sql: string }[] = [
 /**
  * Microsoft Clarity for the month (read-only; counts and averages, no visitor). Averages are weighted by
  * sessions, and only over days that have the figure, so a day with no timing does not pull the average to 0.
- * A null prints "(none)". Segment rows sum across pages, so a visit to two pages counts once per page.
+ * A null prints "(none)". Device and channel read the project-level rows (page_path ''), never a sum across pages; the top-pages section is per page.
  */
 const CLARITY_MONTH = `to_char(day::date, 'YYYY-MM') = $2`;
 const wavg = (col: string) => `round((sum(${col} * sessions) FILTER (WHERE ${col} IS NOT NULL AND sessions IS NOT NULL) / nullif(sum(sessions) FILTER (WHERE ${col} IS NOT NULL AND sessions IS NOT NULL), 0))::numeric, 1)`;
 const segment = (dim: string) =>
-  `SELECT value, sum(sessions), sum(bot_sessions), ${wavg("active_time_seconds")}, ${wavg("total_time_seconds")} FROM seo_clarity_segment_days WHERE client_id = $1 AND ${CLARITY_MONTH} AND dim = '${dim}' AND page_path <> '' GROUP BY 1 ORDER BY 2 DESC NULLS LAST, 1 LIMIT 25`;
+  `SELECT value, sum(sessions), sum(bot_sessions), ${wavg("active_time_seconds")}, ${wavg("total_time_seconds")} FROM seo_clarity_segment_days WHERE client_id = $1 AND ${CLARITY_MONTH} AND dim = '${dim}' AND page_path = '' GROUP BY 1 ORDER BY 2 DESC NULLS LAST, 1 LIMIT 25`;
 export const CLARITY_SECTIONS: { title: string; sql: string }[] = [
   { title: "Clarity by device: device | sessions | bot sessions | avg active s | avg total s", sql: segment("device") },
   { title: "Clarity by channel: channel | sessions | bot sessions | avg active s | avg total s", sql: segment("channel") },
-  { title: "Clarity project day totals: days | human sessions | bot sessions | bot share % of all", sql: `SELECT count(*), sum(human_sessions), sum(bot_sessions), round((100.0 * sum(bot_sessions) / nullif(sum(coalesce(human_sessions,0)) + sum(bot_sessions), 0))::numeric, 1) FROM seo_clarity_account_days WHERE client_id = $1 AND ${CLARITY_MONTH}` },
-  { title: "Clarity top 10 pages by sessions: page | sessions | bot sessions | avg active s | avg total s", sql: `SELECT page_path, sum(sessions), sum(bot_sessions), ${wavg("engagement_seconds")}, ${wavg("total_time_seconds")} FROM seo_clarity_days WHERE client_id = $1 AND ${CLARITY_MONTH} GROUP BY 1 ORDER BY 2 DESC NULLS LAST, 1 LIMIT 10` },
+  { title: "Clarity project day totals: days | human sessions | bot sessions | bot share % of all", sql: `SELECT count(*), sum(human_sessions), sum(bot_sessions), CASE WHEN count(*) FILTER (WHERE human_sessions IS NULL) > 0 THEN NULL ELSE round((100.0 * sum(bot_sessions) / nullif(sum(human_sessions) + sum(bot_sessions), 0))::numeric, 1) END FROM seo_clarity_account_days WHERE client_id = $1 AND ${CLARITY_MONTH}` },
+  { title: "Clarity top 10 pages by sessions, per page: page | sessions | bot sessions | avg active s | avg total s", sql: `SELECT page_path, sum(sessions), sum(bot_sessions), ${wavg("engagement_seconds")}, ${wavg("total_time_seconds")} FROM seo_clarity_days WHERE client_id = $1 AND ${CLARITY_MONTH} GROUP BY 1 ORDER BY 2 DESC NULLS LAST, 1 LIMIT 10` },
 ];
 
 /** One printed line per row, every column in order, `(none)` for a null. */

@@ -30,7 +30,7 @@ export const CLARITY_URL = "https://www.clarity.ms/export-data/api/v1/project-li
 export const CLARITY_ROW_LIMIT = 1000;
 
 /** A second read inside this long is refused: the export allows ten calls a day per project. */
-export const SKIP_WITHIN_MS = 6 * 3_600_000;
+export const SKIP_WITHIN_MS = 20 * 3_600_000;
 
 /** True where the last read for an account was good and recent enough that reading again would spend the daily budget. */
 export function recentlyRead(last: { ranAt: Date | string; status: string } | undefined, now: Date): boolean {
@@ -38,13 +38,15 @@ export function recentlyRead(last: { ranAt: Date | string; status: string } | un
   return now.getTime() - new Date(last.ranAt).getTime() < SKIP_WITHIN_MS;
 }
 
-/** The five calls one run makes per client: 5 of the 10 the export allows a project a day, so two runs a day fit. */
+/** The seven calls one run makes per client: 7 of the 10 the export allows a project a day, so one full run a day fits (SKIP_WITHIN_MS is 20h). */
 export const CLARITY_CALLS = [
   { key: "url", dims: ["URL"] },
   { key: "url_device", dims: ["URL", "Device"] },
   { key: "url_channel", dims: ["URL", "Channel"] },
   { key: "url_campaign", dims: ["URL", "Campaign"] },
   { key: "total", dims: [] },
+  { key: "device", dims: ["Device"] },
+  { key: "channel", dims: ["Channel"] },
 ] as const satisfies ReadonlyArray<{ key: string; dims: readonly string[] }>;
 export type ClarityCallKey = (typeof CLARITY_CALLS)[number]["key"];
 export const CLARITY_DAILY_CALL_CAP = 10;
@@ -166,6 +168,12 @@ export function parseClaritySegments(json: unknown, day: string, dim: "device" |
   return Array.from(collectFigures(json, ["URL", second]).values()).map(({ parts, fig }) => ({ ...fig, pagePath: parts[0]!, day, dim, value: parts[1]! }));
 }
 
+/** Calls F, G: the project by device or channel, no page dimension. Rows are keyed page_path '' so a project total never sums across pages. */
+export function parseClarityProjectSegments(json: unknown, day: string, dim: "device" | "channel"): ClaritySegmentOut[] {
+  const second = dim === "device" ? "Device" : "Channel";
+  return Array.from(collectFigures(json, [second]).values()).map(({ parts, fig }) => ({ ...fig, pagePath: "", day, dim, value: parts[0]! }));
+}
+
 /** Call E: the project's day total. The first entry is the total; entries are summed if the export splits it. */
 export function parseClarityTotal(json: unknown, day: string, callsDetail: string): ClarityAccountOut {
   const fig = Array.from(collectFigures(json, []).values())[0]?.fig ?? emptyFigures();
@@ -222,7 +230,7 @@ export interface ClarityRead {
 
 export const callsDetailOf = (s: Record<string, ClarityCallStatus>): string => CLARITY_CALLS.map((c) => `${c.key}:${s[c.key] ?? "could_not_read"}`).join(" ");
 
-/** The five calls, each on its own: one that fails (a 429 is the daily limit) is "could_not_read" and the rest still count. */
+/** The seven calls, each on its own: one that fails (a 429 is the daily limit) is "could_not_read" and the rest still count. */
 export async function readClarity(f: FetchLike, token: string, day: string): Promise<ClarityRead> {
   const status = {} as Record<ClarityCallKey, ClarityCallStatus>;
   const json = {} as Record<ClarityCallKey, unknown>;
@@ -241,6 +249,8 @@ export async function readClarity(f: FetchLike, token: string, day: string): Pro
   const segments: ClaritySegmentOut[] = [];
   if (status.url_device === "ok") segments.push(...parseClaritySegments(json.url_device, day, "device"));
   if (status.url_channel === "ok") segments.push(...parseClaritySegments(json.url_channel, day, "channel"));
+  if (status.device === "ok") segments.push(...parseClarityProjectSegments(json.device, day, "device"));
+  if (status.channel === "ok") segments.push(...parseClarityProjectSegments(json.channel, day, "channel"));
   if (status.url_campaign === "ok") segments.push(...parseClaritySegments(json.url_campaign, day, "campaign"));
   if (status.total === "ok") segments.push(...parseClarityReferrers(json.total, day));
   return {

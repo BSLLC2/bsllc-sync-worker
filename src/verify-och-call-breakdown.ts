@@ -70,8 +70,8 @@ if (!url) {
     await c.query(`CREATE TABLE seo_clarity_account_days (client_id TEXT, day TEXT, human_sessions INT, bot_sessions INT)`);
     await c.query(`CREATE TABLE seo_clarity_segment_days (client_id TEXT, page_path TEXT, day TEXT, dim TEXT, value TEXT, sessions INT, bot_sessions INT, active_time_seconds REAL, total_time_seconds REAL)`);
     await c.query(`INSERT INTO seo_clarity_days VALUES ('och','/a','2026-11-03',10,2,30,60),('och','/a','2026-11-04',30,0,10,20),('och','/b','2026-11-03',5,NULL,NULL,NULL),('och','/a','2026-10-31',99,0,1,1),('x','/a','2026-11-03',99,0,1,1)`);
-    await c.query(`INSERT INTO seo_clarity_account_days VALUES ('och','2026-11-03',15,2),('och','2026-11-04',30,NULL)`);
-    await c.query(`INSERT INTO seo_clarity_segment_days VALUES ('och','/a','2026-11-03','device','Mobile',8,1,20,40),('och','/b','2026-11-03','device','Mobile',2,NULL,NULL,NULL),('och','','2026-11-03','referrer','google.com',9,NULL,NULL,NULL),('och','/a','2026-11-03','channel','Direct',4,NULL,NULL,NULL)`);
+    await c.query(`INSERT INTO seo_clarity_account_days VALUES ('och','2026-11-03',15,2),('och','2026-11-04',30,NULL),('nh','2026-11-03',NULL,5)`);
+    await c.query(`INSERT INTO seo_clarity_segment_days VALUES ('och','','2026-11-03','device','Mobile',10,1,20,40),('och','','2026-11-03','device','Desktop',3,NULL,NULL,NULL),('och','/a','2026-11-03','device','Mobile',8,1,20,40),('och','/b','2026-11-03','device','Mobile',2,NULL,NULL,NULL),('och','','2026-11-03','referrer','google.com',9,NULL,NULL,NULL),('och','','2026-11-03','channel','Direct',4,NULL,NULL,NULL),('och','/a','2026-11-03','channel','Direct',99,NULL,NULL,NULL)`);
     const out = await breakdown(c, "och", "2026-11");
     const after = (title: string) => out[out.findIndex((l) => l.startsWith(`## ${title}`)) + 1]!;
     const block = (title: string) => { const s = out.findIndex((l) => l.startsWith(`## ${title}`)) + 1; const e = out.indexOf("", s); return out.slice(s, e === -1 ? undefined : e); };
@@ -87,10 +87,14 @@ if (!url) {
     });
     await check("real SQL: tracking-label rows print label and three counts", () => assert.ok(block("inbound by tracking label").includes("  Treatment Center | 2 | 1 | 1")));
     await check("real SQL: Clarity device, channel, day totals and top pages", () => {
-      assert.deepEqual(block("Clarity by device"), ["  Mobile | 10 | 1 | 20.0 | 40.0"]);
+      assert.deepEqual(block("Clarity by device"), ["  Mobile | 10 | 1 | 20.0 | 40.0", "  Desktop | 3 | (none) | (none) | (none)"]);
       assert.deepEqual(block("Clarity by channel"), ["  Direct | 4 | (none) | (none) | (none)"]);
       assert.deepEqual(block("Clarity project day totals"), ["  2 | 45 | 2 | 4.3"]);
-      assert.deepEqual(block("Clarity top 10 pages"), ["  /a | 40 | 2 | 15.0 | 30.0", "  /b | 5 | (none) | (none) | (none)"]);
+      assert.deepEqual(block("Clarity top 10 pages by sessions, per page"), ["  /a | 40 | 2 | 15.0 | 30.0", "  /b | 5 | (none) | (none) | (none)"]);
+    });
+    await check("real SQL: a null human count gives a null bot share, never a made-up one", async () => {
+      const r = await c.query({ text: CLARITY_SECTIONS[2]!.sql, values: ["nh", "2026-11"], rowMode: "array" });
+      assert.deepEqual(formatRows(r.rows as unknown[][]), ["  1 | (none) | 5 | (none)"]);
     });
     await check("real SQL: no caller hash appears in the output", () => assert.ok(!out.some((l) => /caller-/.test(l))));
   } finally {

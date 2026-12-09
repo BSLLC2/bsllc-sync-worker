@@ -17,9 +17,9 @@ import type { RunOut } from "./page-behaviour/types.js";
  *   npm run read-clarity -- --dry-run
  *
  * Clarity allows ten export calls a day per project and reaches back three days,
- * so this makes FIVE calls per client per run (page; page by device, channel and
- * campaign; project total) and refuses a second run inside six hours: at most two
- * runs, ten calls, a day. Each call stands alone; one that fails is recorded as
+ * so this makes SEVEN calls per client per run (page; page by device, channel and
+ * campaign; project total; project by device; project by channel) and refuses a
+ * second run inside twenty hours: at most one full run, seven calls, a day. Each call stands alone; one that fails is recorded as
  * could_not_read and the others still write.
  * The export token is a secret of this repository: CLARITY_TOKENS_JSON, an object
  * of client slug to token. The dashboard app holds only the project id.
