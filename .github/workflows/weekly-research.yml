@@ -1,0 +1,77 @@
+name: Weekly keyword research
+
+# Queues one keyword-research run per client that already has one (never a churned client), then runs the queue and
+# stamps research_weekly. The seeds and the rules are the dashboard's scripts/enqueue-weekly-research.ts. DataForSEO
+# only; nothing is sent to Google Ads. Proposals appear on the client page for staff; a person imports them.
+on:
+  schedule:
+    - cron: "0 10 * * 1"   # Mondays 10:00 UTC
+  workflow_dispatch:
+    inputs:
+      client_id:
+        description: "Dashboard client UUID. Blank = every client with an earlier research run."
+        required: false
+        default: ""
+      dry_run:
+        description: "Print what would be queued, write nothing (true/false)."
+        required: false
+        default: "false"
+
+concurrency:
+  group: weekly-research
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: worker
+      - name: Check out the dashboard
+        uses: actions/checkout@v4
+        with:
+          repository: BSLLC2/bsllc-account-health
+          token: ${{ secrets.DASHBOARD_REPO_TOKEN }}
+          path: dashboard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install worker dependencies
+        working-directory: worker
+        run: npm ci
+      - name: Install dashboard dependencies
+        working-directory: dashboard
+        run: npm ci
+      - name: Queue this week's research
+        id: queue
+        working-directory: dashboard
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLIENT_ID: ${{ inputs.client_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS=""
+          [ -n "$CLIENT_ID" ] && ARGS="--client=$CLIENT_ID"
+          [ "$DRY_RUN" != "true" ] && ARGS="$ARGS --apply"
+          set -o pipefail
+          npx tsx scripts/enqueue-weekly-research.ts $ARGS 2>&1 | tee ../queue.log
+          echo "summary=$(tail -n 1 ../queue.log)" >> "$GITHUB_OUTPUT"
+      - name: Run the queue
+        if: inputs.dry_run != 'true'
+        working-directory: worker
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATAFORSEO_LOGIN: ${{ secrets.DATAFORSEO_LOGIN }}
+          DATAFORSEO_PASSWORD: ${{ secrets.DATAFORSEO_PASSWORD }}
+        run: npm run run-research 2>&1 | tee ../run.log
+      # Not on a dry run or a one-client run: the heartbeat is one row for the whole book.
+      - name: Heartbeat
+        if: always() && inputs.dry_run != 'true' && inputs.client_id == ''
+        working-directory: worker
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          NOTE: ${{ steps.queue.outputs.summary }}
+          STATUS: ${{ job.status }}
+        run: npm run heartbeat -- --job=research_weekly --status="$STATUS" --note="$NOTE" --log=../run.log
