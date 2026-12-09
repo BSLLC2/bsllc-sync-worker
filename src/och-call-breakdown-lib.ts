@@ -41,6 +41,8 @@ export const SECTIONS: { title: string; sql: string }[] = [
   { title: "inbound by time band: band | calls | answered 30s+ | not", sql: `SELECT ${hrs}, count(*), count(*) FILTER (WHERE ${ANSWERED}), count(*) FILTER (WHERE ${NOT_ANSWERED}) ${inbound} GROUP BY 1 ORDER BY 1` },
   { title: "inbound Google Ads (gclid or Google Ads tag): calls | answered 30s+", sql: `SELECT count(*), count(*) FILTER (WHERE ${ANSWERED}) ${inbound} AND (gclid IS NOT NULL OR tags_google_ads_conversion)` },
   { title: "talk-time buckets, all inbound: bucket | calls", sql: `SELECT CASE WHEN talk_seconds IS NULL THEN '(unread)' WHEN talk_seconds=0 THEN '0s' WHEN talk_seconds<30 THEN '1-29s' WHEN talk_seconds<60 THEN '30-59s' ELSE '60s+' END, count(*) ${inbound} GROUP BY 1 ORDER BY 1` },
+  { title: "inbound admissions vs other at JB's rule (60 seconds of talk): line | calls | answered 60s+ | not", sql: `SELECT ${LINE}, count(*), count(*) FILTER (WHERE status='answered' AND talk_seconds >= 60), count(*) FILTER (WHERE NOT (status='answered' AND coalesce(talk_seconds,0) >= 60)) ${inbound} GROUP BY 1 ORDER BY 1` },
+  { title: "admissions calls at 60s by time band: band | calls | answered 60s+", sql: `SELECT ${hrs}, count(*), count(*) FILTER (WHERE status='answered' AND talk_seconds >= 60) ${inbound} AND ${ADMISSIONS_SQL} GROUP BY 1 ORDER BY 1` },
 ];
 
 /** One printed line per row, every column in order, `(none)` for a null. */
