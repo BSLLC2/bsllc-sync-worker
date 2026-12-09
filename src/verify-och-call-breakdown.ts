@@ -42,7 +42,11 @@ if (!url) {
     await c.query(`CREATE SCHEMA ${schema}`);
     await c.query(`SET search_path TO ${schema}`);
     await c.query(`CREATE TABLE ctm_calls (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, called_at TIMESTAMPTZ NOT NULL, tracking_label TEXT, status TEXT, talk_seconds INT,
-      direction TEXT, gclid TEXT, tags_google_ads_conversion BOOLEAN, tags_repeat BOOLEAN, caller_hash TEXT, line_source TEXT)`);
+      direction TEXT, gclid TEXT, tags_google_ads_conversion BOOLEAN, tags_repeat BOOLEAN, caller_hash TEXT, line_source TEXT, ring_seconds INT, tracking_source TEXT)`);
+    await c.query(`CREATE TABLE clients (id TEXT PRIMARY KEY, name TEXT NOT NULL)`);
+    await c.query(`INSERT INTO clients (id, name) VALUES ('och', 'Ohio Community Health')`);
+    await c.query(`CREATE TABLE web_inquiries (id TEXT PRIMARY KEY, client_slug TEXT NOT NULL, submitted_at TIMESTAMPTZ NOT NULL, call_status TEXT, call_menu_key TEXT, call_menu_path TEXT)`);
+    await c.query(`INSERT INTO web_inquiries (id, client_slug, submitted_at, call_status, call_menu_key) VALUES ('w1', 'ohio-community-health', '2026-11-03T15:00:00Z', 'answered', '1'), ('w2', 'ohio-community-health', '2026-11-04T15:00:00Z', 'hangup', NULL)`);
     const rows: [string | null, string, number, string | null, string | null, string][] = [
       // label, status, talk, direction, called_at (UTC)
       ["Treatment Center", "answered", 120, "inbound", "caller-a", "2026-11-03T15:00:00Z"],
@@ -74,6 +78,10 @@ if (!url) {
       assert.ok(lines.some((l) => l.includes("admissions (tracking label set) | weekend | 1 | 0 | 1")));
     });
     await check("real SQL: tracking-label rows print label and three counts", () => assert.ok(block("inbound by tracking label").includes("  Treatment Center | 2 | 1 | 1")));
+    await check("real SQL: menu keys are counted from web_inquiries, a missing key as not sent", () => {
+      const lines = block("phone menu key");
+      assert.ok(lines.includes("  1 | 1 | 0") && lines.includes("  (not sent) | 1 | 0"), lines.join("/"));
+    });
     await check("real SQL: no caller hash appears in the output", () => assert.ok(!out.some((l) => /caller-/.test(l))));
   } finally {
     await c.query(`DROP SCHEMA ${schema} CASCADE`).catch(() => {});
