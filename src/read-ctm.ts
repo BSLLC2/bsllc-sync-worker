@@ -8,6 +8,7 @@ import { slugify, writeSignalRun, ymd } from "./signals/common.js";
 import { SECRET_NAMES, ctmAccountKeys, ctmHashKey, secretValues, type CtmKeys } from "./signals/secrets.js";
 import { readCtmClient, readLineSources } from "./ctm/run.js";
 import { applyLineSources } from "./ctm/map.js";
+import { ctmRunOutcome } from "./ctm/outcome.js";
 import { PRUNE_CTM_CALLS, writeCalls } from "./ctm/store.js";
 import { dailyFillLine, runDailyFill } from "./ctm/call-backfill.js";
 import { CTM_KEEP_DAYS, CTM_MAX_DAYS, CTM_PAUSE_MS } from "./ctm/types.js";
@@ -137,13 +138,11 @@ async function main() {
   const line = `${attempted} account${attempted === 1 ? "" : "s"} with a call tracker: ${ok} read, ${bad} failed${missing ? `, ${missing} lacking a key` : ""}; ${total} calls${skipped ? `, ${skipped} skipped` : ""} (${ymd(now)})`;
   console.log(line);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `summary=${line}\n`);
-  if (missing > 0) {
-    console.error(`${SECRET_NAMES.ctmKeys} or ${SECRET_NAMES.ctmHash} is missing or not accepted: calls were not read for ${missing} account${missing === 1 ? "" : "s"}. Add the secret, then run it again.`);
-    process.exit(1);
-  }
-  if (attempted > 0 && ok === 0) {
-    console.error("No account could be read.");
-    process.exit(1);
+  const outcome = ctmRunOutcome({ attempted, ok, bad, missing }, `${SECRET_NAMES.ctmKeys} or ${SECRET_NAMES.ctmHash}`);
+  if (outcome.warning) console.log(`::warning::${outcome.warning}`);
+  if (outcome.error) {
+    console.error(outcome.error);
+    process.exit(outcome.exitCode);
   }
 }
 

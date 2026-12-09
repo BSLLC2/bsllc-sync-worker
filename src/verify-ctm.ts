@@ -29,6 +29,7 @@ import { readCtmClient, readLineSources, type CtmCtx, type CtmDeps } from "./ctm
 import { BATCH, PRUNE_CTM_CALLS, UPSERT_CTM_CALLS, UPSERT_CTM_CALLS_V257, writeCalls } from "./ctm/store.js";
 import { CTM_FIELDS, CTM_MAX_PAGES, CTM_PER_PAGE, CTM_ROW_KEYS, CTM_WINDOW_DAYS } from "./ctm/types.js";
 import { SECRET_NAMES, ctmAccountKeys, ctmHashKey } from "./signals/secrets.js";
+import { ctmRunOutcome } from "./ctm/outcome.js";
 
 let failures = 0;
 const ok = (label: string, pass: boolean, detail = "") => {
@@ -297,7 +298,10 @@ async function main() {
   ok("the only secrets it passes are the database and the two CallTrackingMetrics ones", Array.from(wfc.matchAll(/secrets\.([A-Z0-9_]+)/g)).map((m) => m[1]).every((n) => ["DATABASE_URL", "CTM_ACCOUNT_KEYS_JSON", "CTM_CALLER_HASH_KEY"].includes(n!)) && /secrets\.CTM_ACCOUNT_KEYS_JSON/.test(wfc) && /secrets\.CTM_CALLER_HASH_KEY/.test(wfc));
   const entry = code(fs.readFileSync(path.join(root, "src/read-ctm.ts"), "utf8"));
   ok("the summary line reaches the heartbeat", /steps\.run\.outputs\.summary/.test(wfc) && /GITHUB_OUTPUT/.test(entry));
-  ok("the entry script exits 1 when a key is missing and names both secrets", /missing > 0[\s\S]*?process\.exit\(1\)/.test(entry) && /SECRET_NAMES\.ctmKeys/.test(entry) && /SECRET_NAMES\.ctmHash/.test(entry));
+  ok("the entry script decides its exit through ctmRunOutcome and names both secrets", /ctmRunOutcome\(\{ attempted, ok, bad, missing \}/.test(entry) && /process\.exit\(outcome\.exitCode\)/.test(entry) && /SECRET_NAMES\.ctmKeys/.test(entry) && /SECRET_NAMES\.ctmHash/.test(entry));
+  ok("a missing key alone is a warning, not a failed run (R168)", ctmRunOutcome({ attempted: 2, ok: 1, bad: 0, missing: 1 }, "K").exitCode === 0 && /no key for 1 account/.test(ctmRunOutcome({ attempted: 2, ok: 1, bad: 0, missing: 1 }, "K").warning ?? ""));
+  ok("an account WITH a key that could not be read still fails the run", ctmRunOutcome({ attempted: 2, ok: 1, bad: 1, missing: 0 }, "K").exitCode === 1);
+  ok("nothing read at all still fails the run", ctmRunOutcome({ attempted: 1, ok: 0, bad: 0, missing: 1 }, "K").exitCode === 1);
   ok("a client with no row switched on is written 'off' and never needs a key", /status === "off"/.test(entry));
   const files = ["src/ctm/api.ts", "src/ctm/map.ts", "src/ctm/run.ts", "src/ctm/store.ts", "src/ctm/types.ts", "src/read-ctm.ts"].map((f) => code(fs.readFileSync(path.join(root, f), "utf8")));
   ok("no write method toward CallTrackingMetrics: every call is a GET", !files.some((t) => /method:\s*"(POST|PUT|PATCH|DELETE)"/i.test(t)));
