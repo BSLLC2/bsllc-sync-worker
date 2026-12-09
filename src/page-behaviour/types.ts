@@ -98,11 +98,46 @@ export interface ClarityDayOut {
   day: string;
   sessions: number | null;
   scrollDepthAvg: number | null;
+  /** Active time in seconds (the export's activeTime). */
   engagementSeconds: number | null;
   deadClickPct: number | null;
   rageClickPct: number | null;
   quickbackPct: number | null;
+  botSessions: number | null;
+  distinctUsers: number | null;
+  pagesPerSession: number | null;
+  /** The export's totalTime, in seconds. */
+  totalTimeSeconds: number | null;
+  errorClickPct: number | null;
+  scriptErrorPct: number | null;
+  excessiveScrollPct: number | null;
 }
+
+/** Every figure Clarity gives for one slice. Missing is null, never 0. Human sessions and bot sessions are never added. */
+export interface ClarityFigures {
+  sessions: number | null;
+  botSessions: number | null;
+  distinctUsers: number | null;
+  pagesPerSession: number | null;
+  scrollDepthAvg: number | null;
+  activeTimeSeconds: number | null;
+  totalTimeSeconds: number | null;
+  deadClickPct: number | null;
+  rageClickPct: number | null;
+  quickbackPct: number | null;
+  errorClickPct: number | null;
+  scriptErrorPct: number | null;
+  excessiveScrollPct: number | null;
+}
+
+/** Call E: the project's day total (seo_clarity_account_days). */
+export interface ClarityAccountOut extends ClarityFigures { day: string; callsDetail: string }
+
+export const CLARITY_SEGMENT_DIMS = ["device", "channel", "campaign", "referrer"] as const;
+export type ClaritySegmentDim = (typeof CLARITY_SEGMENT_DIMS)[number];
+
+/** One page (or the whole project, page_path '') by one value of device, channel, campaign or referrer. */
+export interface ClaritySegmentOut extends ClarityFigures { pagePath: string; day: string; dim: ClaritySegmentDim; value: string }
 
 export interface RunOut {
   source: UxSource;
