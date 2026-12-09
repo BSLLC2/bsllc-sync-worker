@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import {
   BACKFILL_DAYS, DAILY_GAQL, DAILY_GAQL_CLICK_DATE_ONLY, MAX_DAILY_ROWS, RESTATE_DAYS, addDays, buildDailyRows, coverageAfter,
-  ensureDailyTables, hasSpan, loadCoverage, readWindow, recordDailyFailure, storeDaily, type DailyRow,
+  ensureDailyTables, hasSpan, loadCoverage, readWindow, restateDays, recordDailyFailure, storeDaily, type DailyRow,
 } from "./ads/daily-metrics.js";
 
 let failures = 0;
@@ -64,7 +64,11 @@ const w1 = readWindow("2026-10-14", true);
 ok("a first run ends yesterday", w1.end === "2026-10-13", w1.end);
 ok(`a first run reads ${BACKFILL_DAYS} days`, w1.start === addDays("2026-10-13", -(BACKFILL_DAYS - 1)), `${w1.start} to ${w1.end}`);
 const w2 = readWindow("2026-10-14", false);
-ok(`a later run reads ${RESTATE_DAYS} days`, w2.start === addDays("2026-10-13", -(RESTATE_DAYS - 1)) && w2.end === "2026-10-13");
+ok("a later run reads from the first day of last month (longer than RESTATE_DAYS)", w2.start === "2026-09-01" && w2.end === "2026-10-13" && restateDays("2026-10-14") > RESTATE_DAYS);
+ok("restateDays: Dec 9 reads Nov 1 through Dec 8 (38 days)", restateDays("2026-12-09") === 38 && readWindow("2026-12-09", false).start === "2026-11-01" && readWindow("2026-12-09", false).end === "2026-12-08");
+ok("restateDays: Jan 3 reads from Dec 1 (33 days)", restateDays("2027-01-03") === 33 && readWindow("2027-01-03", false).start === "2026-12-01");
+ok("the first run is the longer of backfill and last-month", readWindow("2026-12-09", true).start === addDays("2026-12-08", -(BACKFILL_DAYS - 1)) && readWindow("2026-03-31", true).start === addDays("2026-03-30", -(BACKFILL_DAYS - 1)));
+ok("the 1st of a month still restates to last month's first", readWindow("2026-12-01", false).start === "2026-11-01" && restateDays("2026-12-01") === 30);
 ok("today itself is never in the window", ![w1, w2].some((w) => w.end >= "2026-10-14"));
 ok("--days is honoured", readWindow("2026-10-14", false, 30).start === "2026-09-14");
 ok("--days is bounded", readWindow("2026-10-14", false, 100000).start === addDays("2026-10-13", -399) && readWindow("2026-10-14", false, 0).start === "2026-10-13");
@@ -118,6 +122,22 @@ section("4b. A conversion has two dates, and both are stored");
 ok("the query asks for conversions by the day they happened", /metrics\.conversions_by_conversion_date/.test(DAILY_GAQL));
 ok("the fallback query is the same read without that column and nothing else removed",
   !/conversions_by_conversion_date/.test(DAILY_GAQL_CLICK_DATE_ONLY) && ["metrics.impressions", "metrics.clicks", "metrics.cost_micros", "metrics.conversions", "segments.date", "campaign.id"].every((m) => DAILY_GAQL_CLICK_DATE_ONLY.includes(m)) && /campaign\.status != 'REMOVED'/.test(DAILY_GAQL_CLICK_DATE_ONLY));
+ok("the query asks for conversion value by click date and by conversion date", /metrics\.conversions_value,/.test(DAILY_GAQL) && /metrics\.conversions_value_by_conversion_date/.test(DAILY_GAQL));
+ok("the fallback query drops BOTH by-conversion-date columns and keeps conversions_value",
+  !/by_conversion_date/.test(DAILY_GAQL_CLICK_DATE_ONLY) && /metrics\.conversions_value\b/.test(DAILY_GAQL_CLICK_DATE_ONLY) && !/,\s*FROM/.test(DAILY_GAQL_CLICK_DATE_ONLY));
+{
+  const v = buildDailyRows([
+    api("1", "2026-10-01", { impressions: 5, clicks: 1, cost_micros: 1, conversions: 1, conversions_value: 250.5, conversions_value_by_conversion_date: 0 }),
+    api("1", "2026-10-01", { impressions: 5, clicks: 1, cost_micros: 1, conversions: 1, conversions_value: 49.5, conversions_value_by_conversion_date: 10 }),
+    api("2", "2026-10-02", { impressions: 5, clicks: 1, cost_micros: 1, conversions: 0, conversions_value: 0, conversions_value_by_conversion_date: 0 }),
+  ]);
+  ok("conversion value is summed for a repeated campaign-day", v[0]!.conversionValue === 300 && v[0]!.conversionValueByConvDate === 10);
+  ok("a value of nought is kept where the account valued something in the window", v[1]!.conversionValue === 0);
+  const none = buildDailyRows([api("1", "2026-10-01", { impressions: 5, clicks: 1, cost_micros: 1, conversions: 0, conversions_value: 0, conversions_value_by_conversion_date: 0 })]);
+  ok("no value anywhere in the window stores null, not nought", none[0]!.conversionValue === null && none[0]!.conversionValueByConvDate === null);
+  const unread = buildDailyRows([api("1", "2026-10-01", { impressions: 5, clicks: 1, cost_micros: 1, conversions: 1 })]);
+  ok("a read that did not ask for value stores it as unanswered", unread[0]!.conversionValue === null && unread[0]!.conversionValueByConvDate === null);
+}
 // THE DPG SHAPE: clicks every day, the click-day column reads nought on the newest days because the conversions are credited back
 // to earlier clicks, and the conversion-day column shows them arriving.
 const late = buildDailyRows([
@@ -143,7 +163,7 @@ ok("a conversion that arrives on a day with no click still makes a row", buildDa
   api("1", "2026-10-02", { impressions: 9, clicks: 3, cost_micros: 1, conversions: 1, conversions_by_conversion_date: 0 }),
 ]).some((r) => r.date === "2026-10-01" && r.clicks === 0 && r.conversionsByConvDate === 2));
 ok("the job retries without the column if the platform refuses it, and says so", /DAILY_GAQL_CLICK_DATE_ONLY/.test(codeOnly(read("ads-daily-metrics.ts"))) && /conversions by conversion date not read/.test(read("ads-daily-metrics.ts")));
-ok("the store writes the column (INSERT and the upsert)", /conversions_by_conv_date, synced_at/.test(read("ads/daily-metrics.ts")) && /conversions_by_conv_date = EXCLUDED\.conversions_by_conv_date/.test(read("ads/daily-metrics.ts")));
+ok("the store writes the column (INSERT and the upsert)", /conversions_by_conv_date, conversion_value, conversion_value_by_conv_date, synced_at/.test(read("ads/daily-metrics.ts")) && /conversions_by_conv_date = EXCLUDED\.conversions_by_conv_date/.test(read("ads/daily-metrics.ts")) && /conversion_value_by_conv_date = EXCLUDED\.conversion_value_by_conv_date/.test(read("ads/daily-metrics.ts")));
 
 // ── 5. Coverage ──────────────────────────────────────────────────────────────
 section("5. Coverage: a gap restarts the span");
@@ -207,7 +227,7 @@ async function storeSection(url: string) {
     ok("the tables are created, twice, without error", true);
     const ACCT = "1112223334";
     const win = { start: "2026-10-01", end: "2026-10-05" };
-    const mk = (id: string, date: string, imp: number, conv: number | null): DailyRow => ({ campaignId: id, campaignName: `C${id}`, date, impressions: imp, clicks: Math.round(imp / 10), costMicros: imp * 1000, conversions: conv, conversionsByConvDate: conv == null ? null : conv + 1 });
+    const mk = (id: string, date: string, imp: number, conv: number | null): DailyRow => ({ campaignId: id, campaignName: `C${id}`, date, impressions: imp, clicks: Math.round(imp / 10), costMicros: imp * 1000, conversions: conv, conversionsByConvDate: conv == null ? null : conv + 1, conversionValue: conv == null ? null : conv * 100, conversionValueByConvDate: conv == null ? null : conv * 100 + 1 });
     const first = [mk("1", "2026-10-01", 1000, 2), mk("1", "2026-10-02", 900, null), mk("2", "2026-10-01", 50, 0)];
     const cov = await storeDaily(c, "CL", ACCT, first, win, "first");
     ok("the first store covers its window", cov.coveredFrom === "2026-10-01" && !cov.restarted);
