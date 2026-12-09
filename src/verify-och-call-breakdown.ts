@@ -47,6 +47,10 @@ if (!url) {
     await c.query(`INSERT INTO clients (id, name) VALUES ('och', 'Ohio Community Health')`);
     await c.query(`CREATE TABLE web_inquiries (id TEXT PRIMARY KEY, client_slug TEXT NOT NULL, submitted_at TIMESTAMPTZ NOT NULL, call_status TEXT, call_menu_key TEXT, call_menu_path TEXT)`);
     await c.query(`INSERT INTO web_inquiries (id, client_slug, submitted_at, call_status, call_menu_key) VALUES ('w1', 'ohio-community-health', '2026-11-03T15:00:00Z', 'answered', '1'), ('w2', 'ohio-community-health', '2026-11-04T15:00:00Z', 'hangup', NULL)`);
+    await c.query(`CREATE TABLE seo_clarity_account_days (client_id TEXT NOT NULL, day TEXT NOT NULL, human_sessions INT, bot_sessions INT)`);
+    await c.query(`INSERT INTO seo_clarity_account_days VALUES ('och', '2026-11-02', 40, 3), ('och', '2026-10-31', 9, 0)`);
+    await c.query(`CREATE TABLE seo_clarity_days (client_id TEXT NOT NULL, page_path TEXT NOT NULL, day TEXT NOT NULL, sessions INT, scroll_depth_avg DOUBLE PRECISION, engagement_seconds DOUBLE PRECISION, dead_click_pct DOUBLE PRECISION, rage_click_pct DOUBLE PRECISION, quickback_pct DOUBLE PRECISION)`);
+    await c.query(`INSERT INTO seo_clarity_days VALUES ('och', '/', '2026-11-02', 10, 40, 30, 10, 0, 20), ('och', '/', '2026-11-03', 30, 60, 50, 2, 0, 10), ('other-client', '/', '2026-11-03', 99, 1, 1, 1, 1, 1)`);
     const rows: [string | null, string, number, string | null, string | null, string][] = [
       // label, status, talk, direction, called_at (UTC)
       ["Treatment Center", "answered", 120, "inbound", "caller-a", "2026-11-03T15:00:00Z"],
@@ -82,6 +86,8 @@ if (!url) {
       const lines = block("phone menu key");
       assert.ok(lines.includes("  1 | 1 | 0") && lines.includes("  (not sent) | 1 | 0"), lines.join("/"));
     });
+    await check("real SQL: Clarity days are this client's month only", () => assert.deepEqual(block("Clarity site visits by day"), ["  2026-11-02 | 40 | 3"]));
+    await check("real SQL: Clarity page figures are weighted by sessions", () => assert.deepEqual(block("Clarity by page"), ["  / | 40 | 55.0 | 45 | 4.0 | 0.0 | 12.5"]));
     await check("real SQL: no caller hash appears in the output", () => assert.ok(!out.some((l) => /caller-/.test(l))));
   } finally {
     await c.query(`DROP SCHEMA ${schema} CASCADE`).catch(() => {});
