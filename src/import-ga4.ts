@@ -5,6 +5,7 @@ import pg from "pg";
 import { runDashboardSync, type SyncEntry, type ChannelMetricRow } from "./emit.js";
 import { monthSnapshot } from "./dates.js";
 import { evidencedMetric } from "./metric-evidence.js";
+import { dayReportBody, dayWindow, ensurePropertyDayTables, propertyDays, recordPropertyDayFailure, storePropertyDays } from "./ga4/property-days.js";
 import { channelRows, channelSince, DEFAULT_CHANNEL_MONTHS } from "./ga4/channel-rows.js";
 
 /**
@@ -156,6 +157,17 @@ async function runReport(token: string, propertyId: string, since: string, metri
   return res.json();
 }
 
+/** Whole-property sessions by day (R168): one report, date x sessions, explicit range, no filter. */
+async function runDayReport(token: string, propertyId: string, window: { start: string; end: string }): Promise<any> {
+  const res = await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${propertyId}:runReport`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(dayReportBody(window)),
+  });
+  if (!res.ok) throw new Error(`GA4 runReport ${propertyId} (sessions by day) → ${res.status} ${(await res.text()).slice(0, 150)}`);
+  return res.json();
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const databaseUrl = process.env.DATABASE_URL?.trim();
@@ -189,6 +201,23 @@ async function main() {
   const chanSince = channelSince(args.channelMonths, args.since, new Date());
   if (!chanSince) console.log("  (per-channel breakdown off: --channel-months=0)");
   const denied: string[] = [];
+  // Sessions by day (R168). Its own connection and tables; a failure here is a note, never fatal to the monthly import.
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const dayWin = dayWindow(todayUtc);
+  const dayNotes: string[] = [];
+  let dayDb: pg.Client | null = null;
+  let knownClients = new Set<string>();
+  try {
+    dayDb = new pg.Client({ connectionString: databaseUrl });
+    await dayDb.connect();
+    const { rows } = await dayDb.query<{ id: string }>(`SELECT id FROM clients`);
+    knownClients = new Set(rows.map((r) => r.id));
+    if (!args.dryRun) await ensurePropertyDayTables(dayDb);
+  } catch (e) {
+    dayNotes.push(`sessions by day skipped for every property: ${(e instanceof Error ? e.message : String(e)).slice(0, 150)}`);
+    await dayDb?.end().catch(() => {});
+    dayDb = null;
+  }
   for (const [slug, propertyId] of Object.entries(map)) {
     // GA4 renamed "conversions" → "keyEvents". Ask for keyEvents first (current
     // properties), fall back to conversions (older ones) on a 400. Always pull
@@ -276,6 +305,26 @@ async function main() {
           : ""),
     );
 
+    // ── Whole-property sessions by day, first of last month to yesterday ──────
+    if (dayDb) {
+      if (!knownClients.has(slug)) {
+        dayNotes.push(`${label(slug)} — sessions by day skipped: "${slug}" is not a client id in the clients table`);
+      } else try {
+        const outcome = propertyDays(await runDayReport(token, propertyId, dayWin), dayWin);
+        if (!outcome.ok) throw new Error(outcome.refused);
+        const line = `${outcome.rows.length} day(s) ${dayWin.start} to ${dayWin.end}, ${outcome.rows.reduce((a, r) => a + r.sessions, 0)} sessions`;
+        if (args.dryRun) console.log(`    ↳ sessions by day: ${line} (dry run, nothing written)`);
+        else {
+          const cov = await storePropertyDays(dayDb, slug, outcome.rows, dayWin, line);
+          console.log(`    ↳ sessions by day: ${line}${cov.restarted ? ` (coverage restarted at ${cov.coveredFrom})` : ""}`);
+        }
+      } catch (e) {
+        const msg = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+        dayNotes.push(`${label(slug)} — sessions by day FAILED, the monthly totals still import: ${msg}`);
+        if (!args.dryRun) await recordPropertyDayFailure(dayDb, slug, todayUtc, msg).catch(() => {});
+      }
+    }
+
     // ── The same months, split by where the traffic came from ──────────────
     //
     // A SECOND call, and never a re-derivation of the one above. GA4's totals
@@ -331,6 +380,12 @@ async function main() {
     console.error(`\nFix: add ${serviceAccount().client_email} as a Viewer on each`);
     console.error(`(GA4 → Admin → Property access management → +). Everything else imported fine.`);
   };
+
+  await dayDb?.end().catch(() => {});
+  if (dayNotes.length) {
+    console.error(`\n${dayNotes.length} note(s) about sessions by day (the monthly import is unaffected):`);
+    for (const n of dayNotes) console.error(`  ${n}`);
+  }
 
   if (!syncs.length) {
     // No rows can mean "no data in range" (fine) or "every property was denied"
