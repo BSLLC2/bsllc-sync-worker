@@ -669,6 +669,26 @@ export function findReportTotalPreferred(report: QboReport, groupNames: string[]
  *  "TotalEquity" on a Balance Sheet) — case-insensitive since Intuit isn't
  *  perfectly consistent about it. Returns the last (total) column parsed as
  *  a number, or null if that row never shows up for this report/date range. */
+/** The amount of the first data row whose account name matches, in dollars. Null when the report has no such row (never zero). */
+export function findReportRowAmount(report: QboReport, nameMatch: RegExp): number | null {
+  let found: number | null = null;
+  const walk = (rows?: QboReportRow[]) => {
+    if (found != null || !rows) return;
+    for (const row of rows) {
+      if (found != null) return;
+      const label = row.ColData?.[0]?.value;
+      if (row.type === "Data" && label && nameMatch.test(label)) {
+        const raw = row.ColData?.at(-1)?.value;
+        const n = raw == null || raw === "" ? NaN : Number(raw);
+        if (Number.isFinite(n)) { found = n; return; }
+      }
+      walk(row.Rows?.Row);
+    }
+  };
+  walk(report.Rows?.Row);
+  return found;
+}
+
 export function findReportTotal(report: QboReport, groupNames: string[]): number | null {
   const wanted = new Set(groupNames.map((g) => g.toLowerCase()));
   let found: number | null = null;
