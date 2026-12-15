@@ -62,12 +62,16 @@ try {
   console.log(`Not answered 60s+ (${notAns.length}) by ring time: ${count(notAns)}`);
   const status = new Map<string, number>(); for (const r of notAns) status.set(r.status ?? "(none)", (status.get(r.status ?? "(none)") ?? 0) + 1);
   console.log(`Not answered 60s+ by status: ${Array.from(status.entries()).map(([k, v]) => `${k}: ${v}`).join(" | ")}`);
-  const short = lead.filter((r) => !answered(r) && r.ring != null && r.ring < 10).length;
-  console.log(`New callers left after dropping unanswered calls that rang under 10 seconds: ${lead.length - short} calls`);
+  const short = lead.filter((r) => r.status !== "answered" && r.ring != null && r.ring < 10).length;
+  const missed = lead.filter((r) => r.status !== "answered");
+  console.log(`Never picked up (${missed.length}) by ring time: ${count(missed)}`);
+  console.log(`New callers left after dropping never-picked-up calls that rang under 10 seconds: ${lead.length - short} calls`);
   const bySrc = new Map<string, Row[]>(); for (const r of lead) bySrc.set(r.label!.trim(), [...(bySrc.get(r.label!.trim()) ?? []), r]);
   for (const [k, list] of Array.from(bySrc.entries()).sort((a, b) => b[1].length - a[1].length)) {
     const na = list.filter((r) => !answered(r));
-    console.log(`  ${k}: ${list.length} calls, ${list.length - na.length} answered 60s+; not answered by ring time: ${count(na)}`);
+    const brief = list.filter((r) => r.status === "answered" && !answered(r)).length;
+    const shortHang = na.filter((r) => r.ring != null && r.ring < 10 && r.status !== "answered").length;
+    console.log(`  ${k}: ${list.length} calls, ${list.length - na.length} answered 60s+, ${brief} picked up under 60s; left after dropping unanswered under-10-second rings: ${list.length - shortHang}; not answered by ring time: ${count(na)}`);
   }
 } finally {
   await c.end();
