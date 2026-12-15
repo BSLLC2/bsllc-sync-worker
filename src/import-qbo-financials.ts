@@ -2,7 +2,7 @@
 import "dotenv/config";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { QboClient, findReportTotal, findReportTotalPreferred, type QboReport, type QboReportRow } from "./qbo.js";
+import { QboClient, findReportTotal, findReportTotalPreferred, findReportRowAmount, type QboReport, type QboReportRow } from "./qbo.js";
 
 /**
  * Financials tab (Phase 1 actuals): pulls P&L (month-to-date, quarter-to-date,
@@ -46,6 +46,8 @@ function pnlSummary(report: QboReport) {
     otherIncomeCents: toCents(findReportTotal(report, ["OtherIncome"])),
     otherExpensesCents: toCents(findReportTotal(report, ["OtherExpenses"])),
     netOtherIncomeCents: toCents(findReportTotal(report, ["NetOtherIncome"])),
+    // The "unrealized gain on investment" line in Other Income: not taxable, so the OS shows taxable profit without it. Null when the report has no such line.
+    unrealizedGainCents: toCents(findReportRowAmount(report, /unrealized/i)),
   };
 }
 // QBO's own row-grouping is inconsistent between sections: the Assets
