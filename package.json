@@ -295,7 +295,8 @@
     "hightec-aeo-probe": "tsx src/hightec-aeo-probe.ts",
     "hightec-local-probe": "tsx src/hightec-local-probe.ts",
     "seo-growth-probe": "tsx src/seo-growth-probe.ts",
-    "och-lead-ring-bands": "tsx src/och-lead-ring-bands.ts"
+    "och-lead-ring-bands": "tsx src/och-lead-ring-bands.ts",
+    "och-regular-callers": "tsx src/och-regular-callers.ts"
   },
   "dependencies": {
     "@types/web-push": "^3.6.4",
