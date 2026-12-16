@@ -91,7 +91,7 @@ jobs:
           HUBSPOT_TOKEN_TABLESPOON: ${{ secrets.HUBSPOT_TOKEN_TABLESPOON }}
         run: |
           case "$SCRIPT" in
-            och-lead-ring-bands|monitor-freshness|dump-client-metrics|debug-september-coverage|debug-client-cltv|debug-data-health|debug-all-clients-gap-status|sync-slack-users) ;;
+            och-lead-ring-bands|och-regular-callers|monitor-freshness|dump-client-metrics|debug-september-coverage|debug-client-cltv|debug-data-health|debug-all-clients-gap-status|sync-slack-users) ;;
             ads-audit|verify-ads-findings) ;;
             ads-findings|ads-apply-approved) EXTRA_ARGS="$EXTRA_ARGS --dry-run" ;;
             import-*|oneoff-*|audit-and-repair) EXTRA_ARGS="$EXTRA_ARGS --dry-run" ;;
