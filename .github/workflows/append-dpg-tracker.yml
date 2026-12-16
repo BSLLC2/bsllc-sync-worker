@@ -1,0 +1,74 @@
+name: Append DPG leads to the tracker
+
+# Adds Diesel Power Group's new leads (one row per person, from the OS's own lead log) to the
+# "Lead to Closed-Won" Google Sheet so nobody copies them by hand. Owner sign-off 2026-12-16.
+# It writes ONLY the lead columns (phone, name, email, first/last contact, touches, Month, Type,
+# first-touch source, Ad click), by header name, below the last used row. Never the won/lost
+# columns, the formula columns or the summary block. A lead already in the sheet (phone, then
+# email) is skipped, so a re-run adds nothing.
+#
+# One-time setup, owner: share the sheet with the service account's email as EDITOR
+# (`npm run show-service-account-email` prints it). It was Viewer for the read job.
+# Runs before import-dpg-tracker (08:20) so the same morning's read sees the new rows.
+on:
+  schedule:
+    - cron: "10 8 * * *" # 08:10 UTC daily
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print counts only, write nothing (true/false)."
+        required: false
+        default: "false"
+      from:
+        description: "Backfill from this day, YYYY-MM-DD (blank: since the newest Month already in the sheet)."
+        required: false
+        default: ""
+
+concurrency:
+  group: append-dpg-tracker
+  cancel-in-progress: false
+
+jobs:
+  append:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the worker
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Append the new leads
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DPG_TRACKER_SHEET_ID: ${{ vars.DPG_TRACKER_SHEET_ID }}
+          DPG_TRACKER_TAB_GID: ${{ vars.DPG_TRACKER_TAB_GID }}
+          DPG_TRACKER_TAB: ${{ vars.DPG_TRACKER_TAB }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FROM_DAY: ${{ inputs.from }}
+        run: |
+          ARGS=""
+          if [ "$DRY_RUN" = "true" ]; then ARGS="--dry-run"; fi
+          if [ -n "$FROM_DAY" ]; then ARGS="$ARGS --from=$FROM_DAY"; fi
+          set -o pipefail
+          npm run append-dpg-tracker -- $ARGS 2>&1 | tee run.log
+
+      - name: Summary line
+        id: summary
+        if: always()
+        run: |
+          LINE="$(grep '^DPG-APPEND ' run.log | tail -1 | cut -c1-290)"
+          echo "summary=${LINE}" >> "$GITHUB_OUTPUT"
+
+      - name: Heartbeat
+        if: always()
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          NOTE: ${{ steps.summary.outputs.summary }}
+        run: npm run heartbeat -- --job=dpg_tracker_append --status=${{ job.status }} --log=run.log --note="$NOTE"
