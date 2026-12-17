@@ -7,7 +7,7 @@
 export interface SeenLocation { signIn: string; id: string; title: string; website: string | null }
 export interface MatchClient { id: string; name: string; status: string; seoDomain: string | null; current: string | null }
 export type MatchAction = "set" | "same" | "ambiguous" | "none";
-export interface MatchResult { client: MatchClient; action: MatchAction; by: "website" | "name" | "person" | null; location: SeenLocation | null; candidates: SeenLocation[] }
+export interface MatchResult { client: MatchClient; action: MatchAction; by: "website" | "name" | "person" | "kept" | null; location: SeenLocation | null; candidates: SeenLocation[] }
 
 /** "https://www.Example.com/path" → "example.com". */
 export function hostOf(u: string | null | undefined): string | null {
@@ -40,6 +40,9 @@ export function matchLocations(clients: MatchClient[], seen: SeenLocation[]): Ma
   const out: MatchResult[] = [];
   for (const client of clients) {
     if (client.status === "churned") continue;
+    // A stored id that a sign-in sees is kept: it may be a person's pick. Only an id nobody sees is replaced.
+    const kept = byId.get(bareId(client.current) ?? "");
+    if (kept) { out.push({ client, action: "same", by: "kept", location: kept, candidates: [] }); continue; }
     const host = hostOf(client.seoDomain);
     const web = host ? locs.filter((l) => hostOf(l.website) === host) : [];
     const key = nameKey(client.name);
