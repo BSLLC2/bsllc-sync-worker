@@ -7,7 +7,7 @@
 export interface SeenLocation { signIn: string; id: string; title: string; website: string | null }
 export interface MatchClient { id: string; name: string; status: string; seoDomain: string | null; current: string | null }
 export type MatchAction = "set" | "same" | "ambiguous" | "none";
-export interface MatchResult { client: MatchClient; action: MatchAction; by: "website" | "name" | null; location: SeenLocation | null; candidates: SeenLocation[] }
+export interface MatchResult { client: MatchClient; action: MatchAction; by: "website" | "name" | "person" | null; location: SeenLocation | null; candidates: SeenLocation[] }
 
 /** "https://www.Example.com/path" → "example.com". */
 export function hostOf(u: string | null | undefined): string | null {
@@ -58,4 +58,25 @@ export function matchLocations(clients: MatchClient[], seen: SeenLocation[]): Ma
     else out.push({ client, action: candidates.length ? "ambiguous" : "none", by: null, location: null, candidates });
   }
   return out;
+}
+
+/**
+ * A person's pick ("LBL Law=3997187395371895252"): a client whose profile carries another name.
+ * Applied only when a sign-in sees that location and the client is not churned; returns why not otherwise.
+ */
+export function applyPick(results: MatchResult[], clients: MatchClient[], seen: SeenLocation[], pick: string): string | null {
+  const m = pick.match(/^(.+?)\s*=\s*(?:locations\/)?(\d{5,})$/);
+  if (!m) return `"${pick}" is not "client name=location id".`;
+  const who = m[1]!.trim().toLowerCase();
+  const client = clients.find((c) => c.id.toLowerCase() === who || c.name.toLowerCase() === who);
+  if (!client) return `No client is named "${m[1]!.trim()}".`;
+  if (client.status === "churned") return `${client.name} is churned: not touched.`;
+  const loc = seen.find((l) => l.id === m[2]);
+  if (!loc) return `No sign-in sees location ${m[2]}.`;
+  const taken = results.find((r) => r.location?.id === loc.id && r.client.id !== client.id);
+  if (taken) return `Location ${loc.id} is already matched to ${taken.client.name}.`;
+  const row: MatchResult = { client, action: bareId(client.current) === loc.id ? "same" : "set", by: "person", location: loc, candidates: [] };
+  const i = results.findIndex((r) => r.client.id === client.id);
+  if (i >= 0) results[i] = row; else results.push(row);
+  return null;
 }
