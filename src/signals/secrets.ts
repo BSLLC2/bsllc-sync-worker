@@ -81,7 +81,8 @@ function jsonProblem(raw: string): string {
 
 export interface GbpClient { clientId: string; clientSecret: string }
 export function gbpOAuthClient(env: Env = process.env): GbpClient | null {
-  const raw = clean(env[SECRET_NAMES.gbpClient]);
+  // A pasted id often carries a trailing line break; none belongs in these JSON secrets.
+  const raw = clean(env[SECRET_NAMES.gbpClient])?.replace(/[\r\n]+/g, "") || null;
   if (!raw) return null;
   let j: unknown;
   try { j = JSON.parse(raw); } catch { throw new Error(`${SECRET_NAMES.gbpClient} is not valid JSON.${jsonProblem(raw)}`); }
@@ -94,7 +95,7 @@ export function gbpOAuthClient(env: Env = process.env): GbpClient | null {
 
 function slugMap(name: string, env: Env): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>();
-  const raw = clean(env[name]);
+  const raw = clean(env[name])?.replace(/[\r\n]+/g, "") || null;
   if (!raw) return out;
   let j: unknown;
   try { j = JSON.parse(raw); } catch { throw new Error(`${name} is not valid JSON.${jsonProblem(raw)}`); }
