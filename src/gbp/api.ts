@@ -134,3 +134,24 @@ export function parseKeywords(json: unknown, month: string): KeywordParse {
   }
   return { rows, next: text(top.nextPageToken, 500), skipped };
 }
+
+/**
+ * On a 404, which profiles can this sign-in see? Account and location names and ids only, for the log.
+ * Needs the My Business Account Management and Business Information APIs; a refusal is reported as such.
+ */
+export async function visibleLocations(f: FetchLike, token: string): Promise<string> {
+  const lines: string[] = [];
+  try {
+    const acc = (await getJson(f, "https://mybusinessaccountmanagement.googleapis.com/v1/accounts?pageSize=20", bearer(token), "Business Profile accounts")) as { accounts?: { name?: string; accountName?: string; type?: string }[] };
+    for (const a of acc.accounts ?? []) {
+      lines.push(`account ${a.name} (${a.accountName}, ${a.type})`);
+      try {
+        const loc = (await getJson(f, `https://mybusinessbusinessinformation.googleapis.com/v1/${a.name}/locations?readMask=name,title&pageSize=100`, bearer(token), "Business Profile locations")) as { locations?: { name?: string; title?: string }[] };
+        for (const l of loc.locations ?? []) lines.push(`  ${l.name} ${l.title}`);
+        if (!loc.locations?.length) lines.push("  no locations");
+      } catch (e) { lines.push(`  could not list locations: ${e instanceof HttpError ? `${e.status} ${e.body.replace(/\s+/g, " ").slice(0, 200)}` : String(e)}`); }
+    }
+    if (!acc.accounts?.length) lines.push("this sign-in sees no Business Profile accounts");
+  } catch (e) { lines.push(`could not list accounts: ${e instanceof HttpError ? `${e.status} ${e.body.replace(/\s+/g, " ").slice(0, 200)}` : String(e)}`); }
+  return lines.join("\n");
+}

@@ -11,7 +11,7 @@ import type { FetchLike } from "../page-behaviour/types.js";
 import { SECRET_NAMES } from "../signals/secrets.js";
 import type { GbpClient } from "../signals/secrets.js";
 import { signalRun, sleep, ymd, type SignalRunOut } from "../signals/common.js";
-import { TokenRefused, exchangeRefreshToken, fetchDaily, fetchKeywords, parseDaily, parseKeywords } from "./api.js";
+import { TokenRefused, exchangeRefreshToken, fetchDaily, fetchKeywords, parseDaily, parseKeywords, visibleLocations } from "./api.js";
 import {
   GBP_END_LAG_DAYS, GBP_KEYWORDS_PER_MONTH, GBP_KEYWORD_MAX_PAGES, GBP_KEYWORD_MONTHS, GBP_LOCATION_ID_RE, GBP_WINDOW_DAYS,
   type GbpDayRow, type GbpKeywordRow,
@@ -114,6 +114,7 @@ export async function readGbpClient(ctx: GbpCtx, deps: GbpDeps): Promise<GbpResu
     // Google's own reason (its error JSON holds a code, message and reason, never the token).
     const google = e instanceof HttpError ? ` Google said: ${googleReason(e.body)}` : "";
     if (google) console.log(`${ctx.name}: daily read ${status}.${google}`);
+    if (status === 404) console.log(`${ctx.name}: what this sign-in can see:\n${await visibleLocations(deps.fetch, token)}`);
     if (status === 403) out.run = signalRun("gbp", "error", `Google refused the read for this location. ${API_PROSE}${google}`);
     else if (status === 404) out.run = signalRun("gbp", "error", `Google does not know this location id for the authorising account. Check the id recorded for the account.${google}`);
     else if (status === 429) out.run = signalRun("gbp", "capped", `Google's limit was reached before anything was read. A new Google Cloud project has a limit of zero until Business Profile access is approved. ${API_PROSE}`, { capped: true });
