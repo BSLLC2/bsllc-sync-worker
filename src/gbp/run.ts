@@ -82,9 +82,13 @@ export async function readGbpClient(ctx: GbpCtx, deps: GbpDeps): Promise<GbpResu
     out.run = signalRun("gbp", "no_key", `${SECRET_NAMES.gbpClient} is not set on the worker, so no Business Profile count was read. Add the Google Cloud OAuth client as a repository secret by that name.`);
     return out;
   }
-  const refresh = deps.refreshTokens.get(ctx.slug);
-  if (!refresh) {
-    out.run = signalRun("gbp", "no_token", `${SECRET_NAMES.gbpTokens} has no entry for "${ctx.slug}", so no Business Profile count was read for ${ctx.name}. Authorise the profile once and add its refresh token under that name.`);
+  // The client's own sign-in first, then every shared sign-in ("@name" entries): one Google login that
+  // manages many profiles. A shared sign-in that does not hold this location answers 404 or 403; try the next.
+  const own = deps.refreshTokens.get(ctx.slug);
+  const shared = [...deps.refreshTokens].filter(([k, v]) => k.startsWith("@") && v !== own).map(([who, refresh]) => ({ who, refresh }));
+  const candidates = [...(own ? [{ who: ctx.slug, refresh: own }] : []), ...shared];
+  if (!candidates.length) {
+    out.run = signalRun("gbp", "no_token", `${SECRET_NAMES.gbpTokens} has no entry for "${ctx.slug}" and no shared sign-in, so no Business Profile count was read for ${ctx.name}. Authorise the profile once and add its refresh token under that name.`);
     return out;
   }
   const end = ymd(addDays(deps.now, -GBP_END_LAG_DAYS));
@@ -92,30 +96,48 @@ export async function readGbpClient(ctx: GbpCtx, deps: GbpDeps): Promise<GbpResu
   const months = keywordMonths(deps.now, ctx.storedMonths);
   out.plan = { start, end, months };
 
-  let token: string;
-  try { token = await exchangeRefreshToken(deps.fetch, deps.oauthClient, refresh); } catch (e) {
-    if (e instanceof TokenRefused) out.run = signalRun("gbp", "no_token", `${e.message} Authorise ${ctx.name}'s profile again and replace its entry in ${SECRET_NAMES.gbpTokens}.`);
-    else out.run = signalRun("gbp", "error", `Could not get a Google access token: ${say(e)}`);
-    return out;
-  }
-  if (deps.dryRun) {
-    out.run = signalRun("gbp", "ok", `Dry run: the authorisation works. Would read ${GBP_WINDOW_DAYS} days of counts and ${months.length} month${months.length === 1 ? "" : "s"} of search terms.`);
-    return out;
-  }
-
   // Daily counts: the part the dashboard reads first. A failure here is the run's failure.
+  let token = "";
   let unknownMetrics: string[] = [];
-  try {
-    const parsed = parseDaily(await fetchDaily(deps.fetch, token, locationId, start, end));
-    out.daily = parsed.rows;
-    unknownMetrics = parsed.unknownMetrics;
-  } catch (e) {
-    const status = e instanceof HttpError ? e.status : null;
+  let lastErr: unknown = null;
+  let read = false;
+  for (let i = 0; i < candidates.length && !read; i++) {
+    const cand = candidates[i]!;
+    let t: string;
+    try { t = await exchangeRefreshToken(deps.fetch, deps.oauthClient, cand.refresh); } catch (e) { lastErr = e; continue; }
+    if (deps.dryRun) {
+      out.run = signalRun("gbp", "ok", `Dry run: the authorisation works. Would read ${GBP_WINDOW_DAYS} days of counts and ${months.length} month${months.length === 1 ? "" : "s"} of search terms.`);
+      return out;
+    }
+    try {
+      const parsed = parseDaily(await fetchDaily(deps.fetch, t, locationId, start, end));
+      out.daily = parsed.rows;
+      unknownMetrics = parsed.unknownMetrics;
+      token = t;
+      read = true;
+    } catch (e) {
+      lastErr = e;
+      const st = e instanceof HttpError ? e.status : null;
+      if (st !== 404 && st !== 403) break;
+    }
+  }
+  if (!read) {
+    const e = lastErr;
+    if (e instanceof TokenRefused) {
+      out.run = signalRun("gbp", "no_token", `${e.message} Authorise ${ctx.name}'s profile again and replace its entry in ${SECRET_NAMES.gbpTokens}.`);
+      return out;
+    }
+    if (!(e instanceof HttpError)) {
+      out.run = signalRun("gbp", "error", e instanceof Error && /token/i.test(e.message) ? `Could not get a Google access token: ${say(e)}` : say(e));
+      return out;
+    }
+    const status = e.status;
     // Google's own reason (its error JSON holds a code, message and reason, never the token).
-    const google = e instanceof HttpError ? ` Google said: ${googleReason(e.body)}` : "";
-    if (google) console.log(`${ctx.name}: daily read ${status}.${google}`);
-    if (status === 403) out.run = signalRun("gbp", "error", `Google refused the read for this location. ${API_PROSE}${google}`);
-    else if (status === 404) out.run = signalRun("gbp", "error", `Google does not know this location id for the authorising account. Check the id recorded for the account.${google}`);
+    const google = ` Google said: ${googleReason(e.body)}`;
+    console.log(`${ctx.name}: daily read ${status}.${google}`);
+    const tried = candidates.length > 1 ? ` (${candidates.length} sign-ins tried)` : "";
+    if (status === 403) out.run = signalRun("gbp", "error", `Google refused the read for this location${tried}. ${API_PROSE}${google}`);
+    else if (status === 404) out.run = signalRun("gbp", "error", `Google does not know this location id for the authorising account${tried}. Check the id recorded for the account.${google}`);
     else if (status === 429) out.run = signalRun("gbp", "capped", `Google's limit was reached before anything was read. A new Google Cloud project has a limit of zero until Business Profile access is approved. ${API_PROSE}`, { capped: true });
     else out.run = signalRun("gbp", "error", say(e));
     return out;

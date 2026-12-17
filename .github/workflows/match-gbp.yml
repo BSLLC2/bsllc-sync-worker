@@ -1,0 +1,37 @@
+name: Match Business Profile locations to clients
+
+# Lists every Business Profile location each sign-in in GBP_TOKENS_JSON can see and matches it to an OS
+# client (website, then exact name). Dry run by default: prints the table. apply=true records the
+# matched location ids in connector_mappings. Churned clients are never touched.
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Record the matched location ids (true/false). False prints the table only."
+        required: false
+        default: "false"
+
+concurrency:
+  group: match-gbp
+  cancel-in-progress: false
+
+jobs:
+  match:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - name: Match
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GBP_OAUTH_CLIENT_JSON: ${{ secrets.GBP_OAUTH_CLIENT_JSON }}
+          GBP_TOKENS_JSON: ${{ secrets.GBP_TOKENS_JSON }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          ARGS=""
+          [ "$APPLY" = "true" ] && ARGS="--apply"
+          npm run match-gbp -- $ARGS
