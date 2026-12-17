@@ -59,9 +59,13 @@ export function parseContainers(json: unknown): ContainerListing[] {
 export async function listContainers(f: FetchLike, token: string, pauseMs: number): Promise<Map<string, ContainerListing>> {
   const out = new Map<string, ContainerListing>();
   const accounts = parseAccounts(await gtmGet(f, token, "accounts", "Tag Manager list accounts", pauseMs));
+  // What the service account sees, for the log: account paths and container ids only.
+  console.log(`Tag Manager: the service account sees ${accounts.length} account${accounts.length === 1 ? "" : "s"}${accounts.length ? ` (${accounts.join(", ")})` : ""}.`);
   for (const a of accounts) {
     if (pauseMs) await sleep(pauseMs);
-    for (const c of parseContainers(await gtmGet(f, token, `${a}/containers`, "Tag Manager list containers", pauseMs))) out.set(c.publicId, c);
+    const got = parseContainers(await gtmGet(f, token, `${a}/containers`, "Tag Manager list containers", pauseMs));
+    console.log(`  ${a}: ${got.length} container${got.length === 1 ? "" : "s"}${got.length ? ` (${got.map((c) => c.publicId).join(", ")})` : ""}`);
+    for (const c of got) out.set(c.publicId, c);
   }
   return out;
 }
