@@ -10,7 +10,7 @@ import "dotenv/config";
 import { appendFileSync } from "node:fs";
 import pg from "pg";
 import { HttpError, getJson, realFetch } from "./page-behaviour/http.js";
-import { gbpOAuthClient, gbpRefreshTokens } from "./signals/secrets.js";
+import { describeGbpTokens, gbpOAuthClient, gbpRefreshTokens } from "./signals/secrets.js";
 import { exchangeRefreshToken } from "./gbp/api.js";
 import { applyPick, matchLocations, type MatchClient, type SeenLocation } from "./gbp-match/match.js";
 
@@ -50,6 +50,7 @@ async function main() {
   if (!url) throw new Error("Missing required env var DATABASE_URL.");
   const oauth = gbpOAuthClient();
   if (!oauth) throw new Error("GBP_OAUTH_CLIENT_JSON is not set.");
+  console.log(describeGbpTokens());
   const tokens = gbpRefreshTokens();
   if (!tokens.size) throw new Error("GBP_TOKENS_JSON has no sign-in.");
 
