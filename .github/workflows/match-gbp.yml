@@ -10,6 +10,10 @@ on:
         description: "Record the matched location ids (true/false). False prints the table only."
         required: false
         default: "false"
+      pick:
+        description: "A person's picks: Client name=location id, separated by ; (optional)."
+        required: false
+        default: ""
 
 concurrency:
   group: match-gbp
@@ -31,7 +35,8 @@ jobs:
           GBP_OAUTH_CLIENT_JSON: ${{ secrets.GBP_OAUTH_CLIENT_JSON }}
           GBP_TOKENS_JSON: ${{ secrets.GBP_TOKENS_JSON }}
           APPLY: ${{ inputs.apply }}
+          PICK: ${{ inputs.pick }}
         run: |
           ARGS=""
           [ "$APPLY" = "true" ] && ARGS="--apply"
-          npm run match-gbp -- $ARGS
+          if [ -n "$PICK" ]; then npm run match-gbp -- $ARGS "--pick=$PICK"; else npm run match-gbp -- $ARGS; fi

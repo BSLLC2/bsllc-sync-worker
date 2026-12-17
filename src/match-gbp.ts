@@ -4,7 +4,7 @@
  * Lists every Business Profile location each saved sign-in (GBP_TOKENS_JSON) can see, matches them to
  * OS clients (website, then exact name), and with --apply records the matched location ids in
  * connector_mappings (source 'gbp'). Churned clients are never touched. Ambiguous and unmatched clients
- * are listed for a person. Read-only toward Google: only GETs and the token exchange.
+ * are listed for a person. --pick="Client name=location id;..." records a person's choice. Read-only toward Google: only GETs and the token exchange.
  */
 import "dotenv/config";
 import { appendFileSync } from "node:fs";
@@ -12,7 +12,7 @@ import pg from "pg";
 import { HttpError, getJson, realFetch } from "./page-behaviour/http.js";
 import { gbpOAuthClient, gbpRefreshTokens } from "./signals/secrets.js";
 import { exchangeRefreshToken } from "./gbp/api.js";
-import { matchLocations, type MatchClient, type SeenLocation } from "./gbp-match/match.js";
+import { applyPick, matchLocations, type MatchClient, type SeenLocation } from "./gbp-match/match.js";
 
 const ACCOUNTS = "https://mybusinessaccountmanagement.googleapis.com/v1/accounts";
 const INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
@@ -75,6 +75,8 @@ async function main() {
          FROM clients c WHERE c.status <> 'churned' ORDER BY c.name`)).rows
       .map((r): MatchClient => ({ id: r.id, name: r.name, status: r.status, seoDomain: r.seo_domain, current: r.current }));
     const results = matchLocations(clients, seen);
+    const picks = (process.argv.find((a) => a.startsWith("--pick="))?.slice(7) ?? "").split(";").map((x) => x.trim()).filter(Boolean);
+    for (const p of picks) { const no = applyPick(results, clients, seen, p); console.log(no ? `Pick refused: ${no}` : `Pick accepted: ${p}`); }
     const lines: string[] = [`${apply ? "" : "(dry run) "}${seen.length} locations seen; ${clients.length} clients`, "", "| Client | Result | Location | Was |", "|---|---|---|---|"];
     let set = 0;
     for (const r of results) {
