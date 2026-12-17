@@ -111,8 +111,11 @@ export async function readGbpClient(ctx: GbpCtx, deps: GbpDeps): Promise<GbpResu
     unknownMetrics = parsed.unknownMetrics;
   } catch (e) {
     const status = e instanceof HttpError ? e.status : null;
-    if (status === 403) out.run = signalRun("gbp", "error", `Google refused the read for this location. ${API_PROSE}`);
-    else if (status === 404) out.run = signalRun("gbp", "error", "Google does not know this location id for the authorising account. Check the id recorded for the account.");
+    // Google's own reason (its error JSON holds a code, message and reason, never the token).
+    const google = e instanceof HttpError ? ` Google said: ${googleReason(e.body)}` : "";
+    if (google) console.log(`${ctx.name}: daily read ${status}.${google}`);
+    if (status === 403) out.run = signalRun("gbp", "error", `Google refused the read for this location. ${API_PROSE}${google}`);
+    else if (status === 404) out.run = signalRun("gbp", "error", `Google does not know this location id for the authorising account. Check the id recorded for the account.${google}`);
     else if (status === 429) out.run = signalRun("gbp", "capped", `Google's limit was reached before anything was read. A new Google Cloud project has a limit of zero until Business Profile access is approved. ${API_PROSE}`, { capped: true });
     else out.run = signalRun("gbp", "error", say(e));
     return out;
@@ -157,4 +160,13 @@ export async function readGbpClient(ctx: GbpCtx, deps: GbpDeps): Promise<GbpResu
   const detail = bits.length ? `${bits.join(". ")}.` : null;
   out.run = signalRun("gbp", cappedTerms || keywordNote ? "capped" : "ok", detail, { rows: out.daily.length, capped: cappedTerms || Boolean(keywordNote), totalFound: days, windowEnd: newest });
   return out;
+}
+
+/** Google's error message and reason, short; falls back to the first 200 characters of the body. */
+export function googleReason(body: string): string {
+  try {
+    const err = (JSON.parse(body) as { error?: { message?: string; status?: string; details?: { reason?: string }[] } }).error;
+    if (err) return [err.status, err.message, err.details?.find((d) => d.reason)?.reason].filter(Boolean).join(" · ").slice(0, 300);
+  } catch { /* not JSON */ }
+  return body.replace(/\s+/g, " ").slice(0, 200);
 }
