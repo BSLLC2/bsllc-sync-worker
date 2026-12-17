@@ -82,18 +82,18 @@ async function main() {
     let set = 0;
     for (const r of results) {
       if (r.action === "none") continue;
-      const loc = r.location ? `${r.location.id} (${r.location.title.slice(0, 50)}, by ${r.by}, ${r.location.signIn})` : r.candidates.map((l) => `${l.id} ${l.title.slice(0, 40)}`).join("; ");
+      const loc = r.location ? `${(r.ids ?? [r.location.id]).join("+")} (${r.location.title.slice(0, 50)}, by ${r.by}, ${r.location.signIn})` : r.candidates.map((l) => `${l.id} ${l.title.slice(0, 40)}`).join("; ");
       lines.push(`| ${r.client.name} | ${r.action} | ${loc} | ${r.client.current ?? "none"} |`);
       if (r.action !== "set" || !apply) continue;
       const note = `Matched by ${r.by} to "${r.location!.title.slice(0, 80)}" via ${r.location!.signIn} (match-gbp ${new Date().toISOString().slice(0, 10)}).`;
-      const upd = await c.query(`UPDATE connector_mappings SET external_id = $2, enabled = true, notes = $3, updated_at = now() WHERE client_id = $1 AND source = 'gbp'`, [r.client.id, r.location!.id, note]);
-      if (!upd.rowCount) await c.query(`INSERT INTO connector_mappings (id, client_id, source, external_id, enabled, notes, created_at, updated_at) VALUES (gen_random_uuid()::text, $1, 'gbp', $2, true, $3, now(), now())`, [r.client.id, r.location!.id, note]);
+      const upd = await c.query(`UPDATE connector_mappings SET external_id = $2, enabled = true, notes = $3, updated_at = now() WHERE client_id = $1 AND source = 'gbp'`, [r.client.id, (r.ids ?? [r.location!.id]).join(","), note]);
+      if (!upd.rowCount) await c.query(`INSERT INTO connector_mappings (id, client_id, source, external_id, enabled, notes, created_at, updated_at) VALUES (gen_random_uuid()::text, $1, 'gbp', $2, true, $3, now(), now())`, [r.client.id, (r.ids ?? [r.location!.id]).join(","), note]);
       set += 1;
     }
     const unmatched = results.filter((r) => r.action === "none").map((r) => r.client.name);
     lines.push("", `${apply ? "Recorded" : "Would record"} ${apply ? set : results.filter((r) => r.action === "set").length} location ids; ${results.filter((r) => r.action === "same").length} already right; ${results.filter((r) => r.action === "ambiguous").length} need a person.`);
     lines.push(`No profile found for: ${unmatched.join(", ") || "none"}`);
-    const taken = new Set(results.flatMap((r) => (r.location ? [r.location.id] : [])));
+    const taken = new Set(results.flatMap((r) => r.ids ?? (r.location ? [r.location.id] : [])));
     const orphans = [...new Map(seen.map((l) => [l.id, l])).values()].filter((l) => !taken.has(l.id));
     lines.push(`Profiles matched to no client: ${orphans.length}`);
     for (const l of orphans) lines.push(`- ${l.id} ${l.title.slice(0, 60)} (${l.signIn})`);

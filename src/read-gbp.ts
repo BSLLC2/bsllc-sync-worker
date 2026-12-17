@@ -3,9 +3,10 @@ import "dotenv/config";
 import { appendFileSync } from "node:fs";
 import pg from "pg";
 import { realFetch, safeMessage } from "./page-behaviour/http.js";
-import { signalRun, slugify, writeSignalRun, ymd } from "./signals/common.js";
+import { signalRun, slugify, writeSignalRun, ymd, type SignalRunOut } from "./signals/common.js";
 import { SECRET_NAMES, gbpOAuthClient, gbpRefreshTokens, secretValues, type GbpClient } from "./signals/secrets.js";
 import { readGbpClient } from "./gbp/run.js";
+import { combineRuns, locationEntries } from "./gbp/locations.js";
 import { PRUNE_DAILY, PRUNE_KEYWORDS, STORED_KEYWORD_MONTHS, writeDaily, writeKeywords } from "./gbp/store.js";
 import { GBP_KEEP_DAYS, GBP_KEEP_KEYWORD_MONTHS, GBP_PAUSE_MS } from "./gbp/types.js";
 
@@ -78,35 +79,47 @@ async function main() {
         if (!dryRun) await writeSignalRun(c, m.id, signalRun("gbp", "no_key", secretError), now);
         continue;
       }
-      const stored = hasLocation
-        ? new Set((await c.query<{ month: string }>(STORED_KEYWORD_MONTHS, [m.id, (m.external_id ?? "").trim().replace(/^locations\//i, "")])).rows.map((r) => r.month))
-        : new Set<string>();
-      const res = await readGbpClient(
-        { name: m.name, slug, location: m.external_id, storedMonths: stored },
-        { fetch: realFetch, oauthClient, refreshTokens: tokens, now, pauseMs: GBP_PAUSE_MS, dryRun, secrets },
-      );
-      if (res.run.status === "off") {
-        if (!dryRun) await writeSignalRun(c, m.id, res.run, now);
+      // One read per location; a single location is the same as before.
+      const entries = hasLocation ? locationEntries(m.external_id) : [];
+      const parts: { id: string; run: SignalRunOut }[] = [];
+      let offRun: SignalRunOut | null = null;
+      let daily = 0, kw = 0;
+      for (const entry of entries.length ? entries : [m.external_id ?? ""]) {
+        const bare = entry.trim().replace(/^locations\//i, "");
+        const stored = entry.trim()
+          ? new Set((await c.query<{ month: string }>(STORED_KEYWORD_MONTHS, [m.id, bare])).rows.map((r) => r.month))
+          : new Set<string>();
+        const res = await readGbpClient(
+          { name: entries.length > 1 ? `${m.name} (location ${bare})` : m.name, slug, location: entry || null, storedMonths: stored },
+          { fetch: realFetch, oauthClient, refreshTokens: tokens, now, pauseMs: GBP_PAUSE_MS, dryRun, secrets },
+        );
+        if (res.run.status === "off") { offRun = res.run; continue; }
+        parts.push({ id: bare, run: res.run });
+        daily += res.daily.length; kw += res.keywords.length;
+        if (!dryRun && res.locationId) {
+          await writeDaily(c, m.id, res.locationId, res.daily, now);
+          await writeKeywords(c, m.id, res.locationId, res.keywords, now);
+        }
+      }
+      if (!parts.length) {
+        if (!dryRun && offRun) await writeSignalRun(c, m.id, offRun, now);
         continue;
       }
+      const run = combineRuns(parts);
       attempted += 1;
-      if (res.run.status === "no_key" || res.run.status === "no_token") missing += 1;
-      else if (res.run.status === "error") bad += 1;
+      if (run.status === "no_key" || run.status === "no_token") missing += 1;
+      else if (run.status === "error") bad += 1;
       else ok += 1;
-      terms += res.keywords.length;
-      const line = `${dryRun ? "(dry run) " : ""}${m.name}: gbp=${res.run.status}; ${res.daily.length} counts, ${res.keywords.length} terms`;
+      terms += kw;
+      const line = `${dryRun ? "(dry run) " : ""}${m.name}: gbp=${run.status}; ${daily} counts, ${kw} terms${parts.length > 1 ? ` across ${parts.length} locations` : ""}`;
       console.log(line); lines.push(line);
-      if (res.run.detail) console.log(`  ${res.run.status} - ${res.run.detail}`);
+      if (run.detail) console.log(`  ${run.status} - ${run.detail}`);
       if (dryRun) continue;
-      if (res.locationId) {
-        await writeDaily(c, m.id, res.locationId, res.daily, now);
-        await writeKeywords(c, m.id, res.locationId, res.keywords, now);
-        const cutoffDay = ymd(new Date(now.getTime() - GBP_KEEP_DAYS * 86_400_000));
-        const k = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - GBP_KEEP_KEYWORD_MONTHS, 1));
-        await c.query(PRUNE_DAILY, [m.id, cutoffDay]);
-        await c.query(PRUNE_KEYWORDS, [m.id, `${k.getUTCFullYear()}-${String(k.getUTCMonth() + 1).padStart(2, "0")}`]);
-      }
-      await writeSignalRun(c, m.id, res.run, now);
+      const cutoffDay = ymd(new Date(now.getTime() - GBP_KEEP_DAYS * 86_400_000));
+      const k = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - GBP_KEEP_KEYWORD_MONTHS, 1));
+      await c.query(PRUNE_DAILY, [m.id, cutoffDay]);
+      await c.query(PRUNE_KEYWORDS, [m.id, `${k.getUTCFullYear()}-${String(k.getUTCMonth() + 1).padStart(2, "0")}`]);
+      await writeSignalRun(c, m.id, run, now);
     }
   } finally {
     await c.end();
