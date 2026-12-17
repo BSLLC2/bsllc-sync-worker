@@ -146,3 +146,22 @@ export function secretValues(env: Env = process.env): string[] {
   }
   return vals;
 }
+
+/** The shape of GBP_TOKENS_JSON without any value: key names, and whether each holds a usable refreshToken. */
+export function describeGbpTokens(env: Env = process.env): string {
+  const raw = clean(env[SECRET_NAMES.gbpTokens])?.replace(/[\r\n]+/g, "") || "";
+  if (!raw) return `${SECRET_NAMES.gbpTokens} is empty or not passed to this job.`;
+  let j: unknown;
+  try { j = JSON.parse(raw); } catch { return `${SECRET_NAMES.gbpTokens} (${raw.length} characters) is not valid JSON.${jsonProblem(raw)}`; }
+  if (!j || typeof j !== "object" || Array.isArray(j)) return `${SECRET_NAMES.gbpTokens} is JSON but a ${Array.isArray(j) ? "list" : typeof j}, not an object.`;
+  const parts = Object.entries(j as Record<string, unknown>).map(([k, v]) => {
+    const key = k.length > 40 ? `${k.slice(0, 6)}…(${k.length} characters: a token where a name belongs?)` : k;
+    if (typeof v === "string") return `"${key}": a bare string (${v.length} characters), not {"refreshToken": "..."}`;
+    if (!v || typeof v !== "object") return `"${key}": ${v === null ? "null" : typeof v}`;
+    const t = (v as Record<string, unknown>).refreshToken;
+    const keys = Object.keys(v as object).map((x) => (x.length > 20 ? `${x.slice(0, 4)}…` : x)).join(", ");
+    if (typeof t !== "string" || !t.trim()) return `"${key}": no refreshToken (keys: ${keys || "none"})`;
+    return `"${key}": refreshToken of ${t.trim().length} characters, ${/^1\/\//.test(t.trim()) ? "starts 1//" : "does NOT start 1//"}`;
+  });
+  return `${SECRET_NAMES.gbpTokens}: ${parts.length} entr${parts.length === 1 ? "y" : "ies"}. ${parts.join("; ")}`;
+}
