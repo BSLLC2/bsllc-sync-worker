@@ -1,4 +1,6 @@
 /** npx tsx src/verify-gbp-match.ts — the location matcher's rules. */
+import { combineRuns, locationEntries } from "./gbp/locations.js";
+import { signalRun } from "./signals/common.js";
 import { applyPick, bareId, hostOf, matchLocations, nameKey, type MatchClient, type SeenLocation } from "./gbp-match/match.js";
 let failed = 0;
 const ok = (name: string, cond: boolean) => { console.log(`  ${cond ? "✅" : "❌"} ${name}`); if (!cond) failed += 1; };
@@ -28,5 +30,20 @@ const kr = matchLocations([C("Acme Roofing", "acmeroofing.com", "44444")], seen)
 ok("a stored id a sign-in sees is kept, even when the website points elsewhere", kr[0]?.action === "same" && kr[0]?.location?.id === "44444" && kr[0]?.by === "kept");
 const nm = matchLocations([C("BS LLC (internal)", null, null)], seen);
 ok("an exact name match works without a website", nm[0]?.action === "set" && nm[0]?.by === "name" && nm[0]?.location?.id === "44444");
+const kc = [C("Two Sites", "two.com", "22222,33333")];
+const seen2 = [...seen, L("22222", "Two East", "https://two.com/a"), L("33333", "Two West", "https://two.com/b")];
+const k2 = matchLocations(kc, seen2);
+ok("several stored ids a sign-in sees are all kept", k2[0]?.action === "same" && k2[0]?.ids?.join(",") === "22222,33333");
+const kc0 = kc.map((c) => ({ ...c, current: null }));
+const p2 = matchLocations(kc0, seen2);
+ok("a two-location pick records both ids", applyPick(p2, kc0, seen2, "Two Sites=22222+33333") === null && p2[0]?.ids?.join(",") === "22222,33333" && p2[0]?.action === "set");
+ok("a pick with an id nobody sees is refused whole", /No sign-in/.test(applyPick(matchLocations(kc, seen2), kc, seen2, "Two Sites=22222+99999") ?? ""));
+ok("location entries split on commas and spaces", locationEntries("locations/111111, 222222").join("|") === "locations/111111|222222" && locationEntries(" ").length === 0);
+const one = signalRun("gbp", "ok", null, { rows: 5 });
+ok("one location's status is passed through unchanged", combineRuns([{ id: "1", run: one }]) === one);
+const mixed = combineRuns([{ id: "111111", run: signalRun("gbp", "ok", null, { rows: 5, windowEnd: "2026-12-15" }) }, { id: "222222", run: signalRun("gbp", "error", "Google refused", { rows: 0 }) }]);
+ok("two locations: the worst status wins and names the one that failed", mixed.status === "error" && /1 of 2 locations read/.test(mixed.detail ?? "") && /222222: Google refused/.test(mixed.detail ?? "") && mixed.rows === 5);
+const both = combineRuns([{ id: "1", run: signalRun("gbp", "ok", null, { rows: 5, windowEnd: "2026-12-16" }) }, { id: "2", run: signalRun("gbp", "ok", null, { rows: 7, windowEnd: "2026-12-15" }) }]);
+ok("two good locations: rows add up and the window ends at the older of the two", both.status === "ok" && both.rows === 12 && both.windowEnd === "2026-12-15");
 console.log(failed ? `\n❌ ${failed} check(s) failed` : "\n✅ all checks passed");
 process.exit(failed ? 1 : 0);

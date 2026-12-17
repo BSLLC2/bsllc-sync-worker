@@ -7,7 +7,7 @@
 export interface SeenLocation { signIn: string; id: string; title: string; website: string | null }
 export interface MatchClient { id: string; name: string; status: string; seoDomain: string | null; current: string | null }
 export type MatchAction = "set" | "same" | "ambiguous" | "none";
-export interface MatchResult { client: MatchClient; action: MatchAction; by: "website" | "name" | "person" | "kept" | null; location: SeenLocation | null; candidates: SeenLocation[] }
+export interface MatchResult { client: MatchClient; action: MatchAction; by: "website" | "name" | "person" | "kept" | null; location: SeenLocation | null; candidates: SeenLocation[]; ids?: string[] }
 
 /** "https://www.Example.com/path" → "example.com". */
 export function hostOf(u: string | null | undefined): string | null {
@@ -41,8 +41,11 @@ export function matchLocations(clients: MatchClient[], seen: SeenLocation[]): Ma
   for (const client of clients) {
     if (client.status === "churned") continue;
     // A stored id that a sign-in sees is kept: it may be a person's pick. Only an id nobody sees is replaced.
-    const kept = byId.get(bareId(client.current) ?? "");
-    if (kept) { out.push({ client, action: "same", by: "kept", location: kept, candidates: [] }); continue; }
+    const currentIds = (client.current ?? "").split(/[,;\s]+/).map((x) => bareId(x)).filter((x): x is string => !!x);
+    if (currentIds.length && currentIds.every((x) => byId.has(x))) {
+      out.push({ client, action: "same", by: "kept", location: byId.get(currentIds[0]!)!, candidates: [], ids: currentIds });
+      continue;
+    }
     const host = hostOf(client.seoDomain);
     const web = host ? locs.filter((l) => hostOf(l.website) === host) : [];
     const key = nameKey(client.name);
@@ -68,17 +71,21 @@ export function matchLocations(clients: MatchClient[], seen: SeenLocation[]): Ma
  * Applied only when a sign-in sees that location and the client is not churned; returns why not otherwise.
  */
 export function applyPick(results: MatchResult[], clients: MatchClient[], seen: SeenLocation[], pick: string): string | null {
-  const m = pick.match(/^(.+?)\s*=\s*(?:locations\/)?(\d{5,})$/);
-  if (!m) return `"${pick}" is not "client name=location id".`;
+  const m = pick.match(/^(.+?)\s*=\s*((?:(?:locations\/)?\d{5,}\s*\+\s*)*(?:locations\/)?\d{5,})$/);
+  if (!m) return `"${pick}" is not "client name=location id" (several ids joined by +).`;
   const who = m[1]!.trim().toLowerCase();
   const client = clients.find((c) => c.id.toLowerCase() === who || c.name.toLowerCase() === who);
   if (!client) return `No client is named "${m[1]!.trim()}".`;
   if (client.status === "churned") return `${client.name} is churned: not touched.`;
-  const loc = seen.find((l) => l.id === m[2]);
-  if (!loc) return `No sign-in sees location ${m[2]}.`;
-  const taken = results.find((r) => r.location?.id === loc.id && r.client.id !== client.id);
-  if (taken) return `Location ${loc.id} is already matched to ${taken.client.name}.`;
-  const row: MatchResult = { client, action: bareId(client.current) === loc.id ? "same" : "set", by: "person", location: loc, candidates: [] };
+  const ids = m[2]!.split("+").map((x) => bareId(x.trim())!).filter(Boolean);
+  for (const id of ids) {
+    if (!seen.some((l) => l.id === id)) return `No sign-in sees location ${id}.`;
+    const taken = results.find((r) => r.client.id !== client.id && (r.ids ?? (r.location ? [r.location.id] : [])).includes(id));
+    if (taken) return `Location ${id} is already matched to ${taken.client.name}.`;
+  }
+  const loc = seen.find((l) => l.id === ids[0])!;
+  const same = (client.current ?? "").split(/[,;\s]+/).map((x) => bareId(x)).filter(Boolean).join(",") === ids.join(",");
+  const row: MatchResult = { client, action: same ? "same" : "set", by: "person", location: loc, candidates: [], ids };
   const i = results.findIndex((r) => r.client.id === client.id);
   if (i >= 0) results[i] = row; else results.push(row);
   return null;
