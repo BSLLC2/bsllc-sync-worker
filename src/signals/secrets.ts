@@ -62,12 +62,30 @@ export function ctmHashKey(env: Env = process.env): string | null {
   return k && k.length >= 24 ? k : null;
 }
 
+
+/** Why a JSON secret did not parse, without any of its value: the kind of character found and where. */
+function jsonProblem(raw: string): string {
+  const checks: Array<[RegExp, string]> = [
+    [/[\u201c\u201d\u2018\u2019]/, "a curly quote"],
+    [/[\u00a0\u200b\u2028\u2029\ufeff]/, "an invisible space"],
+    [/[\r\n]/, "a line break"],
+  ];
+  for (const [re, kind] of checks) {
+    const at = raw.search(re);
+    if (at >= 0) return ` It holds ${kind} at character ${at + 1} of ${raw.length}.`;
+  }
+  const opens = (raw.match(/[{]/g) ?? []).length, closes = (raw.match(/[}]/g) ?? []).length;
+  if (opens !== closes) return ` It has ${opens} { and ${closes} }.`;
+  return ` Its ${(raw.match(/"/g) ?? []).length} straight quotes may be unpaired.`;
+}
+
 export interface GbpClient { clientId: string; clientSecret: string }
 export function gbpOAuthClient(env: Env = process.env): GbpClient | null {
-  const raw = clean(env[SECRET_NAMES.gbpClient]);
+  // A pasted id often carries a trailing line break; none belongs in these JSON secrets.
+  const raw = clean(env[SECRET_NAMES.gbpClient])?.replace(/[\r\n]+/g, "") || null;
   if (!raw) return null;
   let j: unknown;
-  try { j = JSON.parse(raw); } catch { throw new Error(`${SECRET_NAMES.gbpClient} is not valid JSON.`); }
+  try { j = JSON.parse(raw); } catch { throw new Error(`${SECRET_NAMES.gbpClient} is not valid JSON.${jsonProblem(raw)}`); }
   const o = (j ?? {}) as Record<string, unknown>;
   const clientId = typeof o.clientId === "string" ? o.clientId.trim() : "";
   const clientSecret = typeof o.clientSecret === "string" ? o.clientSecret.trim() : "";
@@ -77,10 +95,10 @@ export function gbpOAuthClient(env: Env = process.env): GbpClient | null {
 
 function slugMap(name: string, env: Env): Map<string, Record<string, unknown>> {
   const out = new Map<string, Record<string, unknown>>();
-  const raw = clean(env[name]);
+  const raw = clean(env[name])?.replace(/[\r\n]+/g, "") || null;
   if (!raw) return out;
   let j: unknown;
-  try { j = JSON.parse(raw); } catch { throw new Error(`${name} is not valid JSON.`); }
+  try { j = JSON.parse(raw); } catch { throw new Error(`${name} is not valid JSON.${jsonProblem(raw)}`); }
   if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error(`${name} must be an object of client slug to an object.`);
   for (const [k, v] of Object.entries(j as Record<string, unknown>)) {
     if (v && typeof v === "object" && !Array.isArray(v)) out.set(k.trim().toLowerCase(), v as Record<string, unknown>);

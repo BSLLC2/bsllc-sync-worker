@@ -150,10 +150,12 @@ async function main() {
     if (c.path === "/oauth/token") {
       const f = new URLSearchParams(c.body);
       if (f.get("refresh_token") === "revoked") return { status: 400, body: { error: "invalid_grant" } };
+      if (f.get("refresh_token") === "shared-miss") return { body: { access_token: "miss-token" } };
       return { body: { access_token: "gbp-access-token" } };
     }
     asked.push(c);
     if (c.path.includes(":fetchMultiDailyMetricsTimeSeries")) {
+      if (c.headers.authorization === "Bearer miss-token") return { status: 404, body: { error: { message: "Requested entity was not found.", status: "NOT_FOUND" } } };
       if (mode === "403") return { status: 403, body: { error: { message: "The caller does not have permission", status: "PERMISSION_DENIED" } } };
       if (mode === "429") return { status: 429, body: { error: { message: "Quota exceeded for quota metric ... limit 0", status: "RESOURCE_EXHAUSTED" } } };
       if (mode === "404") return { status: 404, body: { error: { message: "not found" } } };
@@ -225,6 +227,12 @@ async function main() {
   ok("paging is bounded", asked.filter((c) => c.path.includes("/searchkeywords/")).length <= GBP_KEYWORD_MAX_PAGES);
   ok("the terms kept are the most-searched ones", many.keywords[0]!.impressions === 200);
   mode = "ok";
+  const sharedOnly = await readGbpClient(ctx(), deps({ refreshTokens: new Map([["@agency", "shared-miss"], ["@owner", REFRESH]]) }));
+  ok("a client with no token of its own is read through a shared sign-in, skipping one that does not hold the location", sharedOnly.run.status === "ok" && sharedOnly.daily.length > 0);
+  const sharedNone = await readGbpClient(ctx(), deps({ refreshTokens: new Map([["@agency", "shared-miss"]]) }));
+  ok("when no sign-in holds the location the run is an error that gives Google's reason", sharedNone.run.status === "error" && /Requested entity was not found/.test(sharedNone.run.detail ?? ""));
+  const ownFirst = await readGbpClient(ctx(), deps({ refreshTokens: new Map([["hillside-roofing", REFRESH], ["@agency", "shared-miss"]]) }));
+  ok("the client's own sign-in is used first", ownFirst.run.status === "ok");
   await g.close();
   delete process.env.SIGNALS_FAKE_BASE;
 
