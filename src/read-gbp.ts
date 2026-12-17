@@ -74,6 +74,7 @@ async function main() {
       if (hasLocation && secretError) {
         missing += 1;
         lines.push(`${m.name}: ${secretError}`);
+        console.log(`${m.name}: ${secretError}`);
         if (!dryRun) await writeSignalRun(c, m.id, signalRun("gbp", "no_key", secretError), now);
         continue;
       }
