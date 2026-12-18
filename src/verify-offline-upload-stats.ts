@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { statsKey, nextStats, statsLine, statsRed, cleanError, STATS_ERROR_MAX } from "./ads/offline-upload-stats";
+import { statsKey, nextStats, statsLine, statsRed, cleanError, runRejectedInLine, STATS_ERROR_MAX } from "./ads/offline-upload-stats";
 
 let failed = 0;
 const ok = (name: string, cond: boolean) => { if (!cond) failed++; console.log(`${cond ? "ok  " : "FAIL"} ${name}`); };
@@ -55,6 +55,23 @@ ok("the stored value carries no click id or personal key", Object.keys(v3).sort(
 // Wiring: the job records through the module, at the end of a send and on each failure.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const job = readFileSync(path.join(here, "import-offline-conversions.ts"), "utf8");
+
+// The heartbeat judges this run, not the week (the Dec 11 refusal cured on Dec 12 kept the job red to Dec 18).
+const refusedRun = { mode: "send" as const, at: at("2026-12-11"), accepted: 0, rejected: 1, error: null };
+const r1 = nextStats(null, refusedRun);
+const r1Line = statsLine(r1, refusedRun);
+ok("a run with a refused row says so in its own counts", r1Line === "mode=send sent=1 accepted=0 rejected=1 run_sent=1 run_rejected=1" && runRejectedInLine(r1Line));
+const curedRun = { mode: "send" as const, at: at("2026-12-12"), accepted: 1, rejected: 0, error: null };
+const r2 = nextStats(JSON.stringify(r1), curedRun);
+const r2Line = statsLine(r2, curedRun);
+ok("the next clean send is not red, though the week still shows the refusal", r2.rejected === 1 && r2Line.endsWith("run_sent=1 run_rejected=0") && !runRejectedInLine(r2Line));
+const idleRun = { mode: "send" as const, at: at("2026-12-15"), accepted: null, rejected: null, error: null };
+const r3 = nextStats(JSON.stringify(r2), idleRun);
+const r3Line = statsLine(r3, idleRun);
+ok("a run with nothing new carries the week only and is not red", r3Line === "mode=send sent=2 accepted=1 rejected=1" && !runRejectedInLine(r3Line));
+const wfRun = readFileSync(path.join(here, "..", ".github", "workflows", "import-offline-conversions.yml"), "utf8");
+ok("the workflow turns red on run_rejected, not on the 7-day rejected", wfRun.includes("grep -qE '(^| )run_rejected=[1-9]'") && !wfRun.includes("grep -qE 'rejected=[1-9]'"));
+ok("the job prints this run's counts", job.includes("console.log(statsLine(v, run))"));
 ok("the job imports the stats module", /offline-upload-stats/.test(job));
 ok("the job records after a real send", /await recordStats\("send", sent, idRefusal\)/.test(job));
 ok("the job records a refused batch before it exits", /sent\.failedBatches > 0\) \{ await recordStats\("send"/.test(job));

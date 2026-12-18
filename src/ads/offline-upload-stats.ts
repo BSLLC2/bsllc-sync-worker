@@ -75,14 +75,25 @@ export function nextStats(prev: string | null | undefined, run: StatsRun): Stats
   return out;
 }
 
-/** `mode=send sent=N accepted=N rejected=N` for the run log and the heartbeat note; unknown counts are left out. */
-export function statsLine(v: StatsValue): string {
+/**
+ * `mode=send sent=N accepted=N rejected=N` (rolling 7-day totals) for the run log and the heartbeat note; unknown counts
+ * are left out. With `run` from a real send, ` run_sent=N run_rejected=N` follows: what this run alone sent and Google
+ * refused. The heartbeat turns red on `run_rejected`, not on the 7-day total, so one refusal that a later run cured does
+ * not keep the job red for a week (the app's och_freshness check still reports the 7-day total).
+ */
+export function statsLine(v: StatsValue, run?: Pick<StatsRun, "accepted" | "rejected">): string {
   const parts = [`mode=${v.mode}`];
   if (v.sent != null) parts.push(`sent=${v.sent}`);
   if (v.accepted != null) parts.push(`accepted=${v.accepted}`);
   if (v.rejected != null) parts.push(`rejected=${v.rejected}`);
+  if (run && (run.accepted != null || run.rejected != null)) {
+    parts.push(`run_sent=${(run.accepted ?? 0) + (run.rejected ?? 0)}`, `run_rejected=${run.rejected ?? 0}`);
+  }
   return parts.join(" ");
 }
+
+/** True when the heartbeat note says this run itself had rows refused. */
+export const runRejectedInLine = (line: string): boolean => /(^| )run_rejected=[1-9]/.test(line);
 
 /** Red when anything was rejected or Google answered with an error. */
 export const statsRed = (v: StatsValue): boolean => (v.rejected ?? 0) > 0 || v.error != null;
