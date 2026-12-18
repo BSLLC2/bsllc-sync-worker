@@ -4,7 +4,7 @@
  *   npx tsx src/verify-seo-readers.ts
  */
 import assert from "node:assert/strict";
-import { isTransientDfs, organicHost, serpRanks, topOrganic } from "./dataforseo.js";
+import { providerLocationName, isTransientDfs, organicHost, serpRanks, topOrganic } from "./dataforseo.js";
 import type { SerpResult } from "./dataforseo.js";
 import { blindCheck, mostFailed } from "./rank-check-health.js";
 
@@ -55,4 +55,14 @@ try {
   const [empty] = await serpRanks({ login: "x", password: "y" } as never, "nobody.com", [{ keyword: "k", locationName: "United States" }]);
   assert.match(empty!.error ?? "", /^empty answer/);
 } finally { globalThis.fetch = realFetch; }
+// location names: the provider's exact form, never an invalid one
+assert.equal(providerLocationName("Cincinnati, OH"), "Cincinnati,Ohio,United States");
+assert.equal(providerLocationName("Dayton, Ohio"), "Dayton,Ohio,United States");
+assert.equal(providerLocationName("Middletown,Ohio,United States"), "Middletown,Ohio,United States");
+assert.equal(providerLocationName("Ohio"), "Ohio,United States");
+assert.equal(providerLocationName("United States"), "United States");
+assert.equal(providerLocationName("Greater Cincinnati Area"), "United States");
+assert.equal(providerLocationName("Nowhere, ZZ"), "United States");
+assert.equal(providerLocationName(null), "United States");
+assert.equal(providerLocationName(""), "United States");
 console.log("verify-seo-readers: ok");
