@@ -128,23 +128,86 @@ export async function ingest(token: string, body: Record<string, unknown>): Prom
   return interpret(res.status, j);
 }
 
+/**
+ * What Google said about one request after it processed it. Counts, the state word and reason codes only.
+ * `state` is Google's requestStatus (SUCCESS, PROCESSING, FAILED, PARTIAL_SUCCESS); `reasons` are the
+ * errorInfo.errorCounts reason codes (enum words such as a click Google could not find), never free text.
+ * Field names from the published RetrieveRequestStatusResponse reference; UNVERIFIED LIVE.
+ */
+export interface DmStatus { received: number | null; failed: number | null; state?: string | null; reasons?: { reason: string; count: number | null }[] }
+const num = (v: unknown): number | null => (v == null ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+/** Only an enum-shaped code is kept; anything else becomes OTHER, so no free text reaches a log. */
+const code = (v: unknown): string => (typeof v === "string" && /^[A-Z][A-Z0-9_]{0,99}$/.test(v) ? v : "OTHER");
+/** Read a requestStatus:retrieve answer. Pure, so the guard can check it. Null when it holds nothing readable. */
+export function readStatus(body: unknown): DmStatus | null {
+  const j = (body && typeof body === "object" ? body : {}) as { requestStatusPerDestination?: { requestStatus?: unknown; eventsIngestionStatus?: { recordCount?: unknown; failureRecordCount?: unknown }; errorInfo?: { errorCounts?: { recordCount?: unknown; reason?: unknown }[] } }[] };
+  const d = j.requestStatusPerDestination?.[0];
+  if (!d) return null;
+  const reasons = (d.errorInfo?.errorCounts ?? []).map((e) => ({ reason: code(e.reason), count: num(e.recordCount) }));
+  const summed = reasons.length && reasons.every((r) => r.count != null) ? reasons.reduce((s, r) => s + (r.count ?? 0), 0) : null;
+  const s = d.eventsIngestionStatus;
+  const state = d.requestStatus == null ? null : code(d.requestStatus);
+  if (!s && state == null && !reasons.length) return null;
+  return { received: num(s?.recordCount), failed: num(s?.failureRecordCount) ?? summed ?? (state === "SUCCESS" ? 0 : null), state, reasons };
+}
 /** Best-effort read of how many events Google took for a request. Counts only. Null when it cannot be read. */
-export async function requestStatus(token: string, requestId: string): Promise<{ received: number | null; failed: number | null } | null> {
+export async function requestStatus(token: string, requestId: string): Promise<DmStatus | null> {
   try {
     const res = await fetch(`${dmBase()}/v1/requestStatus:retrieve?requestId=${encodeURIComponent(requestId)}`, { headers: { authorization: `Bearer ${token}` } });
     if (!res.ok) return null;
-    const j = (await res.json()) as { requestStatusPerDestination?: { eventsIngestionStatus?: { recordCount?: string | number; failureRecordCount?: string | number } }[] };
-    const s = j.requestStatusPerDestination?.[0]?.eventsIngestionStatus;
-    const n = (v: unknown): number | null => (v == null ? null : Number.isFinite(Number(v)) ? Number(v) : null);
-    return s ? { received: n(s.recordCount), failed: n(s.failureRecordCount) } : null;
+    return readStatus(await res.json());
   } catch { return null; }
+}
+
+/** A state Google will not change any more. PROCESSING (or no state) is read again on the next run. */
+export const statusFinal = (s: DmStatus | null): boolean => !!s?.state && s.state !== "PROCESSING" && s.state !== "REQUEST_STATUS_UNKNOWN";
+
+/**
+ * SENT REQUESTS, READ AGAIN LATER. Google answers an ingest at once but processes the events afterwards, so the status read
+ * in the same run is nearly always "not readable yet" (every OCH send from 19 Nov to 12 Dec 2026). The job keeps each sent
+ * request id under app_settings `dm_requests:<slug>` (ids, dates and row counts only) and reads them again on later runs
+ * until Google gives a final state. Kept 14 days, at most 50.
+ */
+export interface SentRequest { id: string; at: string; rows: number; final?: boolean; received?: number | null; failed?: number | null; state?: string | null }
+export const SENT_REQUEST_KEEP_DAYS = 14;
+export const sentRequestsKey = (slug: string): string => `dm_requests:${slug}`;
+export function parseSentRequests(raw: string | null | undefined): SentRequest[] {
+  try {
+    const v = JSON.parse(raw ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => x && typeof x.id === "string" && typeof x.at === "string" && Number.isFinite(Number(x.rows))) : [];
+  } catch { return []; }
+}
+export function keepSentRequests(list: readonly SentRequest[], now: Date): SentRequest[] {
+  const floor = now.getTime() - SENT_REQUEST_KEEP_DAYS * 86_400_000;
+  return list.filter((r) => Date.parse(r.at) >= floor).slice(-50);
+}
+/** One log line for a request read again. Counts and codes only. */
+export function sentRequestLine(r: SentRequest, s: DmStatus | null): string {
+  const day = r.at.slice(0, 10);
+  if (!s) return `Sent ${day} (${r.rows} row(s)): Google's status could not be read.`;
+  const reasons = (s.reasons ?? []).filter((x) => x.reason !== "OTHER" || (x.count ?? 0) > 0).map((x) => `${x.reason}${x.count != null ? ` x${x.count}` : ""}`).join(", ");
+  return `Sent ${day} (${r.rows} row(s)): ${s.state ?? "state not given"}, received ${s.received ?? "?"}, failed ${s.failed ?? "?"}${reasons ? `. Reasons: ${reasons}` : ""}.`;
+}
+
+/**
+ * GOOGLE'S CLOCK RULES FOR ONE CONVERSION. Pure, so the guard checks them.
+ * - The event time (end of the admission day, Eastern) must already be past. A row dated today was sent before its own
+ *   time and Google refused it (OCH, 11 Dec 2026: INVALID_ARGUMENT; the same row went through on 12 Dec). It waits a day.
+ * - The click must come before the event, within 90 days of it, and within 90 days of now (Google imports a click
+ *   conversion up to 90 days after the click). A later or older click cannot be credited, so it is not sent.
+ */
+export const CLICK_WINDOW_DAYS = 90;
+export const eventIsPast = (closed: string, now: Date): boolean => Date.parse(eventTimestamp(closed)) <= now.getTime();
+export function clickFits(clickAt: Date, closed: string, now: Date): boolean {
+  const end = Date.parse(eventTimestamp(closed)), t = clickAt.getTime(), w = CLICK_WINDOW_DAYS * 86_400_000;
+  return Number.isFinite(t) && t <= end && end - t <= w && now.getTime() - t <= w;
 }
 
 /** A validate-only pass older than this does not authorise a send. Our own line. */
 /** What one or more ingest requests came to, counts only. `refused` counts rows in refused batches plus rows Google reported failed. */
 export interface IngestTally { accepted: number; refused: number; failedBatches: number; firstReason: string | null }
 /** Add one batch's answer to a tally. Pure, so the guard can check it. */
-export function tallyBatch(t: IngestTally, size: number, ans: DmAnswer, status: { received: number | null; failed: number | null } | null): IngestTally {
+export function tallyBatch(t: IngestTally, size: number, ans: DmAnswer, status: Pick<DmStatus, "received" | "failed"> | null): IngestTally {
   if (!ans.ok) return { accepted: t.accepted, refused: t.refused + size, failedBatches: t.failedBatches + 1, firstReason: t.firstReason ?? ans.reason };
   const failed = status?.failed != null ? Math.min(Math.max(0, status.failed), size) : 0;
   return { ...t, accepted: t.accepted + size - failed, refused: t.refused + failed };

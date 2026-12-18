@@ -1,7 +1,7 @@
 /** No network to Google: a pretend Data Manager on this machine. */
 import http from "node:http";
 import assert from "node:assert/strict";
-import { buildIngestBody, chunk, interpret, eventTimestamp, validationAllows, actionFault, getAccessToken, ingest, requestStatus, scrub } from "./ads/data-manager.js";
+import { buildIngestBody, chunk, interpret, eventTimestamp, validationAllows, actionFault, getAccessToken, ingest, requestStatus, scrub, readStatus, statusFinal, eventIsPast, clickFits, keepSentRequests, parseSentRequests, sentRequestLine } from "./ads/data-manager.js";
 
 let n = 0; const ok = (c: unknown, m: string) => { assert.ok(c, m); n++; };
 const dest = { accountId: "835-068-9003", loginAccountId: "214-171-2409", actionId: "7717525647" };
@@ -29,6 +29,26 @@ ok(actionFault({ type: 7, status: 2, primary_for_goal: false }, "A") === null, "
 ok(!!actionFault({ type: 7, status: 2, primary_for_goal: true }, "A"), "primary refused");
 ok(!!actionFault({ type: 7, status: 2 }, "A"), "unknown primary refused");
 ok(!!actionFault(null, "A") && !!actionFault({ type: 3, status: 2, primary_for_goal: false }, "A") && !!actionFault({ type: 7, status: 3, primary_for_goal: false }, "A"), "missing, wrong type, paused refused");
+
+// Google's clock (OCH 11 Dec 2026: a row dated the same day was refused, then accepted the next day).
+ok(!eventIsPast("2026-12-10", new Date("2026-12-11T01:34:30Z")), "an admission dated today (Eastern) is not past yet");
+ok(eventIsPast("2026-12-10", new Date("2026-12-12T01:31:54Z")), "the next day it is");
+const adm = "2026-12-04";
+ok(clickFits(new Date("2026-11-20T15:00:00Z"), adm, new Date("2026-12-05T08:20:00Z")), "a click two weeks before fits");
+ok(!clickFits(new Date("2026-12-06T15:00:00Z"), adm, new Date("2026-12-07T08:20:00Z")), "a click after the admission does not");
+ok(!clickFits(new Date("2026-08-01T15:00:00Z"), adm, new Date("2026-12-05T08:20:00Z")), "a click over 90 days before does not");
+ok(!clickFits(new Date("2026-10-01T15:00:00Z"), "2026-10-20", new Date("2027-01-05T08:20:00Z")), "a click over 90 days before now does not");
+// Request status read later: state, counts and reason codes only.
+const fin = readStatus({ requestStatusPerDestination: [{ requestStatus: "PARTIAL_SUCCESS", eventsIngestionStatus: { recordCount: "3" }, errorInfo: { errorCounts: [{ recordCount: "2", reason: "PROCESSING_ERROR_REASON_INVALID_GCLID" }, { recordCount: "0", reason: "free text about someone" }] } }] });
+ok(fin?.received === 3 && fin?.failed === 2 && fin?.state === "PARTIAL_SUCCESS" && statusFinal(fin), "partial success read with failed count");
+ok(fin!.reasons!.every((r) => /^[A-Z0-9_]+$/.test(r.reason)), "reason codes only, free text becomes OTHER");
+ok(!statusFinal(readStatus({ requestStatusPerDestination: [{ requestStatus: "PROCESSING" }] })) && readStatus({}) === null, "processing is read again; empty is null");
+ok(readStatus({ requestStatusPerDestination: [{ requestStatus: "SUCCESS", eventsIngestionStatus: { recordCount: "1" } }] })?.failed === 0, "success means none failed");
+const kept = keepSentRequests(parseSentRequests(JSON.stringify([{ id: "a", at: "2026-11-01T00:00:00Z", rows: 1 }, { id: "b", at: "2026-12-10T00:00:00Z", rows: 1 }, { bad: 1 }])), new Date("2026-12-18T00:00:00Z"));
+ok(kept.length === 1 && kept[0]!.id === "b", "sent requests kept 14 days, junk dropped");
+ok(parseSentRequests("not json").length === 0, "unreadable memory is empty, not a crash");
+ok(/PARTIAL_SUCCESS, received 3, failed 2\. Reasons: PROCESSING_ERROR_REASON_INVALID_GCLID x2/.test(sentRequestLine({ id: "b", at: "2026-12-10T00:00:00Z", rows: 3 }, fin)), "status line");
+ok(/could not be read/.test(sentRequestLine({ id: "b", at: "2026-12-10T00:00:00Z", rows: 1 }, null)), "unread is 'could not be read', never nought");
 
 const seen: any[] = [];
 const srv = http.createServer((req, res) => {
