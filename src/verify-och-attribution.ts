@@ -18,7 +18,7 @@ import { phone10, lastDobKey } from "./lead-keys.js";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { isAttributable, referentVerdict, ATTRIBUTABLE_WORDS } from "./och-attribution.js";
-import { buildLeadIndex, matchAdmission, leadLine, MATCH_WINDOW_DAYS, type LeadRow } from "./och-lead-match.js";
+import { buildLeadIndex, matchAdmission, matchedInquiryFields, leadLine, MATCH_WINDOW_DAYS, type LeadRow } from "./och-lead-match.js";
 
 const SRC = path.resolve(import.meta.dirname);
 const read = (f: string) => readFileSync(path.join(SRC, f), "utf8");
@@ -147,9 +147,23 @@ console.log("\n5. An admission with no recognised Referent is still ours when a 
   const ancient = buildLeadIndex([lead({ gclid: "Cj0KEQ", submittedAt: new Date(admittedOn.getTime() - (MATCH_WINDOW_DAYS + 5) * 86_400_000) })]);
   ok(`  …nor does one from more than ${MATCH_WINDOW_DAYS} days before`, matchAdmission(ancient, keys, admittedOn).attributing === null);
 
+  // The dashboard places an admission on its enquiry's channel only through matched_inquiry_id (app v288).
+  // Until 2026-12-18 the importer never sent it, so 36 of 37 December admissions read "not traced".
+  const withId = (over: Partial<LeadRow>) => lead({ id: "wi-1", ...over });
+  const m1 = matchedInquiryFields(matchAdmission(buildLeadIndex([withId({ utmSource: "google", utmMedium: "organic" })]), keys, admittedOn));
+  ok("a matched lead writes its id, day and key for the dashboard", m1.matched_inquiry_id === "wi-1" && m1.matched_inquiry_on === "2026-09-02" && m1.match_key === "phone");
+  const m2 = matchedInquiryFields(matchAdmission(buildLeadIndex([withId({ utmSource: null, utmMedium: null })]), keys, admittedOn));
+  ok("  …a lead with no channel evidence still ties the admission to its enquiry", m2.matched_inquiry_id === "wi-1" && m2.match_key === "phone");
+  const m3 = matchedInquiryFields(matchAdmission(buildLeadIndex([withId({ phone: null, lastName: "Navarro", dob: "1980-01-09" })]), { phone: null, lastDob: lastDobKey("Navarro", "1980-01-09") }, admittedOn));
+  ok("  …a surname and birth-date match says so", m3.matched_inquiry_id === "wi-1" && m3.match_key === "last_dob");
+  const m4 = matchedInquiryFields(matchAdmission(buildLeadIndex([]), keys, admittedOn));
+  ok("  …no lead writes nothing, never a guess", m4.matched_inquiry_id === null && m4.matched_inquiry_on === null && m4.match_key === null);
+  ok("  …a lead with no id writes nothing", matchedInquiryFields(matchAdmission(buildLeadIndex([lead({ gclid: "x" })]), keys, admittedOn)).matched_inquiry_id === null);
+
   // And the importer must still run this path and count it.
   const importer = read("import-och.ts");
   ok("import-och runs the match on every admission", /matchAdmission\(leadIndex,/.test(importer));
+  ok("  …and sends the matched enquiry with every admission record", /\.\.\.matchedInquiryFields\(verdict\)/.test(importer));
   ok("  …attributes on it when the Referent text does not", /const webInquiryMatch = !referentSaysYes && !!verdict\.attributing/.test(importer));
   ok("  …says on each row which of the two ways made it ours", /ours: referent/.test(importer) && /ours: lead/.test(importer));
   ok("  …and says so out loud when the rescue matched nothing all run",
