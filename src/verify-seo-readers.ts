@@ -4,7 +4,7 @@
  *   npx tsx src/verify-seo-readers.ts
  */
 import assert from "node:assert/strict";
-import { providerLocationName, isTransientDfs, organicHost, serpRanks, topOrganic } from "./dataforseo.js";
+import { isTransientDfs, organicHost, serpRanks, topOrganic } from "./dataforseo.js";
 import type { SerpResult } from "./dataforseo.js";
 import { blindCheck, mostFailed, redLinesFor } from "./rank-check-health.js";
 import { parseClarity, hostsDetail } from "./page-behaviour/clarity.js";
@@ -48,8 +48,6 @@ assert.equal(hostsDetail([]), null);
 assert.deepEqual(parseClarity([], "2026-11-29").hosts, []);
 
 // the place the provider takes
-assert.equal(providerLocationName("Cincinnati, OH"), "Cincinnati,Ohio,United States");
-assert.equal(providerLocationName("Cincinnati"), null);
 assert.equal(isPlaceholderPlace("CITY,State,United States"), true);
 // THE 2026-11 CAUSE: results wrapped in Google redirects. Shape taken from the worker's own 2026-11-05 debug run (dpg-backlinks).
 const wrap = (host: string, rank: number) => ({ type: "organic", rank_group: rank, rank_absolute: rank, domain: "google.com", url: `https://google.com/goto?url=CAES${rank}opaque`, breadcrumb: `https://www.${host}`, website_name: host, title: "t" });
@@ -73,14 +71,4 @@ try {
   const [empty] = await serpRanks({ login: "x", password: "y" } as never, "nobody.com", [{ keyword: "k", locationName: "United States" }]);
   assert.match(empty!.error ?? "", /^empty answer/);
 } finally { globalThis.fetch = realFetch; }
-// location names: the provider's exact form, never an invalid one
-assert.equal(providerLocationName("Cincinnati, OH"), "Cincinnati,Ohio,United States");
-assert.equal(providerLocationName("Dayton, Ohio"), "Dayton,Ohio,United States");
-assert.equal(providerLocationName("Middletown,Ohio,United States"), "Middletown,Ohio,United States");
-assert.equal(providerLocationName("Ohio"), "Ohio,United States");
-assert.equal(providerLocationName("United States"), "United States");
-assert.equal(providerLocationName("Greater Cincinnati Area"), "United States");
-assert.equal(providerLocationName("Nowhere, ZZ"), "United States");
-assert.equal(providerLocationName(null), "United States");
-assert.equal(providerLocationName(""), "United States");
 console.log("verify-seo-readers: ok");

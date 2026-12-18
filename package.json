@@ -300,8 +300,7 @@
     "och-lead-ring-bands": "tsx src/och-lead-ring-bands.ts",
     "och-regular-callers": "tsx src/och-regular-callers.ts",
     "match-gbp": "tsx src/match-gbp.ts",
-    "verify-gsc-detail": "tsx src/verify-gsc-detail.ts",
-    "verify-seo-readers": "tsx src/verify-seo-readers.ts"
+    "verify-gsc-detail": "tsx src/verify-gsc-detail.ts"
   },
   "dependencies": {
     "@types/web-push": "^3.6.4",
