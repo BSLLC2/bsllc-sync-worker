@@ -28,7 +28,7 @@ import { enums } from "google-ads-api";
 import {
   CLOSED_GONE_REASON, GOOGLE_RECS_DETAIL_GAQL, GOOGLE_RECS_GAQL, GOOGLE_RECS_IMPACT_GAQL, RECS_READ_CAP, REC_TYPE_NAMES, closeRecs,
   decodeRecType, ensureRecTables, normalizeRecommendation, parseRecDetails, planRecSync, readIsWhole, recId,
-  recordRecScan, storedRecs, upsertRecs, withDetails, type NormalRec,
+  recordRecScan, storedRecs, OPT_SCORE_CAMPAIGN_GAQL, OPT_SCORE_CUSTOMER_GAQL, CAMPAIGN_LOST_SHARE_GAQL, buildScoreRows, numOrNull, OPT_SCORE_DDL, upsertRecs, withDetails, type NormalRec,
 } from "./ads/google-recs.js";
 
 let failures = 0;
@@ -259,6 +259,22 @@ async function storeSection(url: string) {
     await c.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
     await c.end();
   }
+}
+
+section("10. Optimization score and share lost: absent is null, a failed read writes nothing");
+{
+  ok("numOrNull: absent, empty and junk are null, a real 0 stays 0", numOrNull(undefined) === null && numOrNull("") === null && numOrNull("x") === null && numOrNull(0) === 0 && numOrNull(0.42) === 0.42);
+  const rows = buildScoreRows(
+    [{ customer: { optimization_score: 0.81 } }],
+    [{ campaign: { id: 1, name: "A", optimization_score: 0.5 } }, { campaign: { id: 2, name: "B" } }],
+    [{ campaign: { id: 1, name: "A" }, metrics: { search_budget_lost_impression_share: 0.2, search_rank_lost_impression_share: 0.1 } }],
+  );
+  ok("account row then one per campaign", rows.length === 3 && rows[0]?.scope === "customer" && rows[0]?.score === 0.81);
+  ok("campaign with no score is null, not 0", rows.find((r) => r.campaignId === "2")?.score === null);
+  ok("lost shares attach to their campaign; absent stay null", rows.find((r) => r.campaignId === "1")?.lostBudget === 0.2 && rows.find((r) => r.campaignId === "2")?.lostRank === null);
+  ok("a failed account read gives no account row (never a zero)", buildScoreRows(null, null, null).length === 0);
+  ok("the three queries are SELECTs of fields Google defines", [OPT_SCORE_CUSTOMER_GAQL, OPT_SCORE_CAMPAIGN_GAQL, CAMPAIGN_LOST_SHARE_GAQL].every((q) => /^SELECT /.test(q)) && /optimization_score/.test(OPT_SCORE_CAMPAIGN_GAQL) && /LAST_30_DAYS/.test(CAMPAIGN_LOST_SHARE_GAQL));
+  ok("table is created idempotently", OPT_SCORE_DDL.every((d) => /IF NOT EXISTS/.test(d)));
 }
 
 console.log("\n" + "─".repeat(72));

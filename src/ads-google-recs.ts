@@ -8,7 +8,7 @@ import { mappedAccounts } from "./ads/store.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import {
   GOOGLE_RECS_GAQL, GOOGLE_RECS_DETAIL_GAQL, GOOGLE_RECS_IMPACT_GAQL, withImpact, RECS_READ_CAP, closeRecs, ensureRecTables, normalizeRecommendation,
-  parseRecDetails, planRecSync, readIsWhole, recordRecScan, storedRecs, upsertRecs, withDetails,
+  parseRecDetails, planRecSync, OPT_SCORE_CUSTOMER_GAQL, OPT_SCORE_CAMPAIGN_GAQL, CAMPAIGN_LOST_SHARE_GAQL, buildScoreRows, ensureScoreTables, writeScores, readIsWhole, recordRecScan, storedRecs, upsertRecs, withDetails,
 } from "./ads/google-recs.js";
 
 /**
@@ -73,7 +73,9 @@ async function main() {
   const c = new pg.Client({ connectionString: cfg.databaseUrl });
   await c.connect();
   try {
-    const targets = await mappedAccounts(c, PLATFORM, onlyClient || undefined);
+    // Internal accounts are never read (the OS's own accounts are not clients).
+    const internal = new Set((await c.query<{ id: string }>(`SELECT id FROM clients WHERE coalesce(is_internal, false) = true`)).rows.map((r) => r.id));
+    const targets = (await mappedAccounts(c, PLATFORM, onlyClient || undefined)).filter((t) => !internal.has(t.clientId) && !/\(internal\)/i.test(t.clientName));
     if (!targets.length) {
       console.log(`No mapped ${PLATFORM} accounts${onlyClient ? ` for ${onlyClient}` : ""}.`);
       emitJobSummary(formatJobSummary(
@@ -84,7 +86,7 @@ async function main() {
     }
     console.log(`Google's recommendations · ${targets.length} account(s)`);
     console.log("READ-ONLY — recommendation is a SELECT. Nothing is applied or dismissed in any ad account.\n");
-    if (!dryRun) await ensureRecTables(c);
+    if (!dryRun) { await ensureRecTables(c); await ensureScoreTables(c); }
 
     let read = 0, totalRecs = 0, totalClosed = 0, detailFailed = 0, unrecognised = 0;
     const problems: string[] = [];
@@ -102,6 +104,19 @@ async function main() {
         } catch (e) {
           problems.push(`${t.clientName}: Google's impact estimates could not be read (${describeGoogleError(e).slice(0, 160)}), so suggestions carry no estimate`);
         }
+
+        // Optimization score and share of searches lost: three separate reads. A read that fails is left
+        // out (its columns stay null, never 0) and said so in the scan note.
+        const tryRead = async (q: string): Promise<any[] | null> => {
+          try { return (await customer.query(q)) ?? []; } catch (e) { console.log(`    · read failed (${q.slice(0, 60).replace(/\s+/g, " ")}...): ${describeGoogleError(e)}`); return null; }
+        };
+        const custRows = await tryRead(OPT_SCORE_CUSTOMER_GAQL);
+        const campRows = await tryRead(OPT_SCORE_CAMPAIGN_GAQL);
+        const shareRows = await tryRead(CAMPAIGN_LOST_SHARE_GAQL);
+        const scoreFailed = [custRows, campRows, shareRows].filter((x) => x === null).length;
+        if (scoreFailed) problems.push(`${t.clientName}: ${scoreFailed} of 3 score reads could not be read, so those figures are not recorded`);
+        const scoreRows = buildScoreRows(custRows, campRows, shareRows);
+        if (!dryRun && scoreRows.length) await writeScores(c, t.clientId, PLATFORM, accountId, scoreRows);
 
         // The detail pass is its own query so one bad field cannot cost the base.
         let detailOk = true;
@@ -140,7 +155,7 @@ async function main() {
         totalClosed += plan.close.length;
         await recordRecScan(c, t.clientId, PLATFORM, accountId, {
           ok: true, liveCount: plan.upsert.length, whole, detailOk,
-          note: `${plan.upsert.length} live, ${plan.close.length} closed, ${plan.reopen.length} came back`,
+          note: `${plan.upsert.length} live, ${plan.close.length} closed, ${plan.reopen.length} came back${scoreFailed ? `; ${scoreFailed} of 3 score reads could not be read` : ""}`,
         });
         console.log(`  ${t.clientName}: ${plan.upsert.length} suggestion(s) · ${plan.close.length} closed (Google no longer returns them) · ${plan.reopen.length} came back`);
         if (plan.duplicates) problems.push(`${t.clientName}: ${plan.duplicates} suggestion(s) shared an identity with another and were stored once`);

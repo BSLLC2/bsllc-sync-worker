@@ -317,6 +317,8 @@ export interface AeoResult {
   mentioned: boolean;
   /** The tracked domain was cited (link/annotation) in the answer. */
   cited: boolean;
+  /** First address on the client's own site the answer cited, cut to its path. Null when none. */
+  citedUrl?: string | null;
   error: string | null;
 }
 
@@ -356,6 +358,10 @@ export function extractAnswer(result: any): { text: string; urls: string[] } {
     for (const r of result.search_results) if (typeof r?.url === "string") urls.push(r.url);
   }
   return { text: text.trim(), urls };
+}
+
+function pathOf(url: string): string | null {
+  try { const u = new URL(url); return (u.pathname + u.search).slice(0, 300) || "/"; } catch { return null; }
 }
 
 function hostMatches(target: string, url: string): boolean {
@@ -403,8 +409,9 @@ export async function aeoCheck(
     // No answer text is a failed read, not an answer that leaves the brand out.
     if (!text) return { prompt, provider, mentioned: false, cited: false, error: "empty answer: the provider returned no text" };
     const mentioned = brand.trim().length > 0 && text.toLowerCase().includes(brand.trim().toLowerCase());
-    const cited = Boolean(domain && urls.some((u) => hostMatches(domain, u)));
-    return { prompt, provider, mentioned, cited, error: null };
+    const citedHit = domain ? urls.find((u) => hostMatches(domain, u)) : undefined;
+    const cited = Boolean(citedHit);
+    return { prompt, provider, mentioned, cited, citedUrl: citedHit ? pathOf(citedHit) : null, error: null };
   } catch (e) {
     return { prompt, provider, mentioned: false, cited: false, error: e instanceof Error ? e.message : String(e) };
   }
