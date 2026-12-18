@@ -7,7 +7,7 @@ import { openCustomer } from "./apply-ads-changes.js";
 import { mappedAccounts } from "./ads/store.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import {
-  GOOGLE_RECS_GAQL, GOOGLE_RECS_DETAIL_GAQL, RECS_READ_CAP, closeRecs, ensureRecTables, normalizeRecommendation,
+  GOOGLE_RECS_GAQL, GOOGLE_RECS_DETAIL_GAQL, GOOGLE_RECS_IMPACT_GAQL, withImpact, RECS_READ_CAP, closeRecs, ensureRecTables, normalizeRecommendation,
   OPT_SCORE_CUSTOMER_GAQL, OPT_SCORE_CAMPAIGN_GAQL, CAMPAIGN_LOST_SHARE_GAQL, buildScoreRows, describeGoogleError, ensureScoreTables, writeScores,
   parseRecDetails, planRecSync, readIsWhole, recordRecScan, storedRecs, upsertRecs, withDetails,
 } from "./ads/google-recs.js";
@@ -58,7 +58,7 @@ async function main() {
   await c.connect();
   try {
     const internal = new Set((await c.query<{ id: string }>(`SELECT id FROM clients WHERE coalesce(is_internal, false) = true`)).rows.map((r) => r.id));
-    const targets = (await mappedAccounts(c, PLATFORM, onlyClient || undefined)).filter((t) => !internal.has(t.clientId));
+    const targets = (await mappedAccounts(c, PLATFORM, onlyClient || undefined)).filter((t) => !internal.has(t.clientId) && !/\(internal\)/i.test(t.clientName));
     if (!targets.length) {
       console.log(`No mapped ${PLATFORM} accounts${onlyClient ? ` for ${onlyClient}` : ""}.`);
       emitJobSummary(formatJobSummary(
@@ -94,6 +94,12 @@ async function main() {
         const rows: any[] = (await customer.query(GOOGLE_RECS_GAQL)) ?? [];
         const whole = readIsWhole(rows.length, RECS_READ_CAP);
         let recs = rows.map((r) => normalizeRecommendation(r, accountId, byNumber)).filter((r): r is NonNullable<typeof r> => r != null);
+
+        try {
+          recs = withImpact(recs, (await customer.query(GOOGLE_RECS_IMPACT_GAQL)) ?? []);
+        } catch (e) {
+          problems.push(`${t.clientName}: the impact pass failed (${describeGoogleError(e).slice(0, 300)}), so suggestions carry no uplift estimate`);
+        }
 
         // The detail pass is its own query so one bad field cannot cost the base.
         let detailOk = true;
@@ -143,8 +149,8 @@ async function main() {
         // scan row is marked failed and nothing is closed, so the last good list
         // stands and the dashboard says when it was last read.
         const msg = describeGoogleError(e);
-        problems.push(`${t.clientName} [${accountId}] failed: ${msg.slice(0, 200)}`);
-        console.log(`  ⚠ ${t.clientName}: ${msg.slice(0, 200)}`);
+        problems.push(`${t.clientName} [${accountId}] failed: ${msg.slice(0, 700)}`);
+        console.log(`  ⚠ ${t.clientName}: ${msg.slice(0, 700)}`);
         if (!dryRun) {
           await recordRecScan(c, t.clientId, PLATFORM, accountId, { ok: false, liveCount: null, whole: null, detailOk: null, note: msg }).catch(() => {});
         }

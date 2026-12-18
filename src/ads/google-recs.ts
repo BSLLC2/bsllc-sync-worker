@@ -97,7 +97,11 @@ export const REC_TYPE_NAMES = [
 const METRICS = ["impressions", "clicks", "cost_micros", "conversions", "conversions_value"] as const;
 export const GOOGLE_RECS_GAQL = `SELECT recommendation.resource_name, recommendation.type,
        recommendation.campaign, recommendation.ad_group, recommendation.campaign_budget,
-       recommendation.dismissed,
+       recommendation.dismissed
+  FROM recommendation`;
+
+/** Google's own estimate of the uplift. Its own query: if a field is rejected the list still reads. */
+export const GOOGLE_RECS_IMPACT_GAQL = `SELECT recommendation.resource_name,
        ${METRICS.map((m) => `recommendation.impact.base_metrics.${m}`).join(", ")},
        ${METRICS.map((m) => `recommendation.impact.potential_metrics.${m}`).join(", ")}
   FROM recommendation`;
@@ -213,6 +217,16 @@ export function normalizeRecommendation(
   };
   rec.id = recId(accountId, rec);
   return rec;
+}
+
+/** The impact pass: puts the uplift on the recs it names. A rec it did not return keeps null. */
+export function withImpact(recs: readonly NormalRec[], impactRows: readonly any[]): NormalRec[] {
+  const by = new Map<string, RecImpact>();
+  for (const row of impactRows) {
+    const n = normalizeRecommendation(row, "", {});
+    if (n?.impact) by.set(n.resourceName, n.impact);
+  }
+  return recs.map((r) => (by.has(r.resourceName) ? { ...r, impact: by.get(r.resourceName)! } : r));
 }
 
 /** The detail pass, keyed by resource name. A row it did not return keeps null. */
