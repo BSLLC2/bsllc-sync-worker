@@ -28,7 +28,7 @@ import { enums } from "google-ads-api";
 import {
   CLOSED_GONE_REASON, GOOGLE_RECS_DETAIL_GAQL, GOOGLE_RECS_GAQL, RECS_READ_CAP, REC_TYPE_NAMES, closeRecs,
   decodeRecType, ensureRecTables, normalizeRecommendation, parseRecDetails, planRecSync, readIsWhole, recId,
-  recordRecScan, storedRecs, OPT_SCORE_CAMPAIGN_GAQL, OPT_SCORE_CUSTOMER_GAQL, CAMPAIGN_LOST_SHARE_GAQL, buildScoreRows, numOrNull, OPT_SCORE_DDL, upsertRecs, withDetails, type NormalRec,
+  recordRecScan, storedRecs, OPT_SCORE_CAMPAIGN_GAQL, OPT_SCORE_CUSTOMER_GAQL, CAMPAIGN_LOST_SHARE_GAQL, buildScoreRows, describeGoogleError, numOrNull, OPT_SCORE_DDL, upsertRecs, withDetails, type NormalRec,
 } from "./ads/google-recs.js";
 
 let failures = 0;
@@ -267,6 +267,7 @@ section("9. Optimization score and share lost: absent is null, a failed read wri
   ok("lost shares attach to their campaign; absent stay null", rows.find((r) => r.campaignId === "1")?.lostBudget === 0.2 && rows.find((r) => r.campaignId === "2")?.lostRank === null);
   ok("a failed account read gives no account row (never a zero)", buildScoreRows(null, null, null).length === 0);
   ok("the three queries are SELECTs of fields Google defines", [OPT_SCORE_CUSTOMER_GAQL, OPT_SCORE_CAMPAIGN_GAQL, CAMPAIGN_LOST_SHARE_GAQL].every((q) => /^SELECT /.test(q)) && /optimization_score/.test(OPT_SCORE_CAMPAIGN_GAQL) && /LAST_30_DAYS/.test(CAMPAIGN_LOST_SHARE_GAQL));
+  ok("a GoogleAdsFailure is named, never [object Object]", describeGoogleError({ errors: [{ error_code: { query_error: "PROHIBITED_FIELD" }, message: "bad", location: { field_path_elements: [{ field_name: "metrics" }] } }] }) === "query_error=PROHIBITED_FIELD bad at metrics");
   ok("table is created idempotently", OPT_SCORE_DDL.every((d) => /IF NOT EXISTS/.test(d)));
 }
 console.log("\n" + "─".repeat(72));

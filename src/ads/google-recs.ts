@@ -97,7 +97,11 @@ export const REC_TYPE_NAMES = [
 const METRICS = ["impressions", "clicks", "cost_micros", "conversions", "conversions_value"] as const;
 export const GOOGLE_RECS_GAQL = `SELECT recommendation.resource_name, recommendation.type,
        recommendation.campaign, recommendation.ad_group, recommendation.campaign_budget,
-       recommendation.dismissed,
+       recommendation.dismissed
+  FROM recommendation`;
+
+/** Google's own estimate of the uplift. Its own query: if a field is rejected the list still reads. */
+export const GOOGLE_RECS_IMPACT_GAQL = `SELECT recommendation.resource_name,
        ${METRICS.map((m) => `recommendation.impact.base_metrics.${m}`).join(", ")},
        ${METRICS.map((m) => `recommendation.impact.potential_metrics.${m}`).join(", ")}
   FROM recommendation`;
@@ -213,6 +217,16 @@ export function normalizeRecommendation(
   };
   rec.id = recId(accountId, rec);
   return rec;
+}
+
+/** The impact pass: puts the uplift on the recs it names. A rec it did not return keeps null. */
+export function withImpact(recs: readonly NormalRec[], impactRows: readonly any[]): NormalRec[] {
+  const by = new Map<string, RecImpact>();
+  for (const row of impactRows) {
+    const n = normalizeRecommendation(row, "", {});
+    if (n?.impact) by.set(n.resourceName, n.impact);
+  }
+  return recs.map((r) => (by.has(r.resourceName) ? { ...r, impact: by.get(r.resourceName)! } : r));
 }
 
 /** The detail pass, keyed by resource name. A row it did not return keeps null. */
@@ -469,4 +483,26 @@ export async function writeScores(c: pg.Client, clientId: string, platform: stri
       [clientId, platform, accountId, r.scope, r.campaignId, r.campaignName, r.score, r.lostBudget, r.lostRank],
     );
   }
+}
+
+/**
+ * google-ads-api throws a GoogleAdsFailure object, not an Error, so String(e) is
+ * "[object Object]". Name each failure by error code, message and the field path.
+ */
+export function describeGoogleError(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === "object") {
+    const o = err as { errors?: unknown; message?: unknown };
+    if (Array.isArray(o.errors) && o.errors.length) {
+      return o.errors.map((e) => {
+        const g = e as { error_code?: Record<string, unknown>; message?: string; location?: { field_path_elements?: { field_name?: string }[] } };
+        const code = g.error_code ? Object.entries(g.error_code).map(([k, v]) => `${k}=${v}`).join(",") : "";
+        const path = (g.location?.field_path_elements ?? []).map((x) => x.field_name).filter(Boolean).join(".");
+        return [code, g.message, path ? `at ${path}` : ""].filter(Boolean).join(" ");
+      }).join(" | ").slice(0, 400);
+    }
+    if (typeof o.message === "string" && o.message) return o.message;
+    try { return JSON.stringify(err).slice(0, 400); } catch { /* fall through */ }
+  }
+  return String(err);
 }

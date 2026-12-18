@@ -7,8 +7,8 @@ import { openCustomer } from "./apply-ads-changes.js";
 import { mappedAccounts } from "./ads/store.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import {
-  GOOGLE_RECS_GAQL, GOOGLE_RECS_DETAIL_GAQL, RECS_READ_CAP, closeRecs, ensureRecTables, normalizeRecommendation,
-  OPT_SCORE_CUSTOMER_GAQL, OPT_SCORE_CAMPAIGN_GAQL, CAMPAIGN_LOST_SHARE_GAQL, buildScoreRows, ensureScoreTables, writeScores,
+  GOOGLE_RECS_GAQL, GOOGLE_RECS_DETAIL_GAQL, GOOGLE_RECS_IMPACT_GAQL, withImpact, RECS_READ_CAP, closeRecs, ensureRecTables, normalizeRecommendation,
+  OPT_SCORE_CUSTOMER_GAQL, OPT_SCORE_CAMPAIGN_GAQL, CAMPAIGN_LOST_SHARE_GAQL, buildScoreRows, describeGoogleError, ensureScoreTables, writeScores,
   parseRecDetails, planRecSync, readIsWhole, recordRecScan, storedRecs, upsertRecs, withDetails,
 } from "./ads/google-recs.js";
 
@@ -57,7 +57,8 @@ async function main() {
   const c = new pg.Client({ connectionString: cfg.databaseUrl });
   await c.connect();
   try {
-    const targets = await mappedAccounts(c, PLATFORM, onlyClient || undefined);
+    const internal = new Set((await c.query<{ id: string }>(`SELECT id FROM clients WHERE coalesce(is_internal, false) = true`)).rows.map((r) => r.id));
+    const targets = (await mappedAccounts(c, PLATFORM, onlyClient || undefined)).filter((t) => !internal.has(t.clientId) && !/\(internal\)/i.test(t.clientName));
     if (!targets.length) {
       console.log(`No mapped ${PLATFORM} accounts${onlyClient ? ` for ${onlyClient}` : ""}.`);
       emitJobSummary(formatJobSummary(
@@ -77,9 +78,28 @@ async function main() {
       const accountId = digitsOnly(t.accountId);
       try {
         const customer = await openCustomer(api, cfg, accountId);
+        // Optimization score and share of searches lost, three separate reads. A read
+        // that fails is left out (its columns stay null, never 0) and said so in the scan note.
+        const tryRead = async (q: string): Promise<any[] | null> => {
+          try { return (await customer.query(q)) ?? []; } catch (e) { console.log(`    · read failed (${q.slice(0, 60).replace(/\s+/g, " ")}…): ${describeGoogleError(e)}`); return null; }
+        };
+        const custRows = await tryRead(OPT_SCORE_CUSTOMER_GAQL);
+        const campRows = await tryRead(OPT_SCORE_CAMPAIGN_GAQL);
+        const shareRows = await tryRead(CAMPAIGN_LOST_SHARE_GAQL);
+        const scoreFailed = [custRows, campRows, shareRows].filter((x) => x === null).length;
+        if (scoreFailed) problems.push(`${t.clientName}: ${scoreFailed} of 3 score reads could not be read, so those figures are not recorded`);
+        const scoreRows = buildScoreRows(custRows, campRows, shareRows);
+        if (!dryRun && scoreRows.length) await writeScores(c, t.clientId, PLATFORM, accountId, scoreRows);
+
         const rows: any[] = (await customer.query(GOOGLE_RECS_GAQL)) ?? [];
         const whole = readIsWhole(rows.length, RECS_READ_CAP);
         let recs = rows.map((r) => normalizeRecommendation(r, accountId, byNumber)).filter((r): r is NonNullable<typeof r> => r != null);
+
+        try {
+          recs = withImpact(recs, (await customer.query(GOOGLE_RECS_IMPACT_GAQL)) ?? []);
+        } catch (e) {
+          problems.push(`${t.clientName}: the impact pass failed (${describeGoogleError(e).slice(0, 300)}), so suggestions carry no uplift estimate`);
+        }
 
         // The detail pass is its own query so one bad field cannot cost the base.
         let detailOk = true;
@@ -89,7 +109,7 @@ async function main() {
         } catch (e) {
           detailOk = false;
           detailFailed += 1;
-          problems.push(`${t.clientName}: the detail pass failed (${(e instanceof Error ? e.message : String(e)).slice(0, 120)}), so budget and keyword suggestions carry no detail`);
+          problems.push(`${t.clientName}: the detail pass failed (${describeGoogleError(e).slice(0, 120)}), so budget and keyword suggestions carry no detail`);
         }
 
         // Campaign names, so the dashboard can say which campaign without a lookup.
@@ -99,18 +119,6 @@ async function main() {
             if (r?.campaign?.id != null && r?.campaign?.name) names.set(String(r.campaign.id), String(r.campaign.name));
           }
         } catch { /* names are a convenience; their absence is a null on the row */ }
-
-        // Optimization score and share of searches lost, three separate reads. A read
-        // that fails is left out (its columns stay null, never 0) and said so in the scan note.
-        const tryRead = async (q: string): Promise<any[] | null> => {
-          try { return (await customer.query(q)) ?? []; } catch { return null; }
-        };
-        const custRows = await tryRead(OPT_SCORE_CUSTOMER_GAQL);
-        const campRows = await tryRead(OPT_SCORE_CAMPAIGN_GAQL);
-        const shareRows = await tryRead(CAMPAIGN_LOST_SHARE_GAQL);
-        const scoreFailed = [custRows, campRows, shareRows].filter((x) => x === null).length;
-        if (scoreFailed) problems.push(`${t.clientName}: ${scoreFailed} of 3 score reads could not be read, so those figures are not recorded`);
-        const scoreRows = buildScoreRows(custRows, campRows, shareRows);
 
         read += 1;
         totalRecs += recs.length;
@@ -124,7 +132,6 @@ async function main() {
           continue;
         }
 
-        if (scoreRows.length) await writeScores(c, t.clientId, PLATFORM, accountId, scoreRows);
         const plan = planRecSync(await storedRecs(c, PLATFORM, accountId), recs, whole);
         await upsertRecs(c, t.clientId, PLATFORM, accountId, plan.upsert, names);
         await closeRecs(c, plan.close);
@@ -141,9 +148,9 @@ async function main() {
         // One account's credentials or API hiccup must not take the run down. The
         // scan row is marked failed and nothing is closed, so the last good list
         // stands and the dashboard says when it was last read.
-        const msg = e instanceof Error ? e.message : String(e);
-        problems.push(`${t.clientName} [${accountId}] failed: ${msg.slice(0, 200)}`);
-        console.log(`  ⚠ ${t.clientName}: ${msg.slice(0, 200)}`);
+        const msg = describeGoogleError(e);
+        problems.push(`${t.clientName} [${accountId}] failed: ${msg.slice(0, 700)}`);
+        console.log(`  ⚠ ${t.clientName}: ${msg.slice(0, 700)}`);
         if (!dryRun) {
           await recordRecScan(c, t.clientId, PLATFORM, accountId, { ok: false, liveCount: null, whole: null, detailOk: null, note: msg }).catch(() => {});
         }
