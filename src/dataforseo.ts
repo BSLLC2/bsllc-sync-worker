@@ -154,6 +154,41 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * is nothing). `domain` is the tracked domain (bare host). Depth 100 = first
  * ten pages.
  */
+const US_STATES: Record<string, string> = {
+  AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut", DE: "Delaware",
+  FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky",
+  LA: "Louisiana", ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri",
+  MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York",
+  NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island",
+  SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont", VA: "Virginia",
+  WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming", DC: "District of Columbia",
+};
+const STATE_NAMES = new Set(Object.values(US_STATES).map((n) => n.toLowerCase()));
+
+/**
+ * The provider takes a location only in its exact form: "City,State,United States" (no spaces after commas, state spelled out),
+ * "State,United States" or "United States". Our keyword sheets carry "Cincinnati, OH". Convert what can be read; anything else
+ * becomes "United States" so an invalid name is never sent (a rejected name fails the whole check for that keyword).
+ */
+export function providerLocationName(raw: string | null | undefined): string {
+  const parts = String(raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!parts.length) return "United States";
+  const last = parts[parts.length - 1]!.toLowerCase();
+  const country = ["united states", "usa", "us", "u.s."].includes(last);
+  const body = country ? parts.slice(0, -1) : parts;
+  if (!body.length) return "United States";
+  const st = (x: string): string | null => {
+    const up = x.toUpperCase().replace(/\./g, "");
+    if (US_STATES[up]) return US_STATES[up]!;
+    return STATE_NAMES.has(x.toLowerCase()) ? Object.values(US_STATES).find((n) => n.toLowerCase() === x.toLowerCase())! : null;
+  };
+  if (body.length === 1) { const s = st(body[0]!); return s ? `${s},United States` : "United States"; }
+  if (body.length === 2) { const s = st(body[1]!); return s ? `${body[0]},${s},United States` : "United States"; }
+  const s = st(body[1]!);
+  if (body.length === 3 && s) return `${body[0]},${s},United States`;
+  return "United States";
+}
+
 export async function serpRanks(
   creds: DfsCreds,
   domain: string,
@@ -168,7 +203,7 @@ export async function serpRanks(
         try {
           resp = await post(creds, "/serp/google/organic/live/advanced", [{
             keyword: t.keyword,
-            location_name: t.locationName,
+            location_name: providerLocationName(t.locationName),
             language_name: t.languageName || "English",
             device: t.device || "desktop",
             depth: 100,
@@ -232,6 +267,8 @@ export interface AeoResult {
   mentioned: boolean;
   /** The tracked domain was cited (link/annotation) in the answer. */
   cited: boolean;
+  /** First address on the client's own site the answer cited, cut to its path. Null when none. */
+  citedUrl?: string | null;
   error: string | null;
 }
 
@@ -255,6 +292,10 @@ function extractAnswer(result: any): { text: string; urls: string[] } {
     }
   }
   return { text: text.trim(), urls };
+}
+
+function pathOf(url: string): string | null {
+  try { const u = new URL(url); return (u.pathname + u.search).slice(0, 300) || "/"; } catch { return null; }
 }
 
 function hostMatches(target: string, url: string): boolean {
@@ -290,8 +331,9 @@ export async function aeoCheck(
     const result = Array.isArray(rt.result) ? rt.result[0] : null;
     const { text, urls } = extractAnswer(result);
     const mentioned = brand.trim().length > 0 && text.toLowerCase().includes(brand.trim().toLowerCase());
-    const cited = Boolean(domain && urls.some((u) => hostMatches(domain, u)));
-    return { prompt, provider, mentioned, cited, error: null };
+    const citedHit = domain ? urls.find((u) => hostMatches(domain, u)) : undefined;
+    const cited = Boolean(citedHit);
+    return { prompt, provider, mentioned, cited, citedUrl: citedHit ? pathOf(citedHit) : null, error: null };
   } catch (e) {
     return { prompt, provider, mentioned: false, cited: false, error: e instanceof Error ? e.message : String(e) };
   }

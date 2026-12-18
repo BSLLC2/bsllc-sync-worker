@@ -1,6 +1,7 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
 import pg from "pg";
+import { randomUUID } from "node:crypto";
 import { runDashboardSync, type SyncEntry } from "./emit.js";
 import { credsFromEnv, aeoCheck, AEO_PROVIDERS, type AeoResult } from "./dataforseo.js";
 
@@ -21,6 +22,8 @@ import { credsFromEnv, aeoCheck, AEO_PROVIDERS, type AeoResult } from "./datafor
  * tight and cadence weekly.
  */
 
+/** Same normalisation as the app's promptKey (shared/aeo-answers.ts). */
+const promptKey = (text: string): string => String(text ?? "").toLowerCase().replace(/\s+/g, " ").trim();
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 interface ClientRow { id: string; name: string; brand_name: string | null; seo_domain: string | null; }
@@ -52,25 +55,26 @@ async function main() {
   c.on("error", (e) => console.error(`database connection error (ignored, nothing is read from it after the first step): ${e.message}`));
   await c.connect();
   const syncs: SyncEntry[] = [];
-  const work: Array<{ client: ClientRow; prompts: string[] }> = [];
+  const work: Array<{ client: ClientRow; prompts: Array<{ id: string; prompt: string }> }> = [];
   try {
     const clients = (await c.query<ClientRow>(
-      `SELECT id, name, brand_name, seo_domain FROM clients`,
+      `SELECT id, name, brand_name, seo_domain FROM clients WHERE coalesce(status, '') <> 'churned' AND coalesce(is_internal, false) = false`,
     )).rows;
     for (const client of clients) {
       const slug = slugify(client.name);
       if (onlyClient && slug !== onlyClient && client.id !== onlyClient) continue;
-      const prompts = (await c.query<{ prompt: string }>(
-        `SELECT prompt FROM aeo_prompts WHERE client_id = $1 AND active = true`,
+      const prompts = (await c.query<{ id: string; prompt: string }>(
+        `SELECT id, prompt FROM aeo_prompts WHERE client_id = $1 AND active = true`,
         [client.id],
-      )).rows.map((r) => r.prompt);
+      )).rows;
       if (prompts.length) work.push({ client, prompts });
     }
   } finally {
     await c.end().catch(() => {});
   }
   {
-    for (const { client, prompts } of work) {
+    for (const { client, prompts: promptRows } of work) {
+      const prompts = promptRows.map((r) => r.prompt);
       const slug = slugify(client.name);
 
       const brand = (client.brand_name?.trim() || client.name).trim();
@@ -85,11 +89,14 @@ async function main() {
       let errors = 0;
       let calls = 0;
 
-      for (const prompt of prompts) {
+      const checkedAt = new Date();
+      const toStore: Array<{ promptId: string; prompt: string; r: AeoResult }> = [];
+      for (const { id: promptId, prompt } of promptRows) {
         const results: AeoResult[] = await Promise.all(
           providers.map((p) => aeoCheck(creds, p, prompt, brand, domain)),
         );
         calls += results.length;
+        for (const r of results) toStore.push({ promptId, prompt, r });
         let anyMention = false;
         let anyCite = false;
         for (const r of results) {
@@ -99,6 +106,28 @@ async function main() {
         }
         if (anyMention) mentionedPrompts++;
         if (anyCite) citedPrompts++;
+      }
+
+      // The app's reader ("AI answers" in the reader health, per-question answers) reads aeo_prompt_results, not the metric snapshot.
+      // Written on a short connection after the provider calls, so none is held open across them.
+      if (!dryRun && toStore.length) {
+        const w = new pg.Client({ connectionString: databaseUrl });
+        w.on("error", () => {});
+        try {
+          await w.connect();
+          for (const { promptId, prompt, r } of toStore) {
+            await w.query(
+              `INSERT INTO aeo_prompt_results (id, client_id, prompt_id, prompt_key, provider, checked_at, mentioned, cited, cited_url, error)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+               ON CONFLICT (client_id, prompt_key, provider, checked_at) DO NOTHING`,
+              [randomUUID(), client.id, promptId, promptKey(prompt), r.provider, checkedAt,
+               r.error ? null : r.mentioned, r.error ? null : r.cited, r.error ? null : (r.citedUrl ?? null), r.error ? r.error.slice(0, 300) : null],
+            );
+          }
+          console.log(`  stored ${toStore.length} per-question results for ${slug}`);
+        } catch (e) {
+          console.error(`  could not store per-question results for ${slug}: ${e instanceof Error ? e.message : String(e)}`);
+        } finally { await w.end().catch(() => {}); }
       }
 
       const now = new Date();
