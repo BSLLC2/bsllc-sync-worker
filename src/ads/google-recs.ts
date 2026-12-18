@@ -470,3 +470,25 @@ export async function writeScores(c: pg.Client, clientId: string, platform: stri
     );
   }
 }
+
+/**
+ * google-ads-api throws a GoogleAdsFailure object, not an Error, so String(e) is
+ * "[object Object]". Name each failure by error code, message and the field path.
+ */
+export function describeGoogleError(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === "object") {
+    const o = err as { errors?: unknown; message?: unknown };
+    if (Array.isArray(o.errors) && o.errors.length) {
+      return o.errors.map((e) => {
+        const g = e as { error_code?: Record<string, unknown>; message?: string; location?: { field_path_elements?: { field_name?: string }[] } };
+        const code = g.error_code ? Object.entries(g.error_code).map(([k, v]) => `${k}=${v}`).join(",") : "";
+        const path = (g.location?.field_path_elements ?? []).map((x) => x.field_name).filter(Boolean).join(".");
+        return [code, g.message, path ? `at ${path}` : ""].filter(Boolean).join(" ");
+      }).join(" | ").slice(0, 400);
+    }
+    if (typeof o.message === "string" && o.message) return o.message;
+    try { return JSON.stringify(err).slice(0, 400); } catch { /* fall through */ }
+  }
+  return String(err);
+}
