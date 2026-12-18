@@ -8,6 +8,8 @@
     "node": ">=18"
   },
   "scripts": {
+    "data-landed": "tsx src/data-landed.ts",
+    "verify-data-landed": "tsx src/verify-data-landed.ts",
     "mint-token": "tsx src/mint-refresh-token.ts",
     "import-csv": "tsx src/import-csv.ts",
     "import-hubspot": "tsx src/import-hubspot.ts",
