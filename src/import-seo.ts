@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { runDashboardSync, type SyncEntry } from "./emit.js";
 import { credsFromEnv, serpRanks, type SerpTask, type SerpResult } from "./dataforseo.js";
+import { blindCheck, mostFailed } from "./rank-check-health.js";
 
 /**
  * Weekly SEO rank tracking via DataForSEO's SERP API. Reads each client's
@@ -46,9 +47,10 @@ async function main() {
   const c = new pg.Client({ connectionString: databaseUrl });
   await c.connect();
   const syncs: SyncEntry[] = [];
+  const redLines: string[] = [];
   try {
     const clients = (await c.query<ClientRow>(
-      `SELECT id, name, seo_domain, seo_location FROM clients WHERE seo_domain IS NOT NULL AND btrim(seo_domain) <> ''`,
+      `SELECT id, name, seo_domain, seo_location FROM clients WHERE seo_domain IS NOT NULL AND btrim(seo_domain) <> '' AND coalesce(status, '') <> 'churned' AND coalesce(is_internal, false) = false`,
     )).rows;
 
     for (const client of clients) {
@@ -125,6 +127,12 @@ async function main() {
       const coreResults = results.filter((_, i) => targets[i]?.report_status !== "baseline");
       const skippedBaseline = results.length - coreResults.length;
 
+      // A check can finish and still have read nothing. Say so in the log, on the sync and on the job's heartbeat, so it is never a green week.
+      const failedShare = mostFailed(results);
+      if (failedShare) redLines.push(`${slug}: ${failedShare}`);
+      const blind = blindCheck(domain, results);
+      if (blind) { redLines.push(`${slug}: ${blind}`); console.log(`! ${slug}: ${blind}`); }
+
       const tracked = coreResults.length;
       const ranked = coreResults.filter((r) => r.rank != null);
       const okErrors = coreResults.filter((r) => r.error).length;
@@ -140,7 +148,7 @@ async function main() {
       syncs.push({
         ...base,
         data_state: "live",
-        error_message: okErrors ? `${okErrors}/${tracked} keyword(s) errored` : null,
+        error_message: blind ?? (okErrors ? `${okErrors}/${tracked} keyword(s) errored` : null),
         metrics: {
           "seo.keywords_tracked": tracked,
           "seo.keywords_ranked": ranked.length,
@@ -162,6 +170,8 @@ async function main() {
 
   if (!syncs.length) { console.log("No clients with SEO targets — nothing to sync."); return; }
   const code = runDashboardSync({ dashboardDir, databaseUrl }, syncs, { dryRun });
+  // The positions are kept either way. The run itself is red when a book's checks mostly failed or found no site, so the heartbeat says so.
+  if (redLines.length) { console.error(`Position checks need a look:\n${redLines.join("\n")}`); process.exit(code || 1); }
   process.exit(code);
 }
 

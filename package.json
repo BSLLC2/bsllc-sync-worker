@@ -187,6 +187,7 @@
     "debug-och-duplicate-admissions": "tsx src/debug-och-duplicate-admissions.ts",
     "integrus-strategy-check": "tsx src/integrus-strategy-check.ts",
     "integrus-strategy-check-2": "tsx src/integrus-strategy-check-2.ts",
+    "verify-seo-readers": "tsx src/verify-seo-readers.ts",
     "verify-alert-reminder": "tsx src/verify-alert-reminder.ts"
   },
   "dependencies": {

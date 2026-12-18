@@ -62,7 +62,14 @@ export interface SerpResult {
   /** Whether the SERP showed an AI Overview block (a signal the query is AEO-relevant). */
   aiOverview: boolean;
   error: string | null;
+  /** The tracked site's own page, only where the result's address is not a Google redirect. Never a redirect link. */
+  url?: string | null;
+  /** How many items the provider returned. Zero is an empty answer, an error, never "not found". */
+  itemsReturned?: number;
+  /** The first page of organic results, read past redirect wrapping. */
+  organic?: SerpOrganic[];
 }
+export interface SerpOrganic { position: number; url: string; domain: string; title: string | null }
 
 /** Does an organic result's domain/url belong to the tracked domain? */
 function domainMatches(target: string, itemDomain?: string, itemUrl?: string): boolean {
@@ -80,6 +87,37 @@ function domainMatches(target: string, itemDomain?: string, itemUrl?: string): b
   return false;
 }
 
+/**
+ * From mid-October 2026 the provider lists organic results with `url` = "https://google.com/goto?url=<opaque>" and
+ * `domain` = "google.com"; the real site is only in `breadcrumb`. Matching on `domain`/`url` alone read every check as "not found".
+ */
+const bareHost = (c: string): string => c.replace(/^https?:\/\//i, "").replace(/^www\./i, "").split(/[\/\s\u203a?#]/)[0]!.toLowerCase();
+const isGoogleWrap = (u: unknown): boolean => /^(https?:\/\/)?(www\.)?google\.[a-z.]+\/(goto|url)\b/i.test(String(u ?? ""));
+
+/** The site an organic result belongs to, read past a Google redirect wrapper. Empty where no field names a site. */
+export function organicHost(it: any): string {
+  const direct = it?.url && !isGoogleWrap(it.url) ? bareHost(String(it.url)) : "";
+  if (direct && /\./.test(direct)) return direct;
+  const cands = [it?.domain, it?.breadcrumb, it?.website_name, it?.cache_url].map((x: any) => String(x ?? "")).filter(Boolean);
+  return cands.map(bareHost).find((h) => /\./.test(h) && h !== "google.com") ?? "";
+}
+
+/** The first organic results with the site each really belongs to. Results naming no site are left out. */
+export function topOrganic(items: readonly any[], kept = 10): SerpOrganic[] {
+  const out: SerpOrganic[] = [];
+  for (const it of items) {
+    if (it?.type !== "organic") continue;
+    const position = typeof it.rank_absolute === "number" ? it.rank_absolute : (typeof it.rank_group === "number" ? it.rank_group : null);
+    const domain = organicHost(it);
+    if (position == null || !domain) continue;
+    const url = it.url && !isGoogleWrap(it.url) ? String(it.url) : `https://${domain}/`;
+    const title = typeof it.title === "string" ? it.title.replace(/\s+/g, " ").trim().slice(0, 200) || null : null;
+    out.push({ position, url, domain, title });
+    if (out.length >= kept) break;
+  }
+  return out;
+}
+
 /** Run `fn` over `items` with at most `limit` in flight at once. */
 async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
@@ -93,6 +131,17 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T)
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return out;
 }
+
+/**
+ * A failure worth asking again: the provider's own server trouble (5xxxx), its rate limit (40202, 429) or a dropped connection.
+ * A rejected place, a bad login and a balance problem are not: asking again changes nothing and spends units.
+ */
+export function isTransientDfs(statusCode: number | null | undefined, message: string | null | undefined): boolean {
+  if (typeof statusCode === "number" && (statusCode === 40202 || (statusCode >= 50000 && statusCode < 60000))) return true;
+  return /\b(429|50[0-9]|timeout|timed out|econnreset|etimedout|socket|fetch failed|rate limit)\b/i.test(String(message ?? ""));
+}
+const TRANSIENT_TRIES = 3;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Look up organic rank for one keyword at a time — the live/advanced endpoint
@@ -113,14 +162,25 @@ export async function serpRanks(
   if (!tasks.length) return [];
   return mapWithConcurrency(tasks, 8, async (t): Promise<SerpResult> => {
     try {
-      const resp = await post(creds, "/serp/google/organic/live/advanced", [{
-        keyword: t.keyword,
-        location_name: t.locationName,
-        language_name: t.languageName || "English",
-        device: t.device || "desktop",
-        depth: 100,
-      }]);
-      const rt = Array.isArray(resp?.tasks) ? resp.tasks[0] : null;
+      let resp: any = null;
+      let rt: any = null;
+      for (let attempt = 1; attempt <= TRANSIENT_TRIES; attempt++) {
+        try {
+          resp = await post(creds, "/serp/google/organic/live/advanced", [{
+            keyword: t.keyword,
+            location_name: t.locationName,
+            language_name: t.languageName || "English",
+            device: t.device || "desktop",
+            depth: 100,
+          }]);
+        } catch (e) {
+          if (attempt < TRANSIENT_TRIES && isTransientDfs(null, e instanceof Error ? e.message : String(e))) { await sleep(1500 * attempt); continue; }
+          throw e;
+        }
+        rt = Array.isArray(resp?.tasks) ? resp.tasks[0] : null;
+        if (rt && rt.status_code !== 20000 && attempt < TRANSIENT_TRIES && isTransientDfs(rt.status_code, rt.status_message)) { await sleep(1500 * attempt); continue; }
+        break;
+      }
       if (!rt || rt.status_code !== 20000) {
         return { keyword: t.keyword, rank: null, aiOverview: false, error: rt?.status_message || "no task result" };
       }
@@ -128,13 +188,16 @@ export async function serpRanks(
       const items: any[] = Array.isArray(result?.items) ? result.items : [];
       let rank: number | null = null;
       let aiOverview = false;
+      let rankingUrl: string | null = null;
       for (const it of items) {
         if (it?.type === "ai_overview") aiOverview = true;
-        if (it?.type === "organic" && rank == null && domainMatches(domain, it.domain, it.url)) {
+        if (it?.type === "organic" && rank == null && domainMatches(domain, organicHost(it), it?.url && !isGoogleWrap(it.url) ? it.url : undefined)) {
           rank = typeof it.rank_absolute === "number" ? it.rank_absolute : (typeof it.rank_group === "number" ? it.rank_group : null);
+          if (it.url && !isGoogleWrap(it.url)) rankingUrl = String(it.url);
         }
       }
-      return { keyword: t.keyword, rank, aiOverview, error: null };
+      if (items.length === 0) return { keyword: t.keyword, rank: null, aiOverview: false, error: "empty answer from the provider (no results for this search)", itemsReturned: 0 };
+      return { keyword: t.keyword, rank, aiOverview, error: null, url: rankingUrl, itemsReturned: items.length, organic: topOrganic(items) };
     } catch (e) {
       return { keyword: t.keyword, rank: null, aiOverview: false, error: e instanceof Error ? e.message : String(e) };
     }
