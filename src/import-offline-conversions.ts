@@ -10,7 +10,7 @@ import { phone10, lastDobKey, lastNameOf, parseSheetDate, ymd, isAdmittedStatus,
 import { findHeaderRow, resolveAdmissionColumns, describeColumns, contentResolvedNote } from "./och-sheet-columns.js";
 import { ochSheetId, pickAdmissionTab, boardRange, rowsCapped, ROW_LIMIT } from "./och-sheet-target.js";
 import { accessToken, sheetsBase } from "./och-google.js";
-import { getAccessToken as dmToken, buildIngestBody, chunk, ingest, requestStatus, validationAllows, actionFault, tallyBatch, type DmRow, type DmDestination, type IngestTally } from "./ads/data-manager.js";
+import { getAccessToken as dmToken, buildIngestBody, chunk, ingest, requestStatus, validationAllows, actionFault, tallyBatch, eventIsPast, clickFits, CLICK_WINDOW_DAYS, sentRequestsKey, parseSentRequests, keepSentRequests, sentRequestLine, statusFinal, type DmRow, type DmDestination, type IngestTally, type SentRequest } from "./ads/data-manager.js";
 // Enhanced conversions for leads (R25): hashed phone / email ride with each conversion when the gate allows.
 // Raw values and hashes stay in memory; only counts are logged or recorded.
 import { OCH_SLUG, hashedIdentifiers, identifierGate, identifierCounts, identifierSummary, identifierRecord, identifierRecordKey, identifiersCleanWithin, CHECK_SAMPLE_MAX } from "./ads/user-identifiers.js";
@@ -183,11 +183,12 @@ async function main() {
       if (i.phone10) byPhone.set(i.phone10, [...(byPhone.get(i.phone10) ?? []), i]);
       if (i.lastDob) byNameDob.set(i.lastDob, [...(byNameDob.get(i.lastDob) ?? []), i]);
     }
-    const pickFor = (list: Inquiry[] | undefined, admitted: Date): Inquiry | undefined => {
-      if (!list?.length) return undefined;
-      const dayAfter = admitted.getTime() + 86_400_000;
-      return list.find((i) => i.submittedAt.getTime() <= dayAfter) ?? list[0];
-    };
+    // The latest click that fits Google's clock: before the end of the admission day, within 90 days of it and of now
+    // (clickFits). A click after the admission, or an older one, cannot be credited, so it is never picked (it used to
+    // fall back to the newest click overall, which Google drops after accepting the request).
+    const runNow = new Date();
+    const pickFor = (list: Inquiry[] | undefined, admitted: Date): Inquiry | undefined =>
+      list?.find((i) => clickFits(i.submittedAt, ymd(admitted), runNow));
 
     // 2. Admissions from the sheet (Admission Board tab).
     const token = await sheetsToken();
@@ -242,14 +243,22 @@ async function main() {
     // contactPhone / contactEmail: in memory only, hashed at send time and then dropped (never logged or stored).
     interface Match { gclid: string; date: Date; matchedBy: "phone" | "name_dob"; name: string; contactPhone: string | null; contactEmail: string | null; }
     const matches: Match[] = [];
+    let outsideWindow = 0, notYetPast = 0;
     for (const a of admissions) {
       let inq: Inquiry | undefined;
       let by: "phone" | "name_dob" | null = null;
+      const known = (a.phone10 && byPhone.has(a.phone10)) || (a.lastDob && byNameDob.has(a.lastDob));
       if (a.phone10 && byPhone.has(a.phone10)) { inq = pickFor(byPhone.get(a.phone10), a.date); by = "phone"; }
-      else if (a.lastDob && byNameDob.has(a.lastDob)) { inq = pickFor(byNameDob.get(a.lastDob), a.date); by = "name_dob"; }
-      if (inq && by) matches.push({ gclid: inq.gclid, date: a.date, matchedBy: by, name: a.name, contactPhone: a.phone10 ? a.phone : inq.phone, contactEmail: inq.email });
+      if (!inq && a.lastDob && byNameDob.has(a.lastDob)) { inq = pickFor(byNameDob.get(a.lastDob), a.date); by = "name_dob"; }
+      if (!inq && known) { outsideWindow++; continue; }
+      if (!inq || !by) continue;
+      // Google refuses a conversion whose time is still ahead; an admission dated today goes on the next run.
+      if (!eventIsPast(ymd(a.date), runNow)) { notYetPast++; continue; }
+      matches.push({ gclid: inq.gclid, date: a.date, matchedBy: by, name: a.name, contactPhone: a.phone10 ? a.phone : inq.phone, contactEmail: inq.email });
     }
     console.log(`Matched admissions ↔ ad clicks: ${matches.length}`);
+    if (outsideWindow) console.log(`Matched a form lead but no click Google can credit (click after the admission, or over ${CLICK_WINDOW_DAYS} days old): ${outsideWindow}. Not sent.`);
+    if (notYetPast) console.log(`Admission day not over yet (Eastern): ${notYetPast}. Sent on the next run.`);
     if (matches.length === 0) {
       console.log("No admissions matched a gclid inquiry in the window. Exiting cleanly.");
       return;
@@ -266,6 +275,7 @@ async function main() {
       if (seen.length === 0) fresh.push(m);
     }
     console.log(`New (not yet uploaded): ${fresh.length}`);
+    if (args.api && !args.dryRun && !args.csvPath) await followUpSentRequests(pgc, args.clientSlug);
 
     // Identifiers (R25): an OCH upload (send or validate) carries them only when OCH_ENHANCED_IDENTIFIERS=send.
     // Without the switch the admissions still go, by click id alone.
@@ -435,7 +445,15 @@ async function main() {
       console.error("Not sending: no validate-only pass on record in the last 14 days. Run this job with --api=validate first and read the result.");
       process.exit(1);
     }
-    const sent = await ingestAll(dmTok, dest, buildRows(includeIds), false);
+    const sentIds: string[] = [];
+    const sent = await ingestAll(dmTok, dest, buildRows(includeIds), false, sentIds);
+    if (sentIds.length) {
+      const key = sentRequestsKey(args.clientSlug);
+      const { rows: pr } = await pgc.query<{ value: string }>("SELECT value FROM app_settings WHERE key=$1", [key]);
+      const at = new Date().toISOString();
+      const list = keepSentRequests([...parseSentRequests(pr[0]?.value), ...sentIds.map((id) => ({ id, at, rows: batch.length }))], new Date());
+      await pgc.query("INSERT INTO app_settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify(list)]);
+    }
     if (sent.failedBatches > 0) { await recordStats("send", sent, sent.firstReason ?? "Data Manager did not take a batch"); console.error(`Data Manager did not take ${sent.failedBatches} batch(es). First reason: ${sent.firstReason ?? "not stated"}.`); process.exit(1); }
     // Keep the refusal on the Setup row when this send went without identifiers.
     if (!idRefusal) await saveIdRecord("send", sent);
@@ -456,16 +474,46 @@ async function main() {
 }
 
 /** Every batch through ingest, tallied. Counts and scrubbed reasons only reach the log. */
-async function ingestAll(tok: string, dest: DmDestination, rows: DmRow[], validateOnly: boolean): Promise<IngestTally> {
+async function ingestAll(tok: string, dest: DmDestination, rows: DmRow[], validateOnly: boolean, requestIds?: string[]): Promise<IngestTally> {
   let t: IngestTally = { accepted: 0, refused: 0, failedBatches: 0, firstReason: null };
   for (const part of chunk(rows)) {
     const ans = await ingest(tok, buildIngestBody(dest, part, validateOnly));
     if (!ans.ok) console.error(`Data Manager refused ${part.length} row(s) (HTTP ${ans.status}): ${ans.reason}${ans.scopeProblem ? " The credential needs the Data Manager scope and the account must be linked as a destination." : ""}`);
     const st = ans.ok && ans.requestId ? await requestStatus(tok, ans.requestId) : null;
-    if (ans.ok && ans.requestId) console.log(`Request ${ans.requestId}: ${st ? `received ${st.received ?? "?"}, failed ${st.failed ?? "?"}` : "status not readable yet"}.`);
+    if (ans.ok && ans.requestId) console.log(`Request ${ans.requestId}: ${st ? `received ${st.received ?? "?"}, failed ${st.failed ?? "?"}` : "status not readable yet (read again on the next runs)"}.`);
+    if (ans.ok && ans.requestId && requestIds) requestIds.push(ans.requestId);
     t = tallyBatch(t, part.length, ans, st);
   }
   return t;
+}
+
+/**
+ * Read again every request sent in the last 14 days that Google has not finished, and log what it did with the rows
+ * (state, received, failed, reason codes: counts and codes only). A request Google finished with failed rows turns the
+ * run red once (exit code 1), so Data health shows it; it is then marked final and not reported again.
+ */
+async function followUpSentRequests(pgc: pg.Client, slug: string): Promise<void> {
+  const key = sentRequestsKey(slug);
+  const { rows } = await pgc.query<{ value: string }>("SELECT value FROM app_settings WHERE key=$1", [key]);
+  const list: SentRequest[] = keepSentRequests(parseSentRequests(rows[0]?.value), new Date());
+  const open = list.filter((r) => !r.final);
+  if (!open.length) { if (list.length) console.log(`Sent requests in the last 14 days: ${list.length}, all answered by Google.`); return; }
+  let tok: string;
+  try { tok = await dmToken(process.env); } catch { console.log(`Sent requests waiting on Google: ${open.length}. Could not read them (no Data Manager token).`); return; }
+  let dropped = 0;
+  for (const r of open) {
+    const s = await requestStatus(tok, r.id);
+    console.log(sentRequestLine(r, s));
+    if (s && statusFinal(s)) {
+      r.final = true; r.state = s.state ?? null; r.received = s.received; r.failed = s.failed;
+      if ((s.failed ?? 0) > 0 || s.state === "FAILED") dropped += s.failed ?? r.rows;
+    }
+  }
+  await pgc.query("INSERT INTO app_settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify(list)]);
+  if (dropped) {
+    console.error(`Google accepted the request but did not record ${dropped} admission(s). Read the reason codes above.`);
+    process.exitCode = 1;
+  }
 }
 
 main().catch((e) => { console.error(e instanceof Error ? e.message : e); process.exit(1); });
