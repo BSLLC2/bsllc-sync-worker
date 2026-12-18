@@ -43,6 +43,12 @@ export interface AdmissionRecord {
   referent: string | null;
   attributable: boolean;
   attribution_source: string | null;
+  /** The web_inquiries row this admission matched (app v288). Optional: omitted means not matched. */
+  matched_inquiry_id?: string | null;
+  matched_inquiry_on?: string | null;
+  match_key?: "phone" | "last_dob" | null;
+  /** The board's Inquiry Received day (YYYY-MM-DD), where the row has one. */
+  inquiry_received?: string | null;
 }
 
 /**

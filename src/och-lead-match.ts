@@ -146,6 +146,8 @@ export interface LeadVerdict {
   via: MatchVia;
   /** Any lead we hold for this person, attributing or not. */
   known: Lead | null;
+  /** How `known` was found: the attributing match's key when there is one, else the all-leads match's. */
+  knownVia?: MatchVia;
 }
 
 /** Match one admission against the index: phone first, then lastname+DOB. */
@@ -157,8 +159,30 @@ export function matchAdmission(index: LeadIndex, keys: { phone: string | null; l
     return byDob ? { lead: byDob, via: "web_inquiry_dob" } : { lead: null, via: null };
   };
   const attributing = pick(index.attributing);
-  const known = attributing.lead ?? pick(index.all).lead;
-  return { attributing: attributing.lead, via: attributing.via, known };
+  const any = attributing.lead ? attributing : pick(index.all);
+  return { attributing: attributing.lead, via: attributing.via, known: any.lead, knownVia: any.via };
+}
+
+/**
+ * The enquiry an admission ties to, in the dashboard's own admissions columns (app v288: matched_inquiry_id,
+ * matched_inquiry_on, match_key). Without these the dashboard cannot place an admission on the channel its
+ * enquiry came from, and every channel but a Google click reads "not traced". The lead that attributes wins,
+ * else any lead we hold; a lead with no id writes nothing. Ids and a day only: no name, phone or birth date.
+ */
+export interface MatchedInquiryFields {
+  matched_inquiry_id: string | null;
+  matched_inquiry_on: string | null;
+  match_key: "phone" | "last_dob" | null;
+}
+export function matchedInquiryFields(v: LeadVerdict): MatchedInquiryFields {
+  const lead = v.known;
+  if (!lead?.id) return { matched_inquiry_id: null, matched_inquiry_on: null, match_key: null };
+  const via = v.knownVia ?? v.via;
+  return {
+    matched_inquiry_id: lead.id,
+    matched_inquiry_on: Number.isFinite(lead.submittedAt.getTime()) ? lead.submittedAt.toISOString().slice(0, 10) : null,
+    match_key: via === "web_inquiry_phone" ? "phone" : via === "web_inquiry_dob" ? "last_dob" : null,
+  };
 }
 
 /** How the readout says what a lead proves, in a person's words. */

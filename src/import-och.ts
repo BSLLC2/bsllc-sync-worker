@@ -9,7 +9,7 @@ import { phone10, lastDobKey, lastNameOf, parseSheetDate, ym as ymOf, isAdmitted
 // know can still be ours if a lead we captured carries the same phone (or
 // surname + DOB). It is the only path that catches those, so it is pure and
 // tested rather than inline here — see och-lead-match.ts.
-import { buildLeadIndex, matchAdmission, leadLine, MATCH_WINDOW_DAYS, type LeadIndex } from "./och-lead-match.js";
+import { buildLeadIndex, matchAdmission, matchedInquiryFields, leadLine, MATCH_WINDOW_DAYS, type LeadIndex } from "./och-lead-match.js";
 import { findHeaderRow, resolveAdmissionColumns, describeColumns, contentResolvedNote, type AdmissionColumns } from "./och-sheet-columns.js";
 import { backfillExclusionLine } from "./lead-provenance.js";
 import { findNotesCol, intakeReasonRecord, onePerInquiry, type IntakeReasonRecord } from "./och-intake-reasons.js";
@@ -435,6 +435,9 @@ async function main() {
       referent: ref === "(blank)" ? null : ref,
       attributable,
       attribution_source: referentSaysYes ? "referent" : webInquiryMatchedGclid ? "web_inquiry_gclid" : webInquiryMatchVia,
+      // The enquiry behind the admission, so the dashboard can place it on its channel (ids and days only).
+      ...matchedInquiryFields(verdict),
+      inquiry_received: (() => { for (const c of inquiryCols) { const d = parseSheetDate(row[c]); if (d) return d.toISOString().slice(0, 10); } return null; })(),
     });
   }
 
