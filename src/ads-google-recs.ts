@@ -8,6 +8,7 @@ import { mappedAccounts } from "./ads/store.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import {
   GOOGLE_RECS_GAQL, GOOGLE_RECS_DETAIL_GAQL, RECS_READ_CAP, closeRecs, ensureRecTables, normalizeRecommendation,
+  OPT_SCORE_CUSTOMER_GAQL, OPT_SCORE_CAMPAIGN_GAQL, CAMPAIGN_LOST_SHARE_GAQL, buildScoreRows, ensureScoreTables, writeScores,
   parseRecDetails, planRecSync, readIsWhole, recordRecScan, storedRecs, upsertRecs, withDetails,
 } from "./ads/google-recs.js";
 
@@ -67,7 +68,7 @@ async function main() {
     }
     console.log(`Google's recommendations · ${targets.length} account(s)`);
     console.log("READ-ONLY — recommendation is a SELECT. Nothing is applied or dismissed in any ad account.\n");
-    if (!dryRun) await ensureRecTables(c);
+    if (!dryRun) { await ensureRecTables(c); await ensureScoreTables(c); }
 
     let read = 0, totalRecs = 0, totalClosed = 0, detailFailed = 0, unrecognised = 0;
     const problems: string[] = [];
@@ -99,6 +100,18 @@ async function main() {
           }
         } catch { /* names are a convenience; their absence is a null on the row */ }
 
+        // Optimization score and share of searches lost, three separate reads. A read
+        // that fails is left out (its columns stay null, never 0) and said so in the scan note.
+        const tryRead = async (q: string): Promise<any[] | null> => {
+          try { return (await customer.query(q)) ?? []; } catch { return null; }
+        };
+        const custRows = await tryRead(OPT_SCORE_CUSTOMER_GAQL);
+        const campRows = await tryRead(OPT_SCORE_CAMPAIGN_GAQL);
+        const shareRows = await tryRead(CAMPAIGN_LOST_SHARE_GAQL);
+        const scoreFailed = [custRows, campRows, shareRows].filter((x) => x === null).length;
+        if (scoreFailed) problems.push(`${t.clientName}: ${scoreFailed} of 3 score reads could not be read, so those figures are not recorded`);
+        const scoreRows = buildScoreRows(custRows, campRows, shareRows);
+
         read += 1;
         totalRecs += recs.length;
         const odd = recs.filter((r) => r.recType.startsWith("UNRECOGNISED:")).length;
@@ -111,13 +124,14 @@ async function main() {
           continue;
         }
 
+        if (scoreRows.length) await writeScores(c, t.clientId, PLATFORM, accountId, scoreRows);
         const plan = planRecSync(await storedRecs(c, PLATFORM, accountId), recs, whole);
         await upsertRecs(c, t.clientId, PLATFORM, accountId, plan.upsert, names);
         await closeRecs(c, plan.close);
         totalClosed += plan.close.length;
         await recordRecScan(c, t.clientId, PLATFORM, accountId, {
           ok: true, liveCount: plan.upsert.length, whole, detailOk,
-          note: `${plan.upsert.length} live, ${plan.close.length} closed, ${plan.reopen.length} came back`,
+          note: `${plan.upsert.length} live, ${plan.close.length} closed, ${plan.reopen.length} came back${scoreFailed ? `; ${scoreFailed} of 3 score reads could not be read` : ""}`,
         });
         console.log(`  ${t.clientName}: ${plan.upsert.length} suggestion(s) · ${plan.close.length} closed (Google no longer returns them) · ${plan.reopen.length} came back`);
         if (plan.duplicates) problems.push(`${t.clientName}: ${plan.duplicates} suggestion(s) shared an identity with another and were stored once`);

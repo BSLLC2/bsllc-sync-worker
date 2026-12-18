@@ -389,3 +389,84 @@ export async function recordRecScan(
     [platform, accountId, clientId, s.ok, s.liveCount, s.whole, s.detailOk, s.note.slice(0, 300)],
   );
 }
+
+// ── Google's optimization score and share of searches lost (SELECT only) ─────
+// One row per account and per enabled campaign per day, in ads_optimization_scores.
+// Google's score is a sales-oriented measure: it is stored for the pack, never shown
+// to a client as a figure. A value Google does not return is NULL, never 0.
+export const OPT_SCORE_DDL = [
+  `CREATE TABLE IF NOT EXISTS ads_optimization_scores (
+     client_id          TEXT NOT NULL,
+     platform           TEXT NOT NULL,
+     account_id         TEXT NOT NULL,
+     scope              TEXT NOT NULL,
+     campaign_id        TEXT NOT NULL DEFAULT '',
+     campaign_name      TEXT,
+     score              DOUBLE PRECISION,
+     lost_budget_share  DOUBLE PRECISION,
+     lost_rank_share    DOUBLE PRECISION,
+     read_on            DATE NOT NULL,
+     synced_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+     PRIMARY KEY (platform, account_id, scope, campaign_id, read_on)
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_ads_opt_scores_client ON ads_optimization_scores (client_id, read_on)`,
+];
+export const OPT_SCORE_CUSTOMER_GAQL = `SELECT customer.id, customer.optimization_score FROM customer`;
+export const OPT_SCORE_CAMPAIGN_GAQL = `SELECT campaign.id, campaign.name, campaign.optimization_score FROM campaign WHERE campaign.status = 'ENABLED'`;
+export const CAMPAIGN_LOST_SHARE_GAQL = `SELECT campaign.id, campaign.name, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share FROM campaign WHERE campaign.status = 'ENABLED' AND segments.date DURING LAST_30_DAYS`;
+
+/** A share or score is a number or null. Absent, empty or non-finite is null: never 0. */
+export function numOrNull(v: unknown): number | null {
+  if (v == null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+export interface ScoreRow {
+  scope: "customer" | "campaign"; campaignId: string; campaignName: string | null;
+  score: number | null; lostBudget: number | null; lostRank: number | null;
+}
+
+/** Account row, then one row per campaign, merging the score read with the lost-share read. */
+export function buildScoreRows(
+  customerRows: readonly any[] | null, campaignRows: readonly any[] | null, shareRows: readonly any[] | null,
+): ScoreRow[] {
+  const out: ScoreRow[] = [];
+  if (customerRows) {
+    const s = numOrNull(customerRows[0]?.customer?.optimization_score);
+    out.push({ scope: "customer", campaignId: "", campaignName: null, score: s, lostBudget: null, lostRank: null });
+  }
+  const by = new Map<string, ScoreRow>();
+  const get = (r: any): ScoreRow | null => {
+    const id = r?.campaign?.id; if (id == null) return null;
+    const k = String(id);
+    let row = by.get(k);
+    if (!row) { row = { scope: "campaign", campaignId: k, campaignName: r.campaign.name ? String(r.campaign.name) : null, score: null, lostBudget: null, lostRank: null }; by.set(k, row); }
+    return row;
+  };
+  for (const r of campaignRows ?? []) { const row = get(r); if (row) row.score = numOrNull(r.campaign.optimization_score); }
+  // Rows can arrive per day segment; the last non-null figure wins, a null never overwrites one.
+  for (const r of shareRows ?? []) {
+    const row = get(r); if (!row) continue;
+    row.lostBudget = numOrNull(r.metrics?.search_budget_lost_impression_share) ?? row.lostBudget;
+    row.lostRank = numOrNull(r.metrics?.search_rank_lost_impression_share) ?? row.lostRank;
+  }
+  return [...out, ...by.values()];
+}
+
+export async function ensureScoreTables(c: pg.Client): Promise<void> {
+  for (const ddl of OPT_SCORE_DDL) await c.query(ddl);
+}
+
+export async function writeScores(c: pg.Client, clientId: string, platform: string, accountId: string, rows: readonly ScoreRow[]): Promise<void> {
+  for (const r of rows) {
+    await c.query(
+      `INSERT INTO ads_optimization_scores (client_id, platform, account_id, scope, campaign_id, campaign_name, score, lost_budget_share, lost_rank_share, read_on, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, CURRENT_DATE, now())
+       ON CONFLICT (platform, account_id, scope, campaign_id, read_on) DO UPDATE SET
+         client_id = EXCLUDED.client_id, campaign_name = EXCLUDED.campaign_name, score = EXCLUDED.score,
+         lost_budget_share = EXCLUDED.lost_budget_share, lost_rank_share = EXCLUDED.lost_rank_share, synced_at = now()`,
+      [clientId, platform, accountId, r.scope, r.campaignId, r.campaignName, r.score, r.lostBudget, r.lostRank],
+    );
+  }
+}
