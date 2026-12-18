@@ -4,6 +4,7 @@ import { JWT } from "google-auth-library";
 import pg from "pg";
 import { runDashboardSync, type SyncEntry } from "./emit.js";
 import { monthSnapshot } from "./dates.js";
+import { ensureGscDetailTables, importSiteDetail, monthRanges, type PostFn } from "./gsc-detail.js";
 
 /**
  * Google Search Console → dashboard importer (LIVE API). Replaces the CSV-only
@@ -144,6 +145,37 @@ function bucketMonthly(rows: DayRow[]): Map<string, { clicks: number; impression
   return m;
 }
 
+/** Page/query detail (gsc-detail.ts) for live, non-internal clients only. A failure here is logged and
+ *  never touches the totals snapshots above. */
+async function runDetail(databaseUrl: string, token: string, map: Record<string, string>, rangeStart: string, rangeEnd: string, dryRun: boolean): Promise<void> {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ id: string }>(
+      "SELECT id FROM clients WHERE coalesce(status, '') <> 'churned' AND coalesce(is_internal, false) = false");
+    const live = new Set(rows.map((r) => r.id));
+    if (!dryRun) await ensureGscDetailTables(client);
+    const months = monthRanges(rangeStart, rangeEnd);
+    const d90 = new Date(Date.parse(rangeEnd) - 89 * 86_400_000).toISOString().slice(0, 10);
+    for (const [slug, siteUrl] of Object.entries(map)) {
+      if (!live.has(slug)) continue;
+      const post: PostFn = async (body) => {
+        const res = await fetch(`${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`, {
+          method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(`GSC detail ${siteUrl} -> ${res.status} ${(await res.text()).slice(0, 160)}`);
+        return res.json();
+      };
+      try {
+        const r = await importSiteDetail(dryRun ? null : client, post, slug, siteUrl, months, { start: d90, end: rangeEnd });
+        console.log(`  ${slug} detail - ${r.pages} page-month, ${r.queries} query-month, ${r.pageQueries} page x query row(s)${r.capped.length ? ` (row cap hit: ${r.capped.join(", ")})` : ""}`);
+      } catch (e) {
+        console.log(`  x ${slug} detail could not read - ${e instanceof Error ? e.message : e}`);
+      }
+    }
+  } finally { await client.end(); }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const dryRun = argv.includes("--dry-run");
@@ -255,6 +287,19 @@ async function main() {
         }
       }
     }
+  }
+
+  // Page and query detail. Trailing mode refreshes the months touched by the last ~45 days
+  // (so a closed month's final figures land); --since walks every month it covers.
+  {
+    const detEnd = iso(new Date(Date.now() - 2 * 86_400_000));
+    let detStart: string;
+    if (since) {
+      const floor = new Date(); floor.setUTCMonth(floor.getUTCMonth() - 16); floor.setUTCDate(floor.getUTCDate() + 1);
+      detStart = since < iso(floor) ? iso(floor) : since;
+    } else detStart = iso(new Date(Date.now() - 45 * 86_400_000));
+    try { await runDetail(databaseUrl, token, map, detStart, detEnd, dryRun); }
+    catch (e) { console.log(`  GSC detail skipped - ${e instanceof Error ? e.message : e}`); }
   }
 
   const code = runDashboardSync({ databaseUrl, dashboardDir }, syncs, { dryRun });

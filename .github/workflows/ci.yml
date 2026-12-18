@@ -38,6 +38,8 @@ jobs:
         run: npm run verify-ads-dpg
       - name: Ads campaigns limited by search volume (ruleset 12)
         run: npm run verify-ads-volume-limited
+      - name: Did the data land (pure sections and workflow; the real store runs in the ads-store job)
+        run: npm run verify-data-landed
       - name: Google's ad recommendations reader (read-only, closes only on a whole read)
         run: npm run verify-ads-google-recs
       - name: Ads serving status reader (read-only, enum names, null versus zero)
@@ -200,6 +202,8 @@ jobs:
         run: npm run verify-meta-campaigns
       - name: GA4 acquisition store guard (real SQL)
         run: npm run verify-ga4-acquisition
+      - name: Did the data land, store guard (real SQL)
+        run: npm run verify-data-landed
       - name: Call log to stored calls guard (real SQL)
         run: npm run verify-call-backfill
       - name: OCH call breakdown prints every column and the admissions split (real SQL)

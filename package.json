@@ -8,6 +8,8 @@
     "node": ">=18"
   },
   "scripts": {
+    "data-landed": "tsx src/data-landed.ts",
+    "verify-data-landed": "tsx src/verify-data-landed.ts",
     "mint-token": "tsx src/mint-refresh-token.ts",
     "import-csv": "tsx src/import-csv.ts",
     "import-hubspot": "tsx src/import-hubspot.ts",
@@ -302,7 +304,8 @@
     "seo-growth-probe": "tsx src/seo-growth-probe.ts",
     "och-lead-ring-bands": "tsx src/och-lead-ring-bands.ts",
     "och-regular-callers": "tsx src/och-regular-callers.ts",
-    "match-gbp": "tsx src/match-gbp.ts"
+    "match-gbp": "tsx src/match-gbp.ts",
+    "verify-gsc-detail": "tsx src/verify-gsc-detail.ts"
   },
   "dependencies": {
     "@types/web-push": "^3.6.4",

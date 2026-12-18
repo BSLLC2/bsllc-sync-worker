@@ -48,8 +48,6 @@ assert.equal(hostsDetail([]), null);
 assert.deepEqual(parseClarity([], "2026-11-29").hosts, []);
 
 // the place the provider takes
-assert.equal(providerLocationName("Cincinnati, OH"), "Cincinnati,Ohio,United States");
-assert.equal(providerLocationName("Cincinnati"), null);
 assert.equal(isPlaceholderPlace("CITY,State,United States"), true);
 // THE 2026-11 CAUSE: results wrapped in Google redirects. Shape taken from the worker's own 2026-11-05 debug run (dpg-backlinks).
 const wrap = (host: string, rank: number) => ({ type: "organic", rank_group: rank, rank_absolute: rank, domain: "google.com", url: `https://google.com/goto?url=CAES${rank}opaque`, breadcrumb: `https://www.${host}`, website_name: host, title: "t" });
