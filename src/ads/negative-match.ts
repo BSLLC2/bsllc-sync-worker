@@ -207,10 +207,9 @@ export function shapeAccountNegativeRules(rows: any[] | null, decode: Decode): N
   if (rows == null) return null;
   const out: NegativeRule[] = [];
   for (const r of rows) {
-    // Rows are the account list's keywords (shared_criterion).
-    const text = String(r?.shared_criterion?.keyword?.text ?? "").trim().toLowerCase();
+    const text = String(r?.customer_negative_criterion?.keyword?.text ?? "").trim().toLowerCase();
     if (!text) continue;
-    out.push({ text, matchType: asType(decode(r?.shared_criterion?.keyword?.match_type)), source: "account" });
+    out.push({ text, matchType: asType(decode(r?.customer_negative_criterion?.keyword?.match_type)), source: "account" });
   }
   return out;
 }

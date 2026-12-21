@@ -100,7 +100,7 @@ section("2. The three places a negative can live are read, and a source that fai
      { shared_set: { id: "8", name: "Orphan" }, shared_criterion: { keyword: { text: "nobody", match_type: 3 } } }],
     dec,
   );
-  const account = shapeAccountNegativeRules([{ shared_criterion: { keyword: { text: "free", match_type: 2 } } }], dec);
+  const account = shapeAccountNegativeRules([{ customer_negative_criterion: { keyword: { text: "free", match_type: 2 } } }], dec);
   const facts = combineNegativeRules(camp, shared, account);
   ok("a campaign negative is placed on its own campaign with its decoded type",
     rulesForCampaign(facts, "900")?.some((r) => r.text === "cat house" && r.matchType === "PHRASE" && r.source === "campaign") === true);

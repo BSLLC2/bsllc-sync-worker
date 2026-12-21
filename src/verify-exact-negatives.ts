@@ -1,5 +1,5 @@
 /** R208 operation `exact_negative`: every block reason, the thresholds, the reads and the rollback. No database, no ad platform.   npm run verify-exact-negatives */
-import { candidates, DEFAULT_CLICK_TO_LEAD_DAYS, type ExactNegInput, type ExactNegTerm, type BlockReason } from "./ads/ops/exact-negatives.js";
+import { candidates, verify, payloadFor, rollbackFor, DEFAULT_CLICK_TO_LEAD_DAYS, type ExactNegLive, type ExactNegInput, type ExactNegTerm, type BlockReason } from "./ads/ops/exact-negatives.js";
 import { tiedTerms, clickToLeadDays, gatherExactNegatives, type TermDay, type Lead } from "./ads/ops/exact-negatives-read.js";
 import { applyChangeSet, rollbackChangeSet } from "./apply-ads-changes.js";
 
@@ -64,6 +64,56 @@ const d = one({ ...noDelay, searchTerms: [term({ firstSeen: "2026-11-22" })] });
 ok("unknown delay uses the default and says so", d.thresholdsUsed.clickToLeadDays === DEFAULT_CLICK_TO_LEAD_DAYS && d.thresholdsUsed.clickToLeadSource === "default" && d.blockedBy.includes("not_mature"));
 ok("past the default it is mature", one({ ...noDelay, searchTerms: [term({ firstSeen: "2026-11-20" })] }).blockedBy.length === 0);
 ok("a term nobody clicked is not a candidate", candidates(input({ searchTerms: [term({ clicks: 0 })] })).length === 0);
+
+// ── No fixed dollar or click floor ───────────────────────────────────────
+ok("1 click past the share and past the delay is eligible", one({ searchTerms: [term({ clicks: 1, costMicros: 101_000_000 })] }).blockedBy.length === 0);
+ok("$30 and 5 clicks under the share is blocked", one({ searchTerms: [term({ clicks: 5, costMicros: 30_000_000 })] }).blockedBy.join() === "below_spend_share");
+ok("the threshold follows the cut value: a $50 lead makes $30 eligible", one({ searchTerms: [term({ costMicros: 30_000_000 })], economics: { customerValueCents: null, closeRatePct: null, clickToLeadDays: 14, cutValueCents: 5_000 } }).blockedBy.length === 0);
+ok("the threshold follows the delay: 60 days blocks what 14 allowed", one({ economics: { customerValueCents: 200_000, closeRatePct: 10, clickToLeadDays: 90, cutValueCents: null } }).blockedBy.join() === "not_mature");
+
+// ── Recorded names, and what the client targets on purpose ───────────────
+const named = candidates(input({ searchTerms: [term({ term: "kinetic marketing agency", costMicros: 41_000_000 }), term({ term: "Empower marketing", costMicros: 41_000_000 })], competitorNames: ["Kinetic"], otherClientNames: ["empower"] }));
+ok("a candidate comes from a recorded competitor name", named.some((c) => c.term === "kinetic marketing agency" && c.thresholdsUsed.namedBusiness && !c.blockedBy.length));
+ok("a candidate comes from another client's name (Empower)", named.some((c) => c.term === "Empower marketing" && c.thresholdsUsed.namedBusiness && !c.blockedBy.length));
+const rivalTerm = term({ term: "kinetic marketing agency" });
+ok("the client's own competitor keyword is protected", one({ searchTerms: [rivalTerm], liveKeywords: [{ text: "kinetic", matchType: "PHRASE", campaignId: "2" }] }).blockedBy.includes("deliberate_target"));
+ok("a campaign bidding on rivals is protected", one({ searchTerms: [rivalTerm], competitorNames: ["kinetic", "wpp"], liveKeywords: [{ text: "wpp", matchType: "PHRASE", campaignId: "1" }] }).blockedBy.includes("deliberate_target"));
+ok("a competitor campaign by name is protected", one({ searchTerms: [{ ...rivalTerm, campaignName: "Competitors" }] }).blockedBy.includes("deliberate_target"));
+
+// ── 34 phrase negatives added by hand: never a duplicate ─────────────────
+const HAND = ["kinetic marketing cincinnati", "mktg cincinnati", "synergistic cincinnati", "wpp cincinnati", "99 exposure cincinnati", "agar cincinnati",
+  "ignite marketing solutions reviews", "4th dimension marketing", "mindgruve cincinnati", "valora rise", "wovenworks cincinnati", "8451 cincinnati",
+  "pl marketing cincinnati", "empower cincinnati"];
+const handInput = { searchTerms: HAND.map((t) => term({ term: t })), competitorNames: ["kinetic", "wpp"] };
+ok("control: without the negatives every fixture term is eligible", candidates(input(handInput)).filter((c) => !c.blockedBy.length).length === HAND.length);
+const phrased = candidates(input({ ...handInput, existingNegatives: new Map([["1", HAND.map((text) => ({ text, matchType: "PHRASE" as const }))]]) }));
+ok("every fixture term is already_negated", phrased.length === HAND.length && phrased.every((c) => c.blockedBy.includes("already_negated")));
+ok("no candidate is eligible", phrased.every((c) => c.blockedBy.length > 0));
+const broad = candidates(input({ searchTerms: [term({ term: "best mktg firm cincinnati" })], existingNegatives: new Map([["1", [{ text: "cincinnati mktg", matchType: "BROAD" as const }]]]) }));
+ok("a broad negative covers it too", broad[0]!.blockedBy.includes("already_negated"));
+const event = (operation: string, actorKind: string, text: string) => ({ campaignId: "1", operation, actorKind,
+  oldResourceJson: operation === "REMOVE" ? JSON.stringify({ campaignCriterion: { negative: true, keyword: { text, matchType: "PHRASE" } } }) : null,
+  newResourceJson: operation === "CREATE" ? JSON.stringify({ campaign_criterion: { negative: true, keyword: { text, match_type: 3 } } }) : null });
+const byHand = candidates(input({ ...handInput, humanChangeEvents: HAND.map((t) => event("CREATE", "person", t)) }));
+ok("negatives a person added read as human_changed", byHand.every((c) => c.blockedBy.includes("human_changed")));
+ok("a negative a person removed reads as human_changed", one({ humanChangeEvents: [event("REMOVE", "person", "widget repair")] }).blockedBy.includes("human_changed"));
+ok("a negative this system added is not a person's change", !one({ humanChangeEvents: [event("CREATE", "api", "widget repair")] }).blockedBy.includes("human_changed"));
+
+// ── The re-check just before the write ───────────────────────────────────
+const live: ExactNegLive = { existingNegatives: new Map(), liveKeywords: [], leadTiedTerms: [], humanChangeEvents: [], termMetrics: { conversions: 0, allConversions: 0 } };
+ok("verify passes when nothing changed", verify(clean, live).ok);
+const rejects = (name: string, reason: BlockReason, over: Partial<ExactNegLive>) => {
+  const v = verify(clean, { ...live, ...over });
+  ok(`verify rejects: ${name}`, !v.ok && v.reason === reason, JSON.stringify(v));
+};
+rejects("newly negated", "already_negated", { existingNegatives: new Map([["1", [{ text: "cheap widget repair", matchType: "EXACT" as const }]]]) });
+rejects("converted since", "converted", { termMetrics: { conversions: 0, allConversions: 1 } });
+rejects("became a keyword", "matches_live_keyword", { liveKeywords: [{ text: "cheap widget repair", matchType: "EXACT" }] });
+rejects("tied to a lead", "tied_to_lead_or_deal", { leadTiedTerms: ["Cheap widget repair"] });
+rejects("a person changed it", "human_changed", { humanChangeEvents: [event("REMOVE", "person", "cheap widget repair")] });
+rejects("lead data unread", "lead_data_unread", { leadTiedTerms: null });
+rejects("metrics unread", "inputs_unread", { termMetrics: null });
+rejects("negatives unread", "inputs_unread", { existingNegatives: null });
 
 // ── Lead ties and the delay, from the lead record ────────────────────────
 const tday: TermDay = { ...term(), adGroupId: "7", matchedKeyword: "boiler fitter", firstSeen: "2026-10-01" };
@@ -138,6 +188,26 @@ ok("rollback removes only the criterion apply recorded", account.length === 1 &&
 account.push({ rn: "customers/9/campaignCriteria/1~100", text: "cheap widget repair", type: "EXACT" });
 await applyChangeSet(ads, "9", { client: "x", removeCampaignNegatives: clean.rollback.body }, quiet);
 ok("the candidate's rollback op removes the exact one and leaves the phrase", account.length === 1 && account[0]!.type === "PHRASE");
+
+// payloadFor -> apply -> rollbackFor -> rollback
+account.length = 0;
+account.push({ rn: "customers/9/campaignCriteria/1~500", text: "something else", type: "PHRASE" });
+const payload = payloadFor(clean);
+ok("payloadFor is the existing add op, one exact term", payload.op === "campaignNegatives" && payload.body[0]!.matchType === "EXACT" && payload.body[0]!.keywords.length === 1);
+const wrote = await applyChangeSet(ads, "9", { client: "x", [payload.op]: payload.body }, quiet);
+const made = wrote.priorValues[0] as { resourceNames: string[] };
+const undo = rollbackFor({ campaignName: clean.campaignName, criterionResourceName: made.resourceNames[0]! });
+ok("rollbackFor matches what apply records", JSON.stringify(undo) === JSON.stringify(wrote.priorValues));
+await rollbackChangeSet(ads, JSON.parse(JSON.stringify(undo)), quiet);
+ok("the round trip leaves the account as it was", account.length === 1 && account[0]!.text === "something else");
+let refused = false;
+try { rollbackFor({ campaignName: "Search", criterionResourceName: "" }); } catch { refused = true; }
+ok("rollbackFor refuses without a recorded criterion", refused);
+const unreadAccount = await gatherExactNegatives({
+  c: fakeDb(null), customer: fakeCustomer, clientId: "c", clientName: "Northgate", accountId: "9", now: new Date("2026-12-21T12:00:00Z"),
+  platformInput: { ...platformInput, negativeRules: { byCampaign: new Map(), account: [], unread: ["account-level negatives"] } },
+});
+ok("account-level negatives unread: inputs_unread, nothing filed", unreadAccount.findings.length === 0 && unreadAccount.candidates[0]!.blockedBy.includes("inputs_unread"));
 
 if (failures) process.exit(1);
 console.log("\nAll checks passed.");
