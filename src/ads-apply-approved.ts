@@ -6,7 +6,7 @@ import { loadConfig, digitsOnly } from "./config.js";
 import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
 import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentFor } from "./ads/store.js";
-import { budgetConsentVerdict, autoApplyRecheck, AUTO_APPLY_EVENT } from "./ads/budget-consent.js";
+import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 
 /**
@@ -65,23 +65,6 @@ async function budgetConsentRefusal(c: pg.Client, r: Pending): Promise<string | 
   let op: string | undefined;
   try { op = (JSON.parse(r.change_payload_json ?? "null") as { op?: string } | null)?.op; } catch { return null; }
   if (op !== "budgets") return null;
-  // R207 (owner, 2026-12-21): an automatic approval (no person pressed Approve) is re-checked now: consent still on,
-  // approval fresh, numbers under 48 hours old. A person's approval skips this part.
-  const { rows: ev } = await c.query<{ action: string; detail_json: string | null }>(
-    `SELECT action, detail_json FROM ads_finding_events WHERE finding_id = $1 AND action IN ('approved','approved_under_consent',$2) ORDER BY at DESC LIMIT 1`,
-    [r.id, AUTO_APPLY_EVENT]);
-  if (ev[0]?.action === AUTO_APPLY_EVENT) {
-    let layer: 1 | 2 | null = null;
-    try { const l = (JSON.parse(ev[0].detail_json ?? "{}") as { consent?: { layer?: number } }).consent?.layer; layer = l === 1 || l === 2 ? l : null; } catch { layer = null; }
-    const { rows: fa } = await c.query<{ approved_at: Date | null }>(`SELECT approved_at FROM ads_findings WHERE id = $1`, [r.id]);
-    let lastGoodReadAt: Date | null = null;
-    try {
-      const { rows: sc } = await c.query<{ at: Date | null }>(`SELECT max(last_scan_at) AS at FROM ads_daily_scans WHERE client_id = $1 AND ok`, [r.client_id]);
-      lastGoodReadAt = sc[0]?.at ?? null;
-    } catch { lastGoodReadAt = null; /* could not read is never fresh */ }
-    const why = autoApplyRecheck({ approvedAt: fa[0]?.approved_at ?? null, lastGoodReadAt, now: new Date(), layer, consent: await budgetRaiseConsentFor(c, r.client_id) });
-    if (why) return why;
-  }
   let m: Record<string, number> | undefined;
   try { m = (JSON.parse(r.evidence_json ?? "null") as { metrics?: Record<string, number> } | null)?.metrics; } catch { return null; }
   const after = m?.accountMonthlyAfterCents;

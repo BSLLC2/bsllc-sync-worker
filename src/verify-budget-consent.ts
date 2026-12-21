@@ -1,5 +1,5 @@
 /** R207 apply-time verdict for a raise above the approved budget. (Detection cases: verify-ads-reflect-actions section 6.)   npm run verify-budget-consent */
-import { budgetConsentVerdict, autoApplyRecheck } from "./ads/budget-consent.js";
+import { budgetConsentVerdict } from "./ads/budget-consent.js";
 
 let failures = 0;
 function ok(name: string, cond: boolean, detail = "") {
@@ -18,19 +18,6 @@ ok("apply: layer 2 on, within the client ceiling, is allowed", budgetConsentVerd
 ok("apply: the client ceiling refuses even with layer 2 on", /maximum the client set/.test(budgetConsentVerdict(520_000, 310_000, { capPct: 20, auto: true, clientCeilingCents: 500_000 }) ?? ""));
 ok("apply: layer 2 withdrawn refuses above the layer-1 ceiling", budgetConsentVerdict(450_000, 310_000, { capPct: 20, auto: false, clientCeilingCents: null }) !== null);
 ok("apply: at or under approved needs no consent", budgetConsentVerdict(300_000, 310_000, off) === null);
-
-// R207 automatic apply (owner, 2026-12-21): the re-check at the moment of applying an approval nobody pressed.
-const now = new Date("2026-12-21T15:00:00Z");
-const h = (n: number) => new Date(now.getTime() - n * 3_600_000);
-const on1 = { capPct: 20, auto: false, clientCeilingCents: null };
-const on2 = { capPct: 20, auto: true, clientCeilingCents: null };
-ok("auto: consent on, fresh approval and numbers: applied", autoApplyRecheck({ approvedAt: h(1), lastGoodReadAt: h(5), now, layer: 1, consent: on1 }) === null);
-ok("auto: consent withdrawn between approve and apply: not applied", /off now/.test(autoApplyRecheck({ approvedAt: h(1), lastGoodReadAt: h(5), now, layer: 1, consent: off }) ?? ""));
-ok("auto: layer 2 withdrawn, layer 1 still on: a layer-2 raise is not applied", /off now/.test(autoApplyRecheck({ approvedAt: h(1), lastGoodReadAt: h(5), now, layer: 2, consent: on1 }) ?? ""));
-ok("auto: numbers over 48 hours old: not applied", /days old/.test(autoApplyRecheck({ approvedAt: h(1), lastGoodReadAt: h(49), now, layer: 2, consent: on2 }) ?? ""));
-ok("auto: numbers could not be read: not applied", /could not be read/.test(autoApplyRecheck({ approvedAt: h(1), lastGoodReadAt: null, now, layer: 2, consent: on2 }) ?? ""));
-ok("auto: approval over 24 hours old: not applied", /hours old/.test(autoApplyRecheck({ approvedAt: h(25), lastGoodReadAt: h(1), now, layer: 2, consent: on2 }) ?? ""));
-ok("auto: an unknown layer is never applied", autoApplyRecheck({ approvedAt: h(1), lastGoodReadAt: h(1), now, layer: null, consent: on2 }) !== null);
 
 if (failures) process.exit(1);
 console.log("\nAll checks passed.");
