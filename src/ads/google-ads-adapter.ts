@@ -25,6 +25,7 @@ import type {
   AuditInput, CampaignRow, SearchTermRow, KeywordRow, AdGroupAdRow,
   ConversionActionRow, TrackingFacts,
 } from "./rules.js";
+import { VerifyReadError, classifyReadError, assertWindowComplete } from "./read-state.js";
 import type { ConversionLagRow } from "./bidding-readiness.js";
 import type { DailyConversionRow } from "./tracking-outage.js";
 import type { ExistingKeyword } from "./query-promotion.js";
@@ -1093,7 +1094,17 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       : `SELECT metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions
            FROM customer WHERE ${between}`;
 
-    const rows = await safeQuery(customer, `verify ${entityType}`, gaql, this.onLog);
+    // STRICT, unlike the audit reads: a failed query throws, because [] summed
+    // is a window of zeros and callers store it as a measurement.
+    assertWindowComplete(windowEnd);
+    let rows: any[];
+    try {
+      rows = await customer.query(gaql);
+    } catch (e: any) {
+      const msg = e?.errors?.map((x: any) => x.message).join("; ") || e?.message || String(e);
+      this.onLog(`    ⚠ verify ${entityType} query failed: ${String(msg).slice(0, 200)}`);
+      throw new VerifyReadError(classifyReadError(String(msg)), `Google Ads verify ${entityType} ${windowStart}..${windowEnd}: ${String(msg).slice(0, 200)}`);
+    }
     const metrics = rows.reduce(
       (acc, r: any) => ({
         costMicros: acc.costMicros + Number(r.metrics?.cost_micros ?? 0),

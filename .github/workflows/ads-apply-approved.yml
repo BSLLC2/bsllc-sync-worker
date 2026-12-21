@@ -31,7 +31,7 @@ on:
         default: "false"
 
 concurrency:
-  group: ads-apply-approved
+  group: ads-mutations
   cancel-in-progress: false
 
 jobs:

@@ -7,11 +7,18 @@ import { loadConfig, digitsOnly } from "./config.js";
 import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import type { PlatformAdapter } from "./ads/platform.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
-import { logEvent } from "./ads/store.js";
+import { logEvent, clientEconomicsFor } from "./ads/store.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import { changeWindowReading, OBSERVATIONAL_CAVEAT } from "./ads/change-window.js";
+import { judge } from "./ads/outcome-judge.js";
+import { matchedWindows, afterCheckDue, afterCheckNotBefore } from "./ads/matched-windows.js";
+import { readCommercialLevels } from "./ads/commercial-outcomes.js";
+import { competingChangeReason } from "./ads/competing-changes.js";
+import { VerifyReadError } from "./ads/read-state.js";
+import { appendOutcomeOnce } from "./ads/apply-baseline.js";
+import type { LevelReading } from "./ads/budget-outcome.js";
 import {
-  episodesFrom, episodeKey, episodeDue, outcomeWindows, outcomeReading, noiseBand, noiseBandLine,
+  episodesFrom, episodeKey, episodeDue, outcomeWindows, outcomeReading,
   OUTCOME_HORIZONS, outcomeYmd, type OutcomeEventFact,
 } from "./ads/outcome-record.js";
 
@@ -57,95 +64,6 @@ const ACTOR = "ads-verify-outcomes";
 const MEASURE_DAYS = 28;
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const daysAgo = (n: number) => ymd(new Date(Date.now() - n * 86_400_000));
-const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString()}`;
-
-/**
- * Did it work?
- *
- * Judged on the metric the finding was ABOUT, not on a generic "did things get
- * better", because an account improving for unrelated reasons is not evidence
- * that our change did anything.
- *  - waste findings (negatives, dead keywords): spend on the entity should FALL
- *    without conversions falling with it.
- *  - budget findings: conversions should RISE.
- *
- * THE BAND IS `noiseBand()` (2026-09-23), not the flat tenth this used to
- * carry. A tenth of twelve conversions is one conversion, and a coin-flip
- * recorded as a win is worse than no record. `noiseBand` is the Poisson sizing
- * in `src/ads/outcome-record.ts` with the old tenth kept as a floor, so a busy
- * account reaches exactly the verdicts it always did and a small one stops
- * reporting noise as a result. The same function judges the change-feed pass,
- * which is what makes this one job rather than two.
- *
- * A before window holding less than one conversion has no denominator at all —
- * `ads.conversions` is a float — so the verdict is inconclusive and the note
- * says why rather than printing a percentage of nothing.
- *
- * SPEND IS NOT GIVEN A BAND. It is not a sample; it is what was spent. It
- * still gets no causal claim.
- */
-const SPEND_MOVE_BAND = 0.10;
-
-function judge(
-  findingType: string,
-  before: Record<string, number>,
-  after: Record<string, number>,
-  predictedCents: number | null,
-): { verdict: "won" | "lost" | "inconclusive"; observedCents: number | null; note: string } {
-  const bCost = before.costMicros ?? 0;
-  const aCost = after.costMicros ?? 0;
-  const bConv = before.conversions ?? 0;
-  const aConv = after.conversions ?? 0;
-  const costDelta = bCost - aCost;                     // positive = we spent less
-  const convDelta = aConv - bConv;                     // positive = more conversions
-  const relCost = bCost > 0 ? costDelta / bCost : 0;
-  const band = noiseBand(bConv);
-
-  // Nothing to divide by. Said as its own answer rather than folded into the
-  // noise sentence, because "too small to measure" and "measured, no move" are
-  // different facts about the account.
-  if (band === null) {
-    return {
-      verdict: "inconclusive",
-      observedCents: null,
-      note: `This entity recorded ${bConv.toFixed(1)} conversions before the change, which is too few to compare anything against — no percentage is produced.`,
-    };
-  }
-  const relConv = convDelta / bConv;
-  const noise = noiseBandLine(bConv, band);
-
-  if (findingType === "budget_limited") {
-    if (relConv > band) {
-      return {
-        verdict: "won", observedCents: Math.round(convDelta * 100),
-        note: `Conversions rose from ${bConv.toFixed(1)} to ${aConv.toFixed(1)} (+${(relConv * 100).toFixed(0)}%) after the budget increase. Predicted ${predictedCents ? usd(predictedCents) : "no figure"}/mo of extra reach. ${noise}`,
-      };
-    }
-    if (relConv < -band) {
-      return {
-        verdict: "lost", observedCents: Math.round(convDelta * 100),
-        note: `Conversions fell from ${bConv.toFixed(1)} to ${aConv.toFixed(1)} after the budget increase. More spend bought worse traffic — do not repeat this on this account. ${noise}`,
-      };
-    }
-    return { verdict: "inconclusive", observedCents: null, note: `Conversions moved ${(relConv * 100).toFixed(0)}%, which is inside the noise band. ${noise}` };
-  }
-
-  // Waste-reduction findings.
-  if (relCost > SPEND_MOVE_BAND && relConv >= -band) {
-    return {
-      verdict: "won", observedCents: Math.round(costDelta / 10_000),
-      note: `Spend fell ${usd(Math.round(costDelta / 10_000))} (${(relCost * 100).toFixed(0)}%) with conversions holding (${bConv.toFixed(1)} → ${aConv.toFixed(1)}). Predicted ${predictedCents ? usd(predictedCents) : "no figure"}/mo. ${noise}`,
-    };
-  }
-  if (relConv < -band) {
-    return {
-      verdict: "lost", observedCents: Math.round(costDelta / 10_000),
-      note: `Conversions fell from ${bConv.toFixed(1)} to ${aConv.toFixed(1)}. The saving cost us business — this blocked traffic we wanted. Roll back and do not re-propose. ${noise}`,
-    };
-  }
-  return { verdict: "inconclusive", observedCents: null, note: `Spend moved ${(relCost * 100).toFixed(0)}% and conversions ${(relConv * 100).toFixed(0)}%, which is inside the noise band. ${noise}` };
-}
-
 /**
  * Who else worked on this thing while we were measuring it.
  *
@@ -371,12 +289,12 @@ async function main() {
     // outcomes_json holds one entry per horizon so both are kept.
     const { rows } = await c.query<{
       id: string; platform: string; account_id: string; entity_type: string; entity_id: string;
-      finding_type: string; title: string; est_impact_cents: number | null;
+      client_id: string; finding_type: string; title: string; est_impact_cents: number | null;
       before_metrics_json: string | null; outcomes_json: string | null;
-      verify_at_14: Date | null; verify_at_28: Date | null;
+      verify_at_14: Date | null; verify_at_28: Date | null; applied_at: Date | null;
     }>(
-      `SELECT id, platform, account_id, entity_type, entity_id, finding_type, title, est_impact_cents,
-              before_metrics_json, outcomes_json, verify_at_14, verify_at_28
+      `SELECT id, client_id, platform, account_id, entity_type, entity_id, finding_type, title, est_impact_cents,
+              before_metrics_json, outcomes_json, verify_at_14, verify_at_28, applied_at
          FROM ads_findings
         WHERE status IN ('verifying','won','lost')
           AND (verify_at_14 <= now() OR verify_at_28 <= now())`,
@@ -393,61 +311,126 @@ async function main() {
     let checked = 0;
     for (const r of rows) {
       const existing: any[] = r.outcomes_json ? JSON.parse(r.outcomes_json) : [];
+      const outcomesBefore = r.outcomes_json;
       const done = new Set(existing.map((o) => o.horizonDays));
+      const appliedAt = r.applied_at;
+      if (!appliedAt) { console.log(`▶ ${r.title}\n   no applied_at on record, so no matched window can be drawn — skipped, nothing recorded`); continue; }
+      const now = new Date();
       const due: number[] = [];
-      if (r.verify_at_14 && r.verify_at_14 <= new Date() && !done.has(14)) due.push(14);
-      if (r.verify_at_28 && r.verify_at_28 <= new Date() && !done.has(28)) due.push(28);
+      for (const h of OUTCOME_HORIZONS) {
+        if (done.has(h)) continue;
+        // Due only once the after-window AND the conversion-lag allowance have
+        // passed, counted from the day the change was applied. Never from today.
+        if (afterCheckDue(appliedAt, h, now)) due.push(h);
+        else console.log(`   ${r.title}: ${h}d check waits until ${afterCheckNotBefore(appliedAt, h)} (after-window plus conversion lag)`);
+      }
       if (!due.length) continue;
 
       const adapter = r.platform === "meta" ? meta : google;
       const accountId = r.platform === "google_ads" ? digitsOnly(r.account_id) : r.account_id;
       adapter.bindAccount(accountId);
 
-      const before = r.before_metrics_json ? JSON.parse(r.before_metrics_json).metrics ?? {} : {};
+      const stored = r.before_metrics_json ? JSON.parse(r.before_metrics_json) : {};
       console.log(`▶ ${r.title}`);
 
       for (const horizon of due) {
-        // Compare like with like: the same number of days, immediately before
-        // the change and immediately after it. A 14-day after-window against a
-        // 28-day before-window would report a halving that is pure arithmetic.
-        const after = await adapter.verify(r.entity_type, r.entity_id, daysAgo(horizon), daysAgo(1));
-        const beforeScaled: Record<string, number> = {};
-        for (const [k, v] of Object.entries(before)) beforeScaled[k] = (v as number) * (horizon / MEASURE_DAYS);
+        // MATCHED WINDOWS, anchored to the day it was applied: the N days
+        // ending the day before, the N days starting the day after. Retries
+        // derive the same dates because nothing here reads today's date.
+        const w = matchedWindows(appliedAt, horizon);
+        let before: { metrics: Record<string, number> }, after: { metrics: Record<string, number> };
+        let levels: LevelReading[] = [];
+        let baselineSource = "read again for the matched dates";
+        try {
+          // The baseline taken at apply time for this horizon, where it was
+          // taken for the same anchor. Rows applied before that was recorded
+          // are re-read for the matched dates rather than scaled from 28 days.
+          const sb = stored?.windows?.[String(horizon)];
+          if (sb && stored.anchor === w.anchor && sb.metrics) baselineSource = "taken at apply time";
+          before = sb && stored.anchor === w.anchor && sb.metrics
+            ? { metrics: sb.metrics }
+            : await adapter.verify(r.entity_type, r.entity_id, w.beforeStart, w.beforeEnd);
+          after = await adapter.verify(r.entity_type, r.entity_id, w.afterStart, w.afterEnd);
+          if (r.finding_type === "budget_limited") {
+            const accB = await adapter.verify("account", accountId, w.beforeStart, w.beforeEnd);
+            const accA = await adapter.verify("account", accountId, w.afterStart, w.afterEnd);
+            levels = await readCommercialLevels(c, r.client_id, w, {
+              beforeMicros: Number(accB.metrics.costMicros), afterMicros: Number(accA.metrics.costMicros),
+            });
+          }
+        } catch (e) {
+          // Failed, partial or unavailable: NO verdict and NOTHING stored for
+          // this horizon, so the next run retries the same dates.
+          const kind = e instanceof VerifyReadError ? e.kind : "failed";
+          console.log(`   ${horizon}d: could not read (${kind}): ${e instanceof Error ? e.message : String(e)} — no verdict recorded, will retry`);
+          continue;
+        }
+        const beforeScaled: Record<string, number> = { ...before.metrics };
 
-        const { verdict, observedCents, note } = judge(r.finding_type, beforeScaled, after.metrics, r.est_impact_cents);
+        // The client's cost ceiling, where one is on record. null means none
+        // recorded (unknown), never "no limit".
+        const econ = await clientEconomicsFor(c, r.client_id, w.afterEnd);
 
-        // WAS THE WINDOW OURS ALONE? A subcontractor rebuilding the account
-        // inside the measured stretch moves exactly the numbers this verdict
-        // is read off. The result is NOT dropped and NOT adjusted — it is
-        // recorded as shared, with a count and who, so a won or a lost is
-        // readable rather than quietly wrong. A null is "we could not see",
-        // which is never read as a clean window.
-        const shared = await windowSharedWith(
+        // WAS THE WINDOW OURS ALONE? Another change inside the before or after
+        // window (an observed change-history event, or another finding we
+        // applied to the same campaign) withholds the verdict, and names it.
+        const sharedAfter = await windowSharedWith(
           c, r.platform, accountId, r.entity_type, r.entity_id,
-          new Date(`${daysAgo(horizon)}T00:00:00.000Z`), new Date(`${daysAgo(1)}T23:59:59.000Z`),
+          new Date(`${w.afterStart}T00:00:00.000Z`), new Date(`${w.afterEnd}T23:59:59.000Z`),
         );
+        const sharedBefore = await windowSharedWith(
+          c, r.platform, accountId, r.entity_type, r.entity_id,
+          new Date(`${w.beforeStart}T00:00:00.000Z`), new Date(`${w.beforeEnd}T23:59:59.000Z`),
+        );
+        const shared = sharedAfter;
+        const campaignKey = r.entity_id.split(":")[0] ?? "";
+        const { rows: rivals } = await c.query<{ title: string; applied_at: Date }>(
+          `SELECT title, applied_at FROM ads_findings
+            WHERE client_id = $1 AND platform = $2 AND account_id = $3 AND id <> $4
+              AND applied_at IS NOT NULL AND applied_at >= $5::date AND applied_at < ($6::date + 1)
+              AND ($7::text = '' OR entity_id LIKE $7 || '%' OR entity_type <> 'campaign')
+            ORDER BY applied_at ASC LIMIT 1`,
+          [r.client_id, r.platform, r.account_id, r.id, w.beforeStart, w.afterEnd, r.entity_type === "campaign" ? campaignKey : ""],
+        );
+        const competing = competingChangeReason({
+          otherFinding: rivals[0] ? { title: rivals[0].title, appliedAt: rivals[0].applied_at } : null,
+          beforeShared: sharedBefore.contaminated, afterShared: sharedAfter.contaminated,
+        });
+        const { verdict, observedCents, note } = judge(r.finding_type, beforeScaled, after.metrics, r.est_impact_cents, econ.cplCeilingCents, { levels, competing });
+
         // The caveat rides on EVERY verdict, clean window or not: a pre/post
         // comparison with nothing held back observes, it does not prove.
         const fullNote = `${note} ${shared.note} ${OBSERVATIONAL_CAVEAT}`;
-        existing.push({
+        const entry = {
           checkedAt: new Date().toISOString(), horizonDays: horizon,
+          windows: w, baselineSource,
           before: beforeScaled, after: after.metrics,
           predictedCents: r.est_impact_cents, observedCents, verdict, note: fullNote,
-          windowContaminated: shared.contaminated,
+          windowContaminated: shared.contaminated === true || sharedBefore.contaminated === true ? true : (shared.contaminated === null || sharedBefore.contaminated === null ? null : false),
           otherChangesInWindow: shared.otherChanges,
           otherChangesByHand: shared.byHand,
           otherChangesFromOutside: shared.fromOutsideTheCompany,
           otherChangeActors: shared.actors,
-        });
+        };
+        existing.splice(0, existing.length, ...appendOutcomeOnce(existing, entry));
         console.log(`   ${horizon}d: ${verdict.toUpperCase()} — ${fullNote}`);
-        await logEvent(c, r.id, "verified", ACTOR, `${horizon}-day check: ${verdict}. ${fullNote}`, JSON.stringify({ horizon, before: beforeScaled, after: after.metrics, sharedWindow: { contaminated: shared.contaminated, otherChanges: shared.otherChanges } }));
+        await logEvent(c, r.id, "verified", ACTOR, `${horizon}-day check: ${verdict}. ${fullNote}`, JSON.stringify({ horizon, windows: w, before: beforeScaled, after: after.metrics, sharedWindow: { contaminated: shared.contaminated, otherChanges: shared.otherChanges } }));
       }
 
       // The 28-day verdict is the one that settles it; before that a 14-day
       // read is a progress note, not a conclusion.
       const settled = existing.find((o) => o.horizonDays === 28);
       const status = settled ? (settled.verdict === "inconclusive" ? "applied" : settled.verdict) : "verifying";
-      await c.query(`UPDATE ads_findings SET outcomes_json = $2, status = $3 WHERE id = $1`, [r.id, JSON.stringify(existing), status]);
+      // Idempotent per (finding, window): the write only lands if nobody else
+      // wrote outcomes since this run read them, so an overlapping run cannot
+      // add a second row or change a verdict already recorded.
+      if (existing.length > (outcomesBefore ? JSON.parse(outcomesBefore).length : 0)) {
+        const res = await c.query(
+          `UPDATE ads_findings SET outcomes_json = $2, status = $3 WHERE id = $1 AND outcomes_json IS NOT DISTINCT FROM $4`,
+          [r.id, JSON.stringify(existing), status, outcomesBefore],
+        );
+        if (!res.rowCount) { console.log("   another run recorded an outcome first — this one is dropped, nothing overwritten"); continue; }
+      }
       checked++;
     }
     // ── Pass two. Every captured change, not only the ones we made. ──
