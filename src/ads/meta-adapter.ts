@@ -128,6 +128,9 @@ export class MetaAdapter implements PlatformAdapter {
     return body;
   }
 
+  /** Names of the reads the last `read` could not run. */
+  readonly failedReads = new Set<string>();
+
   /**
    * Read the account's campaigns and their insights for the window.
    *
@@ -137,6 +140,7 @@ export class MetaAdapter implements PlatformAdapter {
    * platform they are looking at, they just find nothing where there is nothing.
    */
   async read(ctx: AdapterContext): Promise<AuditInput> {
+    this.failedReads.clear();
     const empty: AuditInput = {
       platform: "meta", accountId: ctx.accountId,
       windowStart: ctx.windowStart, windowEnd: ctx.windowEnd,
@@ -176,6 +180,7 @@ export class MetaAdapter implements PlatformAdapter {
       });
       insights = Array.isArray(resp?.data) ? resp.data : [];
     } catch (e) {
+      this.failedReads.add("meta insights");
       this.onLog(`    ⚠ Meta insights failed for ${act}: ${e instanceof Error ? e.message : e}`);
       return empty;
     }
@@ -211,6 +216,7 @@ export class MetaAdapter implements PlatformAdapter {
         categories.set(String(c.id), cats);
       }
     } catch (e) {
+      this.failedReads.add("meta campaigns");
       this.onLog(`    ⚠ Meta campaign budgets failed for ${act}: ${e instanceof Error ? e.message : e}`);
     }
 
@@ -243,6 +249,7 @@ export class MetaAdapter implements PlatformAdapter {
           });
         }
       } catch (e) {
+        this.failedReads.add("meta ad set insights");
         this.onLog(`    ⚠ Meta ad-set insights failed for ${act}: ${e instanceof Error ? e.message : e}`);
       }
       for (const a of resp?.data ?? []) {
@@ -269,6 +276,7 @@ export class MetaAdapter implements PlatformAdapter {
         });
       }
     } catch (e) {
+      this.failedReads.add("meta ad sets");
       this.onLog(`    ⚠ Meta ad sets failed for ${act}: ${e instanceof Error ? e.message : e}`);
     }
 
