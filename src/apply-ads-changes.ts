@@ -65,7 +65,8 @@ export interface ChangeSet {
    *  staleness guard below refuses the item. */
   budgets?: { campaign: string; newDailyUsd: number; fromDailyMicros?: number; reason: string }[];
   campaignNegatives?: { campaign: string; matchType: string; reason: string; keywords: string[] }[];
-  removeCampaignNegatives?: { campaign: string; reason: string; keywords: string[] }[];
+  /** `matchType` set = only negatives of that match type are removed. */
+  removeCampaignNegatives?: { campaign: string; matchType?: string; reason: string; keywords: string[] }[];
   keywordFinalUrls?: { reason: string; map: { keyword: string; url: string }[] }[];
   removeAssets?: { assetId: string; label: string; reason: string }[];
   /**
@@ -307,7 +308,8 @@ export async function applyChangeSet(
        WHERE campaign_criterion.negative = TRUE
          AND campaign_criterion.type = 'KEYWORD'
          AND campaign.id = ${rows[0].campaign.id}`);
-    const hits = existing.filter((r: any) => want.has(String(r.campaign_criterion?.keyword?.text ?? "").toLowerCase()));
+    const hits = existing.filter((r: any) => want.has(String(r.campaign_criterion?.keyword?.text ?? "").toLowerCase())
+      && (!n.matchType || (MATCH_TYPE_NAME[String(r.campaign_criterion.keyword.match_type)] ?? String(r.campaign_criterion.keyword.match_type)) === n.matchType));
     const missing = Array.from(want).filter((k) => !hits.some((h: any) => String(h.campaign_criterion.keyword.text).toLowerCase() === k));
     for (const m of missing) say(`  ·  remove negative: "${m}" not present on "${n.campaign}" — nothing to do`);
     if (!hits.length) continue;

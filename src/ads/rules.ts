@@ -1514,6 +1514,8 @@ export interface DerivedFinding {
   title: string;
   summary: string;
   evidence: {
+    /** The operation that would act on this finding, where one does (R208). */
+    operation?: string;
     metrics: Record<string, number>; windowStart: string; windowEnd: string; lines: string[];
     /**
      * What was LEFT OUT of this row on purpose, and why, one line each. They are
