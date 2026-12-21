@@ -1,0 +1,48 @@
+name: QBO — card fee guard
+
+# R206: card payment is offered only to clients who opted in (and their
+# invoices carry the fee line). Turns card off on open invoices and active
+# recurring templates for everyone else; adds the fee line to opted-in
+# templates. Manual runs default to a dry run. Scheduled runs write only once
+# the repo variable CARD_FEE_GUARD_APPLY is "true" (set after the first dry run
+# has been checked); until then they print what they would change.
+on:
+  schedule:
+    - cron: "40 13 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print only, change nothing in QuickBooks (true/false)."
+        required: false
+        default: "true"
+
+concurrency:
+  group: card-fee-guard
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - name: Card fee guard
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          QBO_CLIENT_ID: ${{ secrets.QBO_CLIENT_ID }}
+          QBO_CLIENT_SECRET: ${{ secrets.QBO_CLIENT_SECRET }}
+          QBO_REALM_ID: ${{ secrets.QBO_REALM_ID }}
+          QBO_REFRESH_TOKEN: ${{ secrets.QBO_REFRESH_TOKEN }}
+          QBO_ENV: ${{ secrets.QBO_ENV }}
+        run: |
+          set -o pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" != "false" ]; then
+            npm run card-fee-guard 2>&1 | tee run.log
+          elif [ "${{ github.event_name }}" = "schedule" ] && [ "${{ vars.CARD_FEE_GUARD_APPLY }}" != "true" ]; then
+            npm run card-fee-guard 2>&1 | tee run.log
+          else
+            npm run card-fee-guard -- --apply 2>&1 | tee run.log
+          fi

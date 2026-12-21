@@ -147,6 +147,7 @@
     "oneoff-backfill-qbo-customer-children": "tsx src/oneoff-backfill-qbo-customer-children.ts",
     "debug-och-form-submissions-gap": "tsx src/debug-och-form-submissions-gap.ts",
     "import-qbo-invoices-sync": "tsx src/import-qbo-invoices-sync.ts",
+    "card-fee-guard": "tsx src/card-fee-guard.ts",
     "send-qbo-invoice": "tsx src/send-qbo-invoice.ts",
     "import-qbo-financials": "tsx src/import-qbo-financials.ts",
     "verify-qbo": "tsx src/verify-qbo.ts",
