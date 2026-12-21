@@ -16,6 +16,8 @@ import {
   outcomeFeedFactsFor, clientServicesFor, researchFactsFor, phoneDemandFor, seoTargetsFor,
 } from "./ads/store.js";
 import type { PlatformAdapter } from "./ads/platform.js";
+import { gatherExactNegatives } from "./ads/ops/exact-negatives-read.js";
+import { FINDING_TYPE as EXACT_NEGATIVE_TYPE } from "./ads/ops/exact-negatives.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import { planSeeds, seedSourceLine } from "./ads/keyword-sourcing.js";
 
@@ -227,7 +229,30 @@ async function auditOne(
   // nobody told is the failure. Every drop is printed here.
   for (const l of accountingLines(accounting)) console.log(`  ${l}`);
   // Then, and only then, the language seam — which today is identity.
-  const { findings, engine } = refineNarrative(rulesFindings);
+  const refined = refineNarrative(rulesFindings);
+  const { engine } = refined;
+  // R208: exact negatives, one finding per term, filed as proposed like any other.
+  let exactUnread: string | null = null;
+  let exactFindings: DerivedFinding[] = [];
+  if (platform === "google_ads" && platformInput.campaigns.length > 0) {
+    try {
+      const exact = await gatherExactNegatives({
+        c, customer: await (adapter as GoogleAdsAdapter).handle(accountId), clientId, clientName, accountId,
+        platformInput: { ...platformInput, economics, services },
+      });
+      exactFindings = exact.findings;
+      exactUnread = exact.unread;
+      const tally = new Map<string, number>();
+      for (const x of exact.candidates) for (const b of x.blockedBy) tally.set(b, (tally.get(b) ?? 0) + 1);
+      console.log(`  exact negatives: ${exact.candidates.length} term(s) judged, ${exactFindings.length} eligible`
+        + (tally.size ? ` · blocked: ${Array.from(tally, ([k, n]) => `${k} ${n}`).join(", ")}` : "")
+        + (exactUnread ? ` · ${exactUnread}` : ""));
+    } catch (e) {
+      exactUnread = `could not read: ${e instanceof Error ? e.message : e}`;
+      console.log(`  exact negatives: ${exactUnread}`);
+    }
+  }
+  const findings = [...refined.findings, ...exactFindings];
   console.log(`  rules v${ADS_RULESET_VERSION} produced ${findings.length} finding(s) · narrative engine: ${engine}`);
 
   const present = new Set<string>();
@@ -285,6 +310,7 @@ async function auditOne(
       keywordsTruncated: platformInput.keywordsTruncated,
       searchTermsTruncated: platformInput.searchTermsTruncated,
     });
+    if (exactUnread) unrecheckable.set(EXACT_NEGATIVE_TYPE, exactUnread);
     const swept = await sweepResolved(c, clientId, platform, accountId, present, ACTOR, { currentRuleset: ADS_RULESET_VERSION, unrecheckable });
     closed.push(...swept.closed);
     notRechecked = swept.notRechecked;
