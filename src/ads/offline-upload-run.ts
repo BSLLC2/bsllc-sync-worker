@@ -12,6 +12,7 @@ import {
   buildIngestBody, chunk, validationAllows, actionFault, tallyBatch, scrub,
   type DmRow, type DmDestination, type DmAnswer, type IngestTally,
 } from "./data-manager.js";
+import { planCrmDeals, crmCountsLine, dealKey, type DealFact } from "./crm-deals.js";
 import { hashedIdentifiers, identifierGate, identifierCounts, identifierSummary, identifierRecord, identifierRecordKey } from "./user-identifiers.js";
 
 export interface Db { query(sql: string, params?: unknown[]): Promise<{ rows: any[] }> }
@@ -50,6 +51,28 @@ async function winsFor(db: Db, clientId: string): Promise<Win[] | null> {
   } catch { return null; }
 }
 
+interface Item {
+  key: string; closed: string; valueCents: number | null; transactionId: string; matchedBy: string;
+  gclid?: string; gbraid?: string; wbraid?: string; ids: import("./user-identifiers.js").UserIdentifier[] | null;
+}
+
+/** Won, new-business deals with their contact. Read only; the contact's details stay in memory (hashed or dropped by planCrmDeals). Null: could not read. */
+async function crmDeals(db: Db): Promise<DealFact[] | null> {
+  try {
+    const { rows } = await db.query(
+      `SELECT d.id, d.amount_cents, COALESCE(to_char(d.closed_at AT TIME ZONE 'America/New_York', 'YYYY-MM-DD'), d.close_date) AS closed,
+              c.gclid, c.gbraid, c.wbraid, to_char(c.click_id_at AT TIME ZONE 'America/New_York', 'YYYY-MM-DD') AS click_on,
+              c.first_touch_url, c.original_source, c.email, c.phone
+         FROM deals d JOIN contacts c ON c.id = d.contact_id
+        WHERE d.status = 'won' AND coalesce(d.deal_type, '') NOT ILIKE 'existing%'`);
+    return rows.map((r: any) => ({
+      id: String(r.id), closed: r.closed ?? null, cents: r.amount_cents == null ? null : Number(r.amount_cents),
+      gclid: r.gclid ?? null, gbraid: r.gbraid ?? null, wbraid: r.wbraid ?? null, clickOn: r.click_on ?? null,
+      firstTouchUrl: r.first_touch_url ?? null, originalSource: r.original_source ?? null, email: r.email ?? null, phone: r.phone ?? null,
+    }));
+  } catch { return null; }
+}
+
 export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, d: RunDeps): Promise<ClientOutcome> {
   const stop = (why: string): ClientOutcome => { d.log(`  stopped: ${why}`); return { slug, status: "stopped", stop: why, ready: 0, accepted: 0, rejected: 0 }; };
   d.log(`${slug} (${mode})`);
@@ -58,18 +81,31 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
   if (client.length !== 1) return stop(client.length === 0 ? "No client has that name." : "More than one client has that name.");
   const clientId = client[0]!.id;
 
-  const wins = await winsFor(d.db, clientId);
-  if (!wins) return stop("The sales sheet has not been read, or its stored reading cannot be read.");
-
+  const crm = entry.source === "crm_deals";
   const sentRows = (await d.db.query(`SELECT gclid, admission_date FROM offline_conversion_uploads WHERE client_slug = $1`, [slug])).rows as { gclid: string; admission_date: string }[];
   const sent = new Set(sentRows.map((r) => `${r.gclid}|${String(r.admission_date).slice(0, 10)}`));
-  const setRow = (await d.db.query(`SELECT value FROM app_settings WHERE key = $1`, [`offline_value:${clientId}`])).rows[0];
-  const plan: Plan = planUpload(wins, d.today, sent, parseValueSetting(setRow?.value));
-  if (!plan.ok) return stop(plan.refusal!);
-  const c = plan.counts;
-  d.log(`  wins ${c.total}: ready ${c.ready}, no click id ${c.no_click_id + c.bad_click_id}, no click date ${c.no_click_date}, outside 90 days ${c.too_late + c.before_click}, closed today or later ${c.future_or_today}, already sent ${c.already_sent}, cut to ceiling ${c.cut}`);
-  if (mode === "dry") { d.log("  dry run: nothing sent, nothing recorded."); return { slug, status: "dry", stop: null, ready: plan.rows.length, accepted: 0, rejected: 0 }; }
-  if (plan.rows.length === 0) { d.log("  nothing is ready."); return { slug, status: mode === "validate" ? "validated" : "sent", stop: null, ready: 0, accepted: 0, rejected: 0 }; }
+  // One shape for both sources: the key recorded as sent, the closed day, the value, the order id, the ad identifiers and,
+  // for a CRM deal, the hashed contact details already worked out (null: look them up by click id, as a sheet needs).
+  let items: Item[];
+  if (crm) {
+    const deals = await crmDeals(d.db);
+    if (!deals) return stop("The CRM deals could not be read.");
+    const gate0 = identifierGate(slug, mode === "send", d.env);
+    const cp = planCrmDeals(deals, d.today, sent, gate0.include);
+    d.log(crmCountsLine(cp.counts));
+    items = cp.rows.map((r) => ({ key: dealKey(r.dealId), closed: r.closed, valueCents: r.valueCents, transactionId: r.dealId, gclid: r.gclid, gbraid: r.gbraid, wbraid: r.wbraid, ids: r.userIdentifiers, matchedBy: "crm_deal+data_manager" }));
+  } else {
+    const wins = await winsFor(d.db, clientId);
+    if (!wins) return stop("The sales sheet has not been read, or its stored reading cannot be read.");
+    const setRow = (await d.db.query(`SELECT value FROM app_settings WHERE key = $1`, [`offline_value:${clientId}`])).rows[0];
+    const plan: Plan = planUpload(wins, d.today, sent, parseValueSetting(setRow?.value));
+    if (!plan.ok) return stop(plan.refusal!);
+    const c = plan.counts;
+    d.log(`  wins ${c.total}: ready ${c.ready}, no click id ${c.no_click_id + c.bad_click_id}, no click date ${c.no_click_date}, outside 90 days ${c.too_late + c.before_click}, closed today or later ${c.future_or_today}, already sent ${c.already_sent}, cut to ceiling ${c.cut}`);
+    items = plan.rows.map((r) => ({ key: r.gclid, closed: r.closed, valueCents: r.valueCents, transactionId: r.transactionId, gclid: r.gclid, ids: null, matchedBy: "tracker_sheet+data_manager" }));
+  }
+  if (mode === "dry") { d.log("  dry run: nothing sent, nothing recorded."); return { slug, status: "dry", stop: null, ready: items.length, accepted: 0, rejected: 0 }; }
+  if (items.length === 0) { d.log("  nothing is ready."); return { slug, status: mode === "validate" ? "validated" : "sent", stop: null, ready: 0, accepted: 0, rejected: 0 }; }
 
   const validatedKey = `dm_validated:${slug}`;
   if (mode === "send") {
@@ -94,9 +130,9 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
 
   // Phone and email come from the web_inquiries row of this client with the same click id. No row, no identifier.
   const gate = identifierGate(slug, mode === "send", d.env);
-  const clickIds = plan.rows.map((r) => r.gclid);
   const contacts = new Map<string, { phone: unknown; email: unknown }>();
-  if (gate.include) {
+  if (gate.include && !crm) {
+    const clickIds = items.map((r) => r.gclid!);
     const found2 = (await d.db.query(
       `SELECT gclid, phone, email FROM web_inquiries WHERE client_slug = $1 AND gclid = ANY($2) ORDER BY submitted_at DESC`, [slug, clickIds])).rows as any[];
     for (const w of found2) {
@@ -105,9 +141,10 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
       contacts.set(g, { phone: cur.phone ?? w.phone ?? null, email: cur.email ?? w.email ?? null });
     }
   }
-  const hashed = plan.rows.map((r) => (gate.include ? hashedIdentifiers(contacts.get(r.gclid) ?? {}) : []));
-  const rows: DmRow[] = plan.rows.map((r, i) => ({
-    gclid: r.gclid, closed: r.closed, valueDollars: r.valueCents != null ? r.valueCents / 100 : null, transactionId: r.transactionId,
+  const hashed = items.map((r) => (r.ids ?? (gate.include ? hashedIdentifiers(contacts.get(r.gclid ?? "") ?? {}) : [])));
+  const rows: DmRow[] = items.map((r, i) => ({
+    ...(r.gclid ? { gclid: r.gclid } : {}), ...(r.gbraid ? { gbraid: r.gbraid } : {}), ...(r.wbraid ? { wbraid: r.wbraid } : {}),
+    closed: r.closed, valueDollars: r.valueCents != null ? r.valueCents / 100 : null, transactionId: r.transactionId,
     ...(hashed[i]!.length ? { userIdentifiers: hashed[i] } : {}),
   }));
   const idCounts = identifierCounts(rows);
@@ -135,16 +172,16 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
     if (tally.failedBatches === 0 && tally.refused === 0) {
       await d.db.query(`INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [validatedKey, d.now.toISOString()]);
     }
-    return { slug, status: "validated", stop: null, ready: plan.rows.length, accepted: tally.accepted, rejected: tally.refused };
+    return { slug, status: "validated", stop: null, ready: items.length, accepted: tally.accepted, rejected: tally.refused };
   }
   for (const i of okChunks) {
-    const r = plan.rows[i]!;
+    const r = items[i]!;
     await d.db.query(
       `INSERT INTO offline_conversion_uploads (id, client_slug, gclid, conversion_action, admission_date, value_cents, matched_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
-      [randomUUID(), slug, r.gclid, action.resource_name, r.closed, r.valueCents, "tracker_sheet+data_manager"]);
+      [randomUUID(), slug, r.key, action.resource_name, r.closed, r.valueCents, r.matchedBy]);
   }
-  d.log(`  sent ${plan.rows.length}: Google accepted ${tally.accepted}, refused ${tally.refused}, ${okChunks.length} recorded.`);
-  if (tally.accepted === 0) return { slug, status: "stopped", stop: "Google accepted none of the rows.", ready: plan.rows.length, accepted: 0, rejected: tally.refused };
-  return { slug, status: "sent", stop: null, ready: plan.rows.length, accepted: tally.accepted, rejected: tally.refused };
+  d.log(`  sent ${items.length}: Google accepted ${tally.accepted}, refused ${tally.refused}, ${okChunks.length} recorded.`);
+  if (tally.accepted === 0) return { slug, status: "stopped", stop: "Google accepted none of the rows.", ready: items.length, accepted: 0, rejected: tally.refused };
+  return { slug, status: "sent", stop: null, ready: items.length, accepted: tally.accepted, rejected: tally.refused };
 }
