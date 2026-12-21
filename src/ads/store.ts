@@ -735,6 +735,7 @@ export async function clientEconomicsFor(
     cplCeilingMonth: null,
     adBudgetMonthlyCents: null,
     adBudgetMonth: null,
+    budgetRaiseConsentCapCents: null,
   };
 
   try {
@@ -827,7 +828,27 @@ export async function clientEconomicsFor(
     /* column not deployed → unanswered */
   }
 
+  // R207: standing consent to raise spend above the approved budget. Only
+  // 'on' with a cap above nought counts. Column missing → no consent.
+  out.budgetRaiseConsentCapCents = await budgetRaiseConsentCapFor(c, clientId);
+
   return out;
+}
+
+/** The cap (monthly cents above the approved budget) the client consented to,
+ *  or null: not given, offered only, withdrawn, or the column is not deployed. */
+export async function budgetRaiseConsentCapFor(c: pg.Client, clientId: string): Promise<number | null> {
+  try {
+    const { rows } = await c.query<{ budget_raise_consent: string | null; budget_raise_consent_cap_cents: number | null }>(
+      `SELECT budget_raise_consent, budget_raise_consent_cap_cents FROM clients WHERE id = $1`, [clientId],
+    );
+    const r = rows[0];
+    const cap = r?.budget_raise_consent_cap_cents != null ? Number(r.budget_raise_consent_cap_cents) : 0;
+    return r?.budget_raise_consent === "on" && cap > 0 ? cap : null;
+  } catch {
+    /* column not deployed yet → no consent */
+    return null;
+  }
 }
 
 /**

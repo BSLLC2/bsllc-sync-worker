@@ -474,6 +474,24 @@ section("6. budget_limited on an account spending the budget the client approved
   const roomLeft = evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: 600_000 } }));
   ok("control: with room left under the approved budget raising it is not the client's decision",
     find(roomLeft.findings, "budget_limited", "Brand Awareness")[0]?.changePayload != null);
+  // R207: standing consent moves the ceiling to approved + cap.
+  const acct = accountMonthlyBudgetCents(och().campaigns);
+  const withCap = (cap: number | null, approved = 343_000) =>
+    find(evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: approved, budgetRaiseConsentCapCents: cap } })).findings, "budget_limited", "Brand Awareness")[0];
+  ok("R207 no consent: routed to the client", withCap(null)?.evidence.metrics.atApprovedBudget === 1 && withCap(null)?.changePayload === null);
+  const cUnder = withCap(100_000);
+  const cBody = (cUnder?.changePayload as { body: { newDailyUsd: number }[] } | null)?.body?.[0];
+  ok("R207 consent, room under the ceiling: proposed as an ordinary finding, not routed",
+    cUnder?.changePayload != null && cUnder.evidence.metrics.atApprovedBudget === undefined, cUnder?.title);
+  ok("R207 …the new month stays at or under approved + cap, flagged and said in a line",
+    (cUnder?.evidence.metrics.accountMonthlyAfterCents ?? 1e12) <= 343_000 + 100_000 && cUnder?.evidence.metrics.reliesOnConsent === 1
+    && /standing consent/.test(cUnder?.evidence.lines.join(" ") ?? ""), String(cUnder?.evidence.metrics.accountMonthlyAfterCents));
+  const cTight = withCap(acct - 343_000 + 5_000 > 0 ? acct - 343_000 + 5_000 : 5_000);
+  const tBody = (cTight?.changePayload as { body: { newDailyUsd: number }[] } | null)?.body?.[0];
+  ok("R207 consent with little room: the step is clamped below the plain +25%",
+    cTight?.changePayload == null || (tBody?.newDailyUsd ?? 999) < (cBody?.newDailyUsd ?? 0) || (tBody?.newDailyUsd ?? 999) < 25, String(tBody?.newDailyUsd));
+  ok("R207 consent but the account is already past approved + cap: routed to the client",
+    withCap(100_000, Math.max(1, acct - 150_000))?.evidence.metrics.atApprovedBudget === 1);
   ok("the approved budget is compared with the account's budgets, a shared budget counted once",
     accountMonthlyBudgetCents([
       { id: "1", dailyBudgetMicros: 50_000_000, budgetResourceName: "b1" },

@@ -518,6 +518,13 @@ export interface ClientEconomics {
   /** The month that figure was typed for, so a stale one says how old it is. */
   adBudgetMonth?: string | null;
   /**
+   * R207: the monthly cap, above the approved budget, the client agreed to
+   * raise spend up to (`clients.budget_raise_consent` = 'on' with a cap above
+   * nought). Null = no consent (none given, offered only, withdrawn, or the
+   * column is not deployed).
+   */
+  budgetRaiseConsentCapCents?: number | null;
+  /**
    * WHY A FIGURE IS MISSING, where the record knows. A close rate of null has
    * four different causes and one sentence ("nobody has answered") was written
    * for the first only:
@@ -1754,7 +1761,13 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   // is shared out, and inventing a split would read as a fact.
   const accountBudgetMonthlyCents = accountMonthlyBudgetCents(input.campaigns);
   const approvedBudgetMonthlyCents = input.economics?.adBudgetMonthlyCents ?? null;
-  const approvedBudgetReached = atApprovedBudget(accountBudgetMonthlyCents, approvedBudgetMonthlyCents);
+  // R207: with standing consent the budget guard's ceiling is approved + cap.
+  // With no approved budget recorded consent lifts nothing.
+  const consentCapCents = approvedBudgetMonthlyCents != null && approvedBudgetMonthlyCents > 0
+    && (input.economics?.budgetRaiseConsentCapCents ?? 0) > 0
+    ? Math.round(input.economics?.budgetRaiseConsentCapCents as number) : 0;
+  const budgetCeilingMonthlyCents = approvedBudgetMonthlyCents != null ? approvedBudgetMonthlyCents + consentCapCents : null;
+  const approvedBudgetReached = atApprovedBudget(accountBudgetMonthlyCents, budgetCeilingMonthlyCents);
   /** Printed under every figure that leaned on a target, and under every one
    *  that could not lean on one. A missing target is named, never passed over. */
   const targetLines = targets.length
@@ -1803,7 +1816,24 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       // Meta proposal steps 20%; every other platform keeps its +25%.
       const isMeta = input.platform === "meta";
       const stepPct = isMeta ? 20 : 25;
-      const newDailyUsd = Math.round((c.dailyBudgetMicros / 1_000_000) * (1 + stepPct / 100) * 100) / 100;
+      let newDailyUsd = Math.round((c.dailyBudgetMicros / 1_000_000) * (1 + stepPct / 100) * 100) / 100;
+      // R207: the step may not take the account's month above the ceiling
+      // (approved + the cap the client agreed to). Clamp it; a clamp that
+      // leaves nothing to add routes the row to the client as above.
+      const currentDailyUsd = c.dailyBudgetMicros / 1_000_000;
+      let consentClampedOut = false;
+      let accountMonthlyAfterCents = accountBudgetMonthlyCents + Math.round((newDailyUsd - currentDailyUsd) * 100 * BUDGET_DAYS_PER_MONTH);
+      if (consentCapCents > 0 && budgetCeilingMonthlyCents != null && accountMonthlyAfterCents > budgetCeilingMonthlyCents) {
+        const room = budgetCeilingMonthlyCents - accountBudgetMonthlyCents;
+        const clamped = Math.floor((currentDailyUsd + room / 100 / BUDGET_DAYS_PER_MONTH) * 100) / 100;
+        if (room <= 0 || clamped <= currentDailyUsd) consentClampedOut = true;
+        else {
+          newDailyUsd = clamped;
+          accountMonthlyAfterCents = accountBudgetMonthlyCents + Math.round((newDailyUsd - currentDailyUsd) * 100 * BUDGET_DAYS_PER_MONTH);
+        }
+      }
+      const reliesOnConsent = consentCapCents > 0 && approvedBudgetMonthlyCents != null && !consentClampedOut
+        && accountMonthlyAfterCents > approvedBudgetMonthlyCents;
 
       // ── What the extra budget is actually worth ──────────────────────────
       // Until this version the impact on a budget-capped campaign WAS the
@@ -1844,7 +1874,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       // budget, then Ask the client) and this row is marked for it instead of
       // standing as a separate thing to approve. Nothing is dropped: the row
       // stays, carries `atApprovedBudget`, and feeds that card.
-      const routedToClient = approvedBudgetReached === true && converting && !overTarget && biddingAllowsBudget;
+      const routedToClient = (approvedBudgetReached === true || consentClampedOut) && converting && !overTarget && biddingAllowsBudget;
       if (routedToClient) {
         accounting.budgetRoutedToClient.push({
           campaignName: c.name, accountMonthlyCents: accountBudgetMonthlyCents,
@@ -1921,12 +1951,21 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
             ...(routedToClient
               ? { atApprovedBudget: 1, approvedBudgetMonthlyCents: approvedBudgetMonthlyCents as number, accountBudgetMonthlyCents }
               : {}),
+            // R207: a proposal that takes the account above the approved
+            // budget relies on the client's standing consent. The apply job
+            // re-checks it against `accountMonthlyAfterCents`.
+            ...(propose && approvedBudgetMonthlyCents != null
+              ? { accountMonthlyAfterCents, approvedBudgetMonthlyCents, ...(reliesOnConsent ? { reliesOnConsent: 1, consentCapCents } : {}) }
+              : {}),
           },
           ...win,
           lines: [
             `${usd(c.costMicros)} spent · ${c.clicks} clicks · ${c.conversions.toFixed(1)} conversions (30 days)`,
             `Impression share ${pct(c.impressionShare ?? 0)} · lost to budget ${pct(budgetLost)}`,
             `Daily budget ${usd(c.dailyBudgetMicros)}`,
+            ...(reliesOnConsent
+              ? [`This raise takes the account to about ${usd(accountMonthlyAfterCents * 10_000)} a month, above the ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} approved. It relies on the client's standing consent to raise spend up to ${usd(consentCapCents * 10_000)} a month more (ceiling ${usd((budgetCeilingMonthlyCents ?? 0) * 10_000)}).`]
+              : []),
             ...(routedToClient
               ? [`Account budgets add up to about ${usd(accountBudgetMonthlyCents * 10_000)} a month against ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} a month approved by the client. Reaching the approved figure is read as ${Math.round(APPROVED_BUDGET_REACHED_SHARE * 100)}% of it, and that share is ours.`]
               : approvedBudgetMonthlyCents == null
