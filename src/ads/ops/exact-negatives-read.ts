@@ -190,9 +190,9 @@ export async function gatherExactNegatives(args: {
     const scan = (await c.query(`SELECT covered_to, ok FROM ads_change_scans WHERE platform = 'google_ads' AND account_id = $1`, [accountId])).rows[0] as any;
     if (!scan?.ok || scan.covered_to < addDays(today, -MAX_STALE_DAYS)) throw new Error("change history unread or stale");
     const { rows } = await c.query(
-      `SELECT campaign_id, operation, old_resource_json, new_resource_json FROM ads_change_events
+      `SELECT campaign_id, operation, actor_kind, old_resource_json, new_resource_json FROM ads_change_events
         WHERE platform = 'google_ads' AND account_id = $1 AND operation IN ('CREATE','REMOVE')`, [accountId]);
-    return (rows as any[]).map((r) => ({ campaignId: r.campaign_id, operation: r.operation, oldResourceJson: r.old_resource_json, newResourceJson: r.new_resource_json }));
+    return (rows as any[]).map((r) => ({ campaignId: r.campaign_id, operation: r.operation, actorKind: r.actor_kind, oldResourceJson: r.old_resource_json, newResourceJson: r.new_resource_json }));
   });
   const settings = await orNull(async () => (await c.query(
     `SELECT ads_protected_terms, ads_competitor_terms, name, aliases, seo_domain FROM clients WHERE id = $1`, [clientId])).rows[0] as any);
