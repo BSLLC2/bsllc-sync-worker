@@ -1,11 +1,13 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
 import pg from "pg";
+import { randomUUID } from "node:crypto";
 import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
 import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
-import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentFor } from "./ads/store.js";
+import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentFor, routineFixesConsentFor, personStoppedFinding, clientEconomicsFor } from "./ads/store.js";
+import { routineRefusal, cutValueCents, ROUTINE_APPROVER } from "./ads/routine-fixes.js";
 import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 
@@ -14,8 +16,9 @@ import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
  *
  * THE ONLY WAY A CHANGE REACHES A LIVE AD ACCOUNT. Nothing in this file decides
  * anything: it acts on a status a person set by pressing Approve in the
- * dashboard, and on a rollback a person requested. An agent cannot put a row
- * into 'approved' — that route is session-authenticated and role-gated.
+ * dashboard, and on a rollback a person requested. One exception (R208): a
+ * routine class the client consented to is approved by the findings run as
+ * 'routine-fixes consent', and that consent is re-read here before any change.
  *
  * The sequence for each approved finding, and every step is load-bearing:
  *   1. re-run validate_only against the live account. The evidence is days old
@@ -52,7 +55,7 @@ const daysAgo = (n: number) => ymd(new Date(Date.now() - n * 86_400_000));
  *  dead job (see src/ads-operability.ts). */
 const tally = { approved: 0, applied: 0, failed: 0, blocked: 0, rollbacks: 0 };
 
-interface Pending {
+export interface Pending {
   id: string; client_id: string; platform: string; account_id: string;
   entity_type: string; entity_id: string; title: string;
   change_payload_json: string | null; rollback_json: string | null;
@@ -71,6 +74,150 @@ async function budgetConsentRefusal(c: pg.Client, r: Pending): Promise<string | 
   const approved = m?.approvedBudgetMonthlyCents;
   if (after == null || approved == null || !(after > approved)) return null;
   return budgetConsentVerdict(after, approved, await budgetRaiseConsentFor(c, r.client_id));
+}
+
+type Payload = { op: string; body: unknown; routineClass?: string };
+
+/**
+ * R208: re-checked at apply time, never trusted from approval time. Also
+ * re-reads the value of a lead into a keyword pause. Null = fine to apply.
+ */
+async function routineApplyRefusal(c: pg.Client, r: Pending, payload: Payload | null): Promise<string | null> {
+  if (payload?.op === "keywordStatuses") {
+    const cut = cutValueCents(await clientEconomicsFor(c, r.client_id, ymd(new Date())));
+    if (cut == null) return "The value of a lead is not recorded now, so there is nothing to pause this keyword against. Nothing was changed.";
+    for (const k of payload.body as { cutMicros: number }[]) k.cutMicros = cut * 10_000;
+  }
+  if (r.approved_by !== ROUTINE_APPROVER) return null;
+  if (await personStoppedFinding(c, r.id)) return "A person has since rejected, held or undone this. Nothing was changed.";
+  return routineRefusal(payload?.routineClass, await routineFixesConsentFor(c, r.client_id));
+}
+
+/** One internal activity line for a fix the consent approved. A failure is said, never fatal. */
+async function logRoutineActivity(c: pg.Client, r: Pending): Promise<void> {
+  try {
+    const reason = (JSON.parse(r.evidence_json ?? "null") as { lines?: string[] } | null)?.lines?.join("\n") ?? "";
+    await c.query(
+      `INSERT INTO client_activity_log (id, client_id, category, title, client_summary, internal_detail, visible_to_client, occurred_at, created_by)
+       VALUES ($1, $2, 'google_ads', $3, NULL, $4, false, now(), $5)`,
+      [randomUUID(), r.client_id, r.title, `Applied on the client's routine-fixes consent. Undo is on the finding.\n${reason}`, ACTOR],
+    );
+  } catch (e) {
+    console.log(`   ⚠ activity log line not written: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+/** One approved finding, start to finish. Exported so verify-routine-fixes can drive it. */
+export async function applyOne(
+  c: pg.Client,
+  r: Pending,
+  adapterFor: (platform: string) => GoogleAdsAdapter | MetaAdapter,
+  dryRun: boolean,
+): Promise<void> {
+  // ── 0. Did the client ever agree to us changing this account? ─────────
+  // Refused, not deferred: leaving it at 'approved' would park it under
+  // "Approved — waiting on the worker" in the dashboard, which reads as a
+  // slow worker rather than as a permission nobody ever asked for. Back to
+  // 'proposed' with the reason on the timeline, and the morning audit files
+  // it as a task naming the client and the fix.
+  const authority = await adsWriteAuthorityFor(c, r.client_id);
+  if (!authority.allowed) {
+    tally.blocked++;
+    console.log(`\n⛔ ${r.title}`);
+    console.log(`   ${authority.clientName}: ads change authority is "${authority.value}" — the account is read-only. Nothing was applied.`);
+    await logEvent(
+      c, r.id, "apply_failed", ACTOR,
+      `Refused: ${authority.clientName} has no ads change authority recorded (currently "${authority.value}"), so the account is treated as read-only and nothing was changed. Record what the client agreed to on their Paid campaigns tab, then approve again.`,
+      null,
+    );
+    await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+    return;
+  }
+
+  // ── 0b. R207: a raise that takes the month above the approved budget
+  // needs standing consent that is still 'on', and must stay inside
+  // approved + cap. Re-checked here, not trusted from approval time.
+  const budgetRefusal = await budgetConsentRefusal(c, r);
+  if (budgetRefusal) {
+    tally.blocked++;
+    console.log(`\n⛔ ${r.title}\n   ${budgetRefusal}`);
+    await logEvent(c, r.id, "apply_failed", ACTOR, `Refused: ${budgetRefusal}`, null);
+    await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+    return;
+  }
+
+  const payload = JSON.parse(r.change_payload_json ?? "null") as Payload | null;
+
+  // ── 0c. R208: routine-fixes consent, re-read right before the change.
+  const routine = await routineApplyRefusal(c, r, payload);
+  if (routine) {
+    tally.blocked++;
+    console.log(`\n⛔ ${r.title}\n   ${routine}`);
+    await logEvent(c, r.id, "apply_failed", ACTOR, `Refused: ${routine}`, null);
+    await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+    return;
+  }
+  if (!payload?.op) {
+    tally.failed++;
+    await logEvent(c, r.id, "apply_failed", ACTOR, "No change payload on an approved finding.", null);
+    return;
+  }
+  const adapter = adapterFor(r.platform);
+  const accountId = r.platform === "google_ads" ? digitsOnly(r.account_id) : r.account_id;
+  (adapter as GoogleAdsAdapter | MetaAdapter).bindAccount(accountId);
+  console.log(`\n▶ ${r.title}`);
+  console.log(`   approved by ${r.approved_by ?? "?"} · ${r.platform} [${accountId}] · op ${payload.op}`);
+
+  // 1. Re-validate against the live account.
+  const v = await adapter.validate(payload.op, payload.body);
+  if (!v.ok) {
+    tally.failed++;
+    console.log(`   ✖ validation failed: ${v.message.slice(0, 400)}`);
+    await logEvent(c, r.id, "apply_failed", ACTOR, `Validation failed: ${v.message.slice(0, 500)}`, null);
+    // Back to proposed, not dismissed: the account changed under us and a
+    // person should see the refreshed evidence, not lose the finding.
+    await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+    return;
+  }
+  console.log(`   ✅ validated${v.serverValidated ? " by the platform" : " locally only (platform has no dry-run endpoint)"}`);
+
+  if (dryRun) { console.log(`   (dry run — not applied)`); return; }
+
+  // 2. Before-metrics, taken BEFORE the mutate.
+  const before = await adapter.verify(r.entity_type, r.entity_id, daysAgo(MEASURE_DAYS + 1), daysAgo(1));
+
+  // 3 + 4. Apply, and insist on prior values.
+  const protectedPatterns = await protectedPatternsFor(c, r.client_id);
+  const out = r.platform === "google_ads"
+    ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns)
+    : await adapter.apply(payload.op, payload.body);
+
+  if (!out.ok || !out.priorValues) {
+    tally.failed++;
+    console.log(`   ✖ apply failed: ${out.message.slice(0, 400)}`);
+    await logEvent(c, r.id, "apply_failed", ACTOR, out.priorValues ? out.message.slice(0, 500) : `No prior values were recorded, so the change was not treated as applied. ${out.message.slice(-300)}`, null);
+    await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+    return;
+  }
+
+  // 5. Record everything, and schedule the after-checks.
+  await c.query(
+    `UPDATE ads_findings SET
+       status = 'verifying', applied_by = $2, applied_at = now(),
+       applied_result_json = $3, rollback_json = $4, before_metrics_json = $5,
+       verify_at_14 = now() + interval '14 days', verify_at_28 = now() + interval '28 days'
+     WHERE id = $1`,
+    [r.id, ACTOR, JSON.stringify(out.result), JSON.stringify(out.priorValues), JSON.stringify(before)],
+  );
+  await logEvent(
+    c, r.id, "applied", ACTOR,
+    `Applied. Reversal recorded; 14- and 28-day checks scheduled.`,
+    JSON.stringify({ rollbackPlan: out.rollbackPlan, log: out.message.split("\n").slice(0, 40) }),
+  );
+  tally.applied++;
+  if (r.approved_by === ROUTINE_APPROVER) await logRoutineActivity(c, r);
+  console.log(`   ✅ APPLIED — reversible, after-checks scheduled`);
+  for (const line of out.rollbackPlan) console.log(`      reverse: ${line}`);
 }
 
 async function main() {
@@ -142,113 +289,21 @@ async function main() {
     tally.approved = approved.length;
     tally.rollbacks = rollbacks.length;
 
-    for (const r of approved) {
-      // ── 0. Did the client ever agree to us changing this account? ─────────
-      // Refused, not deferred: leaving it at 'approved' would park it under
-      // "Approved — waiting on the worker" in the dashboard, which reads as a
-      // slow worker rather than as a permission nobody ever asked for. Back to
-      // 'proposed' with the reason on the timeline, and the morning audit files
-      // it as a task naming the client and the fix.
-      const authority = await adsWriteAuthorityFor(c, r.client_id);
-      if (!authority.allowed) {
-        tally.blocked++;
-        console.log(`\n⛔ ${r.title}`);
-        console.log(`   ${authority.clientName}: ads change authority is "${authority.value}" — the account is read-only. Nothing was applied.`);
-        await logEvent(
-          c, r.id, "apply_failed", ACTOR,
-          `Refused: ${authority.clientName} has no ads change authority recorded (currently "${authority.value}"), so the account is treated as read-only and nothing was changed. Record what the client agreed to on their Paid campaigns tab, then approve again.`,
-          null,
-        );
-        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
-        continue;
-      }
+    for (const r of approved) await applyOne(c, r, adapterFor, dryRun);
 
-      // ── 0b. R207: a raise that takes the month above the approved budget
-      // needs standing consent that is still 'on', and must stay inside
-      // approved + cap. Re-checked here, not trusted from approval time.
-      const budgetRefusal = await budgetConsentRefusal(c, r);
-      if (budgetRefusal) {
-        tally.blocked++;
-        console.log(`\n⛔ ${r.title}\n   ${budgetRefusal}`);
-        await logEvent(c, r.id, "apply_failed", ACTOR, `Refused: ${budgetRefusal}`, null);
-        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
-        continue;
-      }
-
-      const payload = JSON.parse(r.change_payload_json ?? "null") as { op: string; body: unknown } | null;
-      if (!payload?.op) {
-        tally.failed++;
-        await logEvent(c, r.id, "apply_failed", ACTOR, "No change payload on an approved finding.", null);
-        continue;
-      }
-      const adapter = adapterFor(r.platform);
-      const accountId = r.platform === "google_ads" ? digitsOnly(r.account_id) : r.account_id;
-      (adapter as GoogleAdsAdapter | MetaAdapter).bindAccount(accountId);
-      console.log(`\n▶ ${r.title}`);
-      console.log(`   approved by ${r.approved_by ?? "?"} · ${r.platform} [${accountId}] · op ${payload.op}`);
-
-      // 1. Re-validate against the live account.
-      const v = await adapter.validate(payload.op, payload.body);
-      if (!v.ok) {
-        tally.failed++;
-        console.log(`   ✖ validation failed: ${v.message.slice(0, 400)}`);
-        await logEvent(c, r.id, "apply_failed", ACTOR, `Validation failed: ${v.message.slice(0, 500)}`, null);
-        // Back to proposed, not dismissed: the account changed under us and a
-        // person should see the refreshed evidence, not lose the finding.
-        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
-        continue;
-      }
-      console.log(`   ✅ validated${v.serverValidated ? " by the platform" : " locally only (platform has no dry-run endpoint)"}`);
-
-      if (dryRun) { console.log(`   (dry run — not applied)`); continue; }
-
-      // 2. Before-metrics, taken BEFORE the mutate.
-      const before = await adapter.verify(r.entity_type, r.entity_id, daysAgo(MEASURE_DAYS + 1), daysAgo(1));
-
-      // 3 + 4. Apply, and insist on prior values.
-      const protectedPatterns = await protectedPatternsFor(c, r.client_id);
-      const out = r.platform === "google_ads"
-        ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns)
-        : await adapter.apply(payload.op, payload.body);
-
-      if (!out.ok || !out.priorValues) {
-        tally.failed++;
-        console.log(`   ✖ apply failed: ${out.message.slice(0, 400)}`);
-        await logEvent(c, r.id, "apply_failed", ACTOR, out.priorValues ? out.message.slice(0, 500) : "No prior values were recorded, so the change was not treated as applied.", null);
-        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
-        continue;
-      }
-
-      // 5. Record everything, and schedule the after-checks.
-      await c.query(
-        `UPDATE ads_findings SET
-           status = 'verifying', applied_by = $2, applied_at = now(),
-           applied_result_json = $3, rollback_json = $4, before_metrics_json = $5,
-           verify_at_14 = now() + interval '14 days', verify_at_28 = now() + interval '28 days'
-         WHERE id = $1`,
-        [r.id, ACTOR, JSON.stringify(out.result), JSON.stringify(out.priorValues), JSON.stringify(before)],
-      );
-      await logEvent(
-        c, r.id, "applied", ACTOR,
-        `Applied. Reversal recorded; 14- and 28-day checks scheduled.`,
-        JSON.stringify({ rollbackPlan: out.rollbackPlan, log: out.message.split("\n").slice(0, 40) }),
-      );
-      tally.applied++;
-      console.log(`   ✅ APPLIED — reversible, after-checks scheduled`);
-      for (const line of out.rollbackPlan) console.log(`      reverse: ${line}`);
-    }
     emitJobSummary(formatJobSummary(
       { approved: tally.approved, applied: tally.applied, failed: tally.failed, blocked: tally.blocked, rollbacks: tally.rollbacks },
       dryRun
         ? `dry run — ${tally.approved} approved change(s) validated, nothing applied`
-        : `${tally.applied} applied, ${tally.failed} failed, ${tally.blocked} refused for want of client write authority`,
+        : `${tally.applied} applied, ${tally.failed} failed, ${tally.blocked} refused (no write authority or consent)`,
     ));
   } finally {
     await c.end();
   }
 }
 
-main().catch((e) => {
+// Importing this (verify-routine-fixes) must not start a run.
+if (process.argv[1] && /ads-apply-approved\.[tj]s$/.test(process.argv[1])) main().catch((e) => {
   const msg = e?.errors?.map((x: any) => x.message).join("; ") || (e instanceof Error ? e.message : String(e));
   console.error(msg);
   process.exit(1);

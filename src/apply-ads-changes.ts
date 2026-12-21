@@ -64,6 +64,10 @@ export interface ChangeSet {
    *  a hand-written change set has no audit behind it; absent means the
    *  staleness guard below refuses the item. */
   budgets?: { campaign: string; newDailyUsd: number; fromDailyMicros?: number; reason: string }[];
+  /** R208: turn a paused ad group back on. */
+  adGroupStatuses?: { campaign: string; adGroup: string; status: "ENABLED"; reason: string }[];
+  /** R208: pause a keyword that is past the value of a lead with nothing back. */
+  keywordStatuses?: { campaign: string; keyword: string; resourceName: string; status: "PAUSED"; cutMicros: number; reason: string }[];
   campaignNegatives?: { campaign: string; matchType: string; reason: string; keywords: string[] }[];
   removeCampaignNegatives?: { campaign: string; reason: string; keywords: string[] }[];
   keywordFinalUrls?: { reason: string; map: { keyword: string; url: string }[] }[];
@@ -107,6 +111,8 @@ export interface ChangeSet {
  */
 export type PriorValue =
   | { kind: "budget"; campaign: string; budgetResourceName: string; amountMicros: number }
+  | { kind: "ad_group_status"; campaign: string; adGroup: string; resourceName: string; status: "PAUSED" }
+  | { kind: "keyword_status"; keyword: string; resourceName: string; status: "ENABLED" }
   | { kind: "negatives_added"; campaign: string; resourceNames: string[] }
   | { kind: "negatives_removed"; campaign: string; campaignResourceName: string; keywords: { text: string; matchType: string }[] }
   | { kind: "keyword_final_urls"; keyword: string; resourceName: string; finalUrls: string[] }
@@ -239,6 +245,64 @@ export async function applyChangeSet(
       rollback.push(`campaign budget "${b.campaign}": set amount_micros back to ${cur} (${usd(cur)}/day)`);
       priorValues.push({ kind: "budget", campaign: b.campaign, budgetResourceName: rows[0].campaign_budget.resource_name, amountMicros: cur });
       results.push({ op: "budgets", detail: res });
+    }
+  }
+
+  // ── Ad group back on ─────────────────────────────────────────────────────
+  const q = (s: string) => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  for (const g of cs.adGroupStatuses ?? []) {
+    if (g.status !== "ENABLED") throw new Error(`Guard: ad group status "${g.status}" is not one this path sets.`);
+    const rows = await customer.query(`
+      SELECT ad_group.resource_name, ad_group.name, ad_group.status, campaign.name
+        FROM ad_group
+       WHERE campaign.name = '${q(g.campaign)}' AND ad_group.name = '${q(g.adGroup)}'
+         AND campaign.status = 'ENABLED' AND ad_group.status = 'PAUSED'`);
+    if (rows.length !== 1) { say(`  ⚠ ad group: "${g.adGroup}" in "${g.campaign}" is not paused in a running campaign now — skipped`); continue; }
+    const resourceName = rows[0].ad_group.resource_name;
+    const payload = [{ resource_name: resourceName, status: "ENABLED" }];
+    await customer.adGroups.update(payload, { validate_only: true });
+    say(`  ✅ ad group: enable "${g.adGroup}" in "${g.campaign}" — validated`);
+    say(`     ${g.reason}`);
+    if (apply) {
+      const res = await customer.adGroups.update(payload);
+      say(`     APPLIED`);
+      rollback.push(`ad group "${g.adGroup}" in "${g.campaign}": pause it again`);
+      priorValues.push({ kind: "ad_group_status", campaign: g.campaign, adGroup: g.adGroup, resourceName, status: "PAUSED" });
+      results.push({ op: "adGroupStatuses", detail: res });
+    }
+  }
+
+  // ── Pause a keyword ──────────────────────────────────────────────────────
+  for (const k of cs.keywordStatuses ?? []) {
+    if (k.status !== "PAUSED") throw new Error(`Guard: keyword status "${k.status}" is not one this path sets.`);
+    const clash = protectedPatterns.find((p) => k.keyword.toLowerCase().includes(p));
+    if (clash) throw new Error(`Guard: keyword "${k.keyword}" carries protected pattern "${clash}". Refusing the whole run.`);
+    const where = `ad_group_criterion.resource_name = '${q(k.resourceName)}'`;
+    const live = await customer.query(`SELECT ad_group_criterion.status FROM ad_group_criterion WHERE ${where}`);
+    const status = String(live[0]?.ad_group_criterion?.status ?? "");
+    if (status !== "ENABLED" && status !== "2") { say(`  ·  keyword: "${k.keyword}" is not running now — nothing to do`); continue; }
+    // The evidence, read again over the last 90 days.
+    const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+    const m = await customer.query(`
+      SELECT metrics.cost_micros, metrics.conversions
+        FROM keyword_view
+       WHERE ${where} AND segments.date BETWEEN '${day(90)}' AND '${day(1)}'`);
+    const cost = m.reduce((t: number, r: any) => t + Number(r.metrics?.cost_micros ?? 0), 0);
+    const conv = m.reduce((t: number, r: any) => t + Number(r.metrics?.conversions ?? 0), 0);
+    if (conv > 0 || !(cost > k.cutMicros)) {
+      say(`  ⚠ keyword: "${k.keyword}" now shows ${usd(cost)} and ${conv} conversion(s) against a ${usd(k.cutMicros)} lead value — no longer past it, skipped`);
+      continue;
+    }
+    const payload = [{ resource_name: k.resourceName, status: "PAUSED" }];
+    await customer.adGroupCriteria.update(payload, { validate_only: true });
+    say(`  ✅ keyword: pause "${k.keyword}" in "${k.campaign}" — validated`);
+    say(`     ${k.reason}`);
+    if (apply) {
+      const res = await customer.adGroupCriteria.update(payload);
+      say(`     APPLIED`);
+      rollback.push(`keyword "${k.keyword}": turn it back on`);
+      priorValues.push({ kind: "keyword_status", keyword: k.keyword, resourceName: k.resourceName, status: "ENABLED" });
+      results.push({ op: "keywordStatuses", detail: res });
     }
   }
 
@@ -568,6 +632,22 @@ export async function rollbackChangeSet(
         say(`  ✅ restore budget "${pv.campaign}" → ${usd(pv.amountMicros)}/day — validated`);
         if (opts.apply) { await customer.campaignBudgets.update(payload); say(`     RESTORED`); }
         restored.push(`budget "${pv.campaign}" → ${usd(pv.amountMicros)}/day`);
+        break;
+      }
+      case "ad_group_status": {
+        const payload = [{ resource_name: pv.resourceName, status: pv.status }];
+        await customer.adGroups.update(payload, { validate_only: true });
+        say(`  ✅ pause ad group "${pv.adGroup}" again — validated`);
+        if (opts.apply) { await customer.adGroups.update(payload); say(`     RESTORED`); }
+        restored.push(`paused ad group "${pv.adGroup}" again`);
+        break;
+      }
+      case "keyword_status": {
+        const payload = [{ resource_name: pv.resourceName, status: pv.status }];
+        await customer.adGroupCriteria.update(payload, { validate_only: true });
+        say(`  ✅ turn keyword "${pv.keyword}" back on — validated`);
+        if (opts.apply) { await customer.adGroupCriteria.update(payload); say(`     RESTORED`); }
+        restored.push(`keyword "${pv.keyword}" back on`);
         break;
       }
       case "negatives_added": {

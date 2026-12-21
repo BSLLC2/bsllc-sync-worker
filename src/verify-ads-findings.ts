@@ -151,7 +151,7 @@ const FIXTURE: AuditInput = {
   ],
   searchTerms: [
     { term: "emergency service near me", campaignId: "200", campaignName: "Search — Broad Prospecting", adGroupName: "Broad", costMicros: 142_000_000, clicks: 96, conversions: 0, allConversions: 0 },
-    { term: "free service advice", campaignId: "200", campaignName: "Search — Broad Prospecting", adGroupName: "Broad", costMicros: 88_000_000, clicks: 71, conversions: 0, allConversions: 0 },
+    { term: "urgent service advice", campaignId: "200", campaignName: "Search — Broad Prospecting", adGroupName: "Broad", costMicros: 88_000_000, clicks: 71, conversions: 0, allConversions: 0 },
     { term: "service jobs hiring", campaignId: "200", campaignName: "Search — Broad Prospecting", adGroupName: "Broad", costMicros: 61_000_000, clicks: 55, conversions: 0, allConversions: 0 },
     // Just UNDER the $25 floor — must not be flagged.
     { term: "cheap service quote", campaignId: "200", campaignName: "Search — Broad Prospecting", adGroupName: "Broad", costMicros: 24_000_000, clicks: 19, conversions: 0, allConversions: 0 },
@@ -415,7 +415,7 @@ async function main() {
   ok("a term with non-primary conversions only is not flagged", !negatives.includes("service consultation booking"), "all_conversions is read, not just conversions");
   ok("a term already a negative is not re-proposed", !negatives.includes("service jobs hiring"));
   ok("the client's own brand term is never proposed as a negative", !negatives.some((k) => k.includes("northgate")), "protected-pattern filter at detection");
-  ok("the terms that ARE over the floor are proposed", negatives.includes("emergency service near me") && negatives.includes("free service advice"), negatives.join(", "));
+  ok("the terms that ARE over the floor are proposed", negatives.includes("emergency service near me") && negatives.includes("urgent service advice"), negatives.join(", "));
 
   const budget = a.find((f) => f.findingType === "budget_limited" && f.entityName === "Search — Core Services");
   ok("a budget-capped CONVERTING campaign gets an API change", budget?.applicability === "api");
@@ -761,9 +761,11 @@ async function main() {
     campaigns: FIXTURE.campaigns.map((c) => ({ ...c, costMicros: 20_000_000, clicks: 12, conversions: 0 })),
   };
   const parkedRun = evaluate(parked);
-  ok("a parked account raises no quality-score, thin-ad-group or ad-strength row",
-    parkedRun.every((f) => !["low_quality_score", "thin_ad_group", "weak_ad_strength"].includes(f.findingType)),
-    `floor ${usd(THRESHOLDS.accountMinSpendMicros)}/window — three rows on every mapped account is how a class of finding gets scrolled past`);
+  ok("a parked account raises no quality-score or ad-strength row",
+    parkedRun.every((f) => !["low_quality_score", "weak_ad_strength"].includes(f.findingType)),
+    `floor ${usd(THRESHOLDS.accountMinSpendMicros)}/window`);
+  ok("…but a thin ad group is structure, not spend, so it is still raised (R208)",
+    parkedRun.some((f) => f.findingType === "thin_ad_group"));
   ok("the same three rows DO appear on the account that is actually spending",
     ["low_quality_score", "thin_ad_group", "weak_ad_strength"].every((t) => a.some((f) => f.findingType === t)));
 
@@ -2058,7 +2060,7 @@ async function main() {
         "neither sunk nor floated — it keeps its group and its stage");
     }
 
-    ok("the ruleset version moved with the rules", ADS_RULESET_VERSION === 12);
+    ok("the ruleset version moved with the rules", ADS_RULESET_VERSION === 13);
   }
 
   // ── How a closure is recorded (2026-09-24) ────────────────────────────────

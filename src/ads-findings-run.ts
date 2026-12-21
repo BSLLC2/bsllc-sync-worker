@@ -13,7 +13,7 @@ import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
 import {
   upsertFinding, sweepResolved, supersedeFindings, mappedAccounts, writeRunRecord, sweepUnauditedAccounts, unauditedMappings, normaliseAccountId, protectedPatternsFor, brandPatternsFor, competitorNamesFor, clientEconomicsFor,
-  outcomeFeedFactsFor, clientServicesFor, researchFactsFor, phoneDemandFor, seoTargetsFor,
+  otherClientBrandPatternsFor, planEntitiesFor, autoApproveRoutine, outcomeFeedFactsFor, clientServicesFor, researchFactsFor, phoneDemandFor, seoTargetsFor,
 } from "./ads/store.js";
 import type { PlatformAdapter } from "./ads/platform.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
@@ -139,7 +139,12 @@ async function auditOne(
   // Other providers' names somebody typed for this client; the quality-score
   // row judges a keyword on one of them on its cost instead. Null = none typed.
   const competitorNames = await competitorNamesFor(c, clientId);
-  const input = { ...platformInput, economics, outcomes, services, research, seoTargets, phone, brandPatterns, competitorNames };
+  // R208: other clients' names to keep out of this account, and the recorded plan.
+  const otherClientBrandPatterns = await otherClientBrandPatternsFor(c, clientId);
+  const planEntities = platform === "google_ads" ? await planEntitiesFor(c, clientId) : null;
+  if (otherClientBrandPatterns == null) console.log("  other business names: could not read");
+  if (platform === "google_ads" && planEntities == null) console.log("  recorded plan: could not read (ads_plan_entities), so no plan check");
+  const input = { ...platformInput, economics, outcomes, services, research, seoTargets, phone, brandPatterns, competitorNames, otherClientBrandPatterns, planEntities };
   console.log(
     `  goal: ${economics.cplCeilingCents != null ? `$${(economics.cplCeilingCents / 100).toFixed(2)} cost-per-lead ceiling (${economics.cplCeilingMonth})` : "no cost-per-lead ceiling recorded"}`
     + ` · ${economics.customerValueCents != null ? `$${(economics.customerValueCents / 100).toFixed(2)} a customer` : "no customer value recorded"}`
@@ -247,6 +252,11 @@ async function auditOne(
     if (r.outcome === "created") created++;
     if (r.outcome === "reopened") reopened++;
     console.log(`    · ${r.outcome.padEnd(16)} [${f.findingType}] ${f.title}${impact}`);
+    const routineClass = f.changePayload?.routineClass;
+    if (routineClass && (r.outcome === "created" || r.outcome === "refreshed" || r.outcome === "reopened")
+        && await autoApproveRoutine(c, r.id, clientId, routineClass)) {
+      console.log(`      approved on the client's routine-fixes consent`);
+    }
     if (engine !== "rules") {
       await c.query(`UPDATE ads_findings SET narrative_engine = $2 WHERE id = $1`, [r.id, engine]);
     }
@@ -284,6 +294,8 @@ async function auditOne(
       negativesRead: accounting.negativesRead,
       keywordsTruncated: platformInput.keywordsTruncated,
       searchTermsTruncated: platformInput.searchTermsTruncated,
+      otherNamesRead: otherClientBrandPatterns != null,
+      planRead: planEntities != null && platformInput.adGroups != null,
     });
     const swept = await sweepResolved(c, clientId, platform, accountId, present, ACTOR, { currentRuleset: ADS_RULESET_VERSION, unrecheckable });
     closed.push(...swept.closed);

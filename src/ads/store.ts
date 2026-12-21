@@ -31,6 +31,8 @@ import type { IdeaReview } from "./idea-relevance.js";
 import type { RecordedTarget } from "./keyword-sourcing.js";
 import type { PhoneDemandFacts } from "./traffic-readiness.js";
 import { parseCompetitorNames } from "./competitor-names.js";
+import { personStopped, routineRefusal, ROUTINE_APPROVER, type RoutineFixesConsent } from "./routine-fixes.js";
+import type { PlanEntity } from "./routine-rules.js";
 import {
   planSweep, planOrphanClosures, isMachineClosure,
   type NotRechecked, type OrphanGroup, type MappingState, type OrphanPlan,
@@ -1258,4 +1260,79 @@ export async function phoneDemandFor(
   } catch {
     return null;
   }
+}
+
+/** R208 layer 3. Only 'on' counts; a column not deployed yet or a failed read is off; churned is off. */
+export async function routineFixesConsentFor(c: pg.Client, clientId: string): Promise<RoutineFixesConsent> {
+  let churned: boolean;
+  try {
+    const { rows } = await c.query<{ status: string | null }>(`SELECT status FROM clients WHERE id = $1`, [clientId]);
+    churned = !rows[0] || rows[0].status === "churned";
+  } catch {
+    return { on: false, churned: false };
+  }
+  try {
+    const { rows } = await c.query<{ v: string | null }>(`SELECT routine_fixes_consent AS v FROM clients WHERE id = $1`, [clientId]);
+    return { on: !churned && rows[0]?.v === "on", churned };
+  } catch {
+    return { on: false, churned };
+  }
+}
+
+/** Brand patterns of every other non-churned client. Null = could not read. */
+export async function otherClientBrandPatternsFor(c: pg.Client, clientId: string): Promise<string[] | null> {
+  try {
+    const { rows } = await c.query<{ name: string; aliases: string | null; seo_domain: string | null }>(
+      `SELECT name, aliases, seo_domain FROM clients WHERE id <> $1 AND status IS DISTINCT FROM 'churned'`, [clientId],
+    );
+    return Array.from(new Set(rows.flatMap((r) => derivedBrandPatterns(r)).filter((p) => p.length >= 4)));
+  } catch {
+    return null;
+  }
+}
+
+/** The recorded Google Ads plan. Null = unread (table not there yet, or the read failed). */
+export async function planEntitiesFor(c: pg.Client, clientId: string): Promise<PlanEntity[] | null> {
+  try {
+    const { rows } = await c.query<{
+      campaign_name: string; ad_group_name: string | null; entity: string; planned_status: string; active_from: string | null; source: string | null;
+    }>(
+      `SELECT campaign_name, ad_group_name, entity, planned_status, to_char(active_from, 'YYYY-MM-DD') AS active_from, source
+         FROM ads_plan_entities WHERE client_id = $1 AND platform = 'google_ads'`, [clientId],
+    );
+    return rows.map((r) => ({
+      campaignName: r.campaign_name, adGroupName: r.ad_group_name, entity: r.entity,
+      plannedStatus: r.planned_status, activeFrom: r.active_from, source: r.source,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+/** True where a person has rejected, held, undone or done this finding by hand. */
+export async function personStoppedFinding(c: pg.Client, findingId: string): Promise<boolean> {
+  const { rows } = await c.query<{ action: string; actor: string | null }>(
+    `SELECT action, actor FROM ads_finding_events WHERE finding_id = $1 ORDER BY at`, [findingId],
+  );
+  return personStopped(rows);
+}
+
+/**
+ * R208: approve a proposed finding on the client's standing consent. Only a row
+ * still 'proposed', in an auto class, consent on, the client's write authority
+ * recorded, and never one a person has said no to. Returns true when approved.
+ */
+export async function autoApproveRoutine(c: pg.Client, findingId: string, clientId: string, routineClass: unknown): Promise<boolean> {
+  if (routineRefusal(routineClass, await routineFixesConsentFor(c, clientId))) return false;
+  if (!(await adsWriteAuthorityFor(c, clientId)).allowed) return false;
+  if (await personStoppedFinding(c, findingId)) return false;
+  const { rows } = await c.query(
+    `UPDATE ads_findings SET status = 'approved', approved_by = $2, approved_at = now()
+      WHERE id = $1 AND status = 'proposed' RETURNING id`,
+    [findingId, ROUTINE_APPROVER],
+  );
+  if (!rows.length) return false;
+  await logEvent(c, findingId, "auto_approved", ROUTINE_APPROVER,
+    `Approved by the client's standing consent for routine fixes (${String(routineClass)}).`, JSON.stringify({ routineClass }));
+  return true;
 }

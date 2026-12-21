@@ -100,7 +100,7 @@ section("2. The three places a negative can live are read, and a source that fai
      { shared_set: { id: "8", name: "Orphan" }, shared_criterion: { keyword: { text: "nobody", match_type: 3 } } }],
     dec,
   );
-  const account = shapeAccountNegativeRules([{ customer_negative_criterion: { keyword: { text: "free", match_type: 2 } } }], dec);
+  const account = shapeAccountNegativeRules([{ shared_criterion: { keyword: { text: "free", match_type: 2 } } }], dec);
   const facts = combineNegativeRules(camp, shared, account);
   ok("a campaign negative is placed on its own campaign with its decoded type",
     rulesForCampaign(facts, "900")?.some((r) => r.text === "cat house" && r.matchType === "PHRASE" && r.source === "campaign") === true);
@@ -253,7 +253,7 @@ function och(over: Partial<AuditInput> = {}, opts: { ownUrls?: boolean } = {}): 
       // one ordinary waste term so the row exists to list them under
       termRow("900", "Treatment Center Search", "recovery centers", 3, 40_000_000),
       termRow("900", "Treatment Center Search", "medicaid alcohol rehab", 2, 36_000_000),
-      termRow("900", "Treatment Center Search", "free rehab cincinnati", 6, 60_000_000),
+      termRow("900", "Treatment Center Search", "cheap rehab cincinnati", 6, 60_000_000),
     ],
     keywords: OCH_STOPPED(),
     competitorNames: ["ccat house", "cat house"],
@@ -408,7 +408,7 @@ section("5. wasted_search_term: never propose a negative that blocks a service t
 {
   const row = find(book.findings, "wasted_search_term", "Treatment Center Search")[0];
   const body = JSON.stringify(row?.changePayload ?? {});
-  ok("the row still exists for the ordinary waste term", Boolean(row) && /free rehab cincinnati/.test(body));
+  ok("the row still exists for the ordinary waste term", Boolean(row) && /cheap rehab cincinnati/.test(body));
   ok("'recovery centers' and 'medicaid alcohol rehab' are NOT in the proposed negatives",
     !/recovery centers/.test(body) && !/medicaid alcohol rehab/.test(body), body.slice(0, 200));
   const notes = row?.evidence.notes?.join("\n") ?? "";
@@ -446,7 +446,7 @@ section("5. wasted_search_term: never propose a negative that blocks a service t
     serviceBlockVerdict("recovery centers", SERVICES.services!)?.relation === "part_of"
     && serviceBlockVerdict("centers recovery", SERVICES.services!) === null
     && serviceBlockVerdict("medicaid alcohol rehab", SERVICES.services!)?.relation === "covers"
-    && serviceBlockVerdict("free rehab cincinnati", SERVICES.services!) === null);
+    && serviceBlockVerdict("cheap rehab cincinnati", SERVICES.services!) === null);
   ok("a service the client does NOT sell can never hold a negative back (only confirmed 'offers' are passed in)",
     serviceBlockVerdict("recovery centers", [{ name: "Detox", note: null }]) === null);
 }
@@ -581,7 +581,7 @@ section("9. Determinism and the version");
   const again = evaluateAudit(och());
   ok("two runs over the same book produce byte-identical findings and accounting",
     JSON.stringify(again) === JSON.stringify(book));
-  ok("the ruleset version moved with the rules", ADS_RULESET_VERSION === 12);
+  ok("the ruleset version moved with the rules", ADS_RULESET_VERSION === 13);
 }
 
 // ── 10. A target that is set above the recorded ceiling ─────────────────────

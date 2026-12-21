@@ -206,6 +206,7 @@
     "verify-audit-conversions": "tsx src/verify-audit-conversions.ts",
     "ads-click-map": "tsx src/ads-click-map.ts",
     "verify-budget-consent": "tsx src/verify-budget-consent.ts",
+    "verify-routine-fixes": "tsx src/verify-routine-fixes.ts",
     "verify-ads-click-map": "tsx src/verify-ads-click-map.ts",
     "verify-ads-daily-metrics": "tsx src/verify-ads-daily-metrics.ts",
     "verify-ga4-property-days": "tsx src/verify-ga4-property-days.ts",

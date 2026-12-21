@@ -300,7 +300,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
         finalUrls: true,
         assetDetach: true,
       },
-      guardedOps: ["budgets", "campaignNegatives", "removeCampaignNegatives", "keywordFinalUrls", "removeAssets", "dataExclusions"],
+      guardedOps: ["budgets", "adGroupStatuses", "keywordStatuses", "campaignNegatives", "removeCampaignNegatives", "keywordFinalUrls", "removeAssets", "dataExclusions"],
       notes: [
         "Ad copy is out of scope by policy, not by API limitation — OCH runs under LegitScript.",
         "Performance Max exposes asset groups, budget and (limited) signals; it does not expose keyword-level control, so PMax findings are budget/asset shaped only.",
@@ -507,10 +507,20 @@ export class GoogleAdsAdapter implements PlatformAdapter {
        WHERE shared_set.type = 'NEGATIVE_KEYWORDS'
          AND shared_set.status = 'ENABLED'
          AND shared_criterion.type = 'KEYWORD'`, log);
-    const accountNegRows = await tryQuery(customer, "account-level negatives", `
-      SELECT customer_negative_criterion.keyword.text, customer_negative_criterion.keyword.match_type
+    // Account-level negatives are a LIST attached to the account; the criterion
+    // itself has no keyword on it. Null = unread, [] = no list.
+    const accountListRows = await tryQuery(customer, "account-level negative list", `
+      SELECT customer_negative_criterion.negative_keyword_list.shared_set
         FROM customer_negative_criterion
-       WHERE customer_negative_criterion.type = 'KEYWORD'`, log);
+       WHERE customer_negative_criterion.type = 'NEGATIVE_KEYWORD_LIST'`, log);
+    const accountLists: string[] = (accountListRows ?? [])
+      .map((r: any) => String(r.customer_negative_criterion?.negative_keyword_list?.shared_set ?? ""))
+      .filter((rn: string) => /^customers\/\d+\/sharedSets\/\d+$/.test(rn));
+    const accountNegRows = accountListRows == null ? null : accountLists.length === 0 ? [] : await tryQuery(customer, "account-level negative keywords", `
+      SELECT shared_criterion.keyword.text, shared_criterion.keyword.match_type
+        FROM shared_criterion
+       WHERE shared_criterion.type = 'KEYWORD'
+         AND shared_set.resource_name IN (${accountLists.map((rn) => `'${rn}'`).join(", ")})`, log);
     const negativeRules: NegativeRuleFacts = combineNegativeRules(
       campaignRules,
       shapeSharedNegativeRules(sharedAttachRows, sharedCriterionRows, matchType),
@@ -770,6 +780,19 @@ export class GoogleAdsAdapter implements PlatformAdapter {
         ? String(r.ad_group_ad.ad.final_urls[0]) : null,
     }));
 
+    // R208: ad groups paused ones included, for the plan check only. Null = unread.
+    const groupRows = await tryQuery(customer, "ad groups", `
+      SELECT campaign.id, campaign.name, campaign.status, ad_group.id, ad_group.name, ad_group.status
+        FROM ad_group
+       WHERE ad_group.status IN ('ENABLED', 'PAUSED')
+         AND campaign.status IN ('ENABLED', 'PAUSED')`, log);
+    const adGroups = groupRows?.map((r: any) => ({
+      id: String(r.ad_group?.id ?? ""), name: String(r.ad_group?.name ?? ""),
+      status: enumName(ENTITY_STATUS, r.ad_group?.status) ?? "",
+      campaignId: String(r.campaign?.id ?? ""), campaignName: String(r.campaign?.name ?? ""),
+      campaignStatus: enumName(ENTITY_STATUS, r.campaign?.status) ?? "",
+    })) ?? null;
+
     // ── How much of each campaign's money the search-terms report shows ────
     // The SAME 30-day window the campaign figures above cover. That sameness
     // is the whole point: the 90-day term pull further up is capped at 500
@@ -848,6 +871,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       searchTerms: Array.from(termAcc.values()),
       keywords,
       ads,
+      adGroups,
       existingNegatives,
       negativesByCampaign,
       negativeRules,

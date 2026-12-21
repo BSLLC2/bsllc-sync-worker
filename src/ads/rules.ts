@@ -37,6 +37,8 @@ import { headroomReading, headroomClaim } from "./headroom.js";
 import { demandCaptureReading, demandCaptureClaim, type DemandCaptureReading } from "./demand-capture.js";
 import { growthSilenceReading, growthSilenceClaim, type GrowthSilenceFact } from "./growth-silence.js";
 import { sequenceFindings } from "./sequence.js";
+import { routineFindings, claimKey, type LiveAdGroup, type PlanEntity } from "./routine-rules.js";
+import { cutValueCents } from "./routine-fixes.js";
 import { volumeLimitReading, SPEND_SHARE_FLOOR, WEEKDAYS_READ, type VolumeLimitFacts, type VolumeCantTell } from "./volume-limited.js";
 import { keywordGaps, gapClaim, GAP_MIN_TERM_VOLUME, GAP_MIN_SERVICE_VOLUME, type ResearchFacts } from "./keyword-gap.js";
 import type { RecordedTarget } from "./keyword-sourcing.js";
@@ -105,8 +107,13 @@ import {
  * module: it is derived from the account's change history at read time in the
  * dashboard (shared/ads-acted-on.ts), because it changes with the date and a
  * stored label would go stale between weekly runs.
+ *
+ * 13 (R208): routine fixes. New rows for searches on another business's name
+ * and for off-offer searches (no dollar floor), for a planned ad group that is
+ * paused, a pause proposal on a keyword past the value of a lead, and thin ad
+ * groups no longer wait for the account spend floor.
  */
-export const ADS_RULESET_VERSION = 12;
+export const ADS_RULESET_VERSION = 13;
 
 // ── Thresholds ───────────────────────────────────────────────────────────────
 // Deliberately explicit and boring. Each one carries why it is where it is;
@@ -1375,6 +1382,12 @@ export interface AuditInput {
    * also holds brands and partners to keep, not names to bid against.
    */
   competitorNames?: string[] | null;
+  /** R208: name, alias and domain patterns of every OTHER non-churned client. Null = not read. */
+  otherClientBrandPatterns?: string[] | null;
+  /** R208: live ad groups, paused ones included. Read only for the plan check. Null = unread. */
+  adGroups?: LiveAdGroup[] | null;
+  /** R208: the recorded plan (`ads_plan_entities`). Null = unread, and the plan rule is silent. */
+  planEntities?: PlanEntity[] | null;
   /**
    * What the account says about its own conversion tracking. ABSENT MEANS THE
    * ADAPTER DID NOT READ IT, which is a different answer from "there is none"
@@ -1546,7 +1559,7 @@ export interface DerivedFinding {
   estImpactCents: number;
   impactUnit: "usd_month" | "leads_month";
   impactAssumption: string;
-  changePayload: { op: string; body: unknown; plainEnglish: string; guard: string } | null;
+  changePayload: { op: string; body: unknown; plainEnglish: string; guard: string; routineClass?: string } | null;
   guardNote: string;
   /**
    * Money a month already riding on the thing this row is about, in cents.
@@ -2463,10 +2476,15 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   const negativesRead = input.negativesByCampaign;
   const negativesFor = (campaignId: string): ReadonlySet<string> =>
     negativesRead?.get(campaignId) ?? EMPTY_NEGATIVES;
+  // R208: searches the routine classes take, each on its own row, with no
+  // dollar floor. They are left out of the waste row so a term is raised once.
+  const routine = routineFindings(input, { isProtected, negativesFor, alreadyNegated, confirmedServices, columnBroken: tracking.countsAnything === "no" });
+  out.push(...routine.findings);
   // Nothing is weighed at all where the negatives are unread, so no term
   // reaches the grouping below and no row is built from one.
   for (const t of negativesRead == null ? [] : input.searchTerms) {
     if (t.conversions > 0 || t.allConversions > 0) continue;
+    if (routine.claimed.has(claimKey(t.campaignId, t.term))) continue;
     if (t.costMicros < THRESHOLDS.searchTermWasteMicros) continue;
     if (alreadyNegated(t.term, negativesFor(t.campaignId))) continue;
     // ONE CLICK IS NOT A PATTERN (ruleset 8). A term that cost $47 on a single
@@ -2735,7 +2753,12 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   const spendingNothing = zeroMeansZero
     ? input.keywords.filter((k) => k.conversions === 0 && k.costMicros >= THRESHOLDS.keywordWasteMicros)
     : [];
-  const deadKeywords = spendingNothing.filter((k) => zeroReadingOf(k).enough);
+  // R208: the value of one lead, where the client has recorded both figures.
+  // A keyword that has spent more than that with nothing back is pause-worthy
+  // whatever its click count says. Never a keyword on the client's own words.
+  const cutCents = cutValueCents(input.economics);
+  const pastCut = (k: KeywordRow) => cutCents != null && microsToCents(k.costMicros) > cutCents && !isProtected(k.text);
+  const deadKeywords = spendingNothing.filter((k) => zeroReadingOf(k).enough || pastCut(k));
   const heldBackKeywords = zeroMeansZero
     ? []
     : input.keywords.filter((k) => k.conversions === 0 && k.costMicros >= THRESHOLDS.keywordWasteMicros);
@@ -2750,13 +2773,16 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
     const idle = daysIdle(k.lastSpendOn, windowEnd);
     const stopped = idle != null && idle > STOPPED_SPENDING_DAYS;
     if (stopped && k.lastSpendOn) accounting.keywordsStopped.push({ campaignName: k.campaignName, text: k.text, lastSpendOn: k.lastSpendOn });
+    const pause = !stopped && pastCut(k)
+      ? `"${k.text}" spent ${usd(k.costMicros)} over 90 days with no conversions, more than the ${usd((cutCents as number) * 10_000)} one lead is worth.`
+      : null;
     out.push({
       entityType: "keyword", entityId: k.criterionResourceName, entityName: k.text, campaignId: k.campaignId,
       findingType: "dead_keyword", severity: stopped ? "low" : "high", riskLevel: "medium",
       // Pausing or re-bidding a keyword is not in the guarded API scope. What IS
       // in scope is pointing it at a better page, which is often the real fix —
       // and unlike an ad edit it does not resubmit anything for policy review.
-      applicability: "vendor",
+      applicability: pause ? "api" : "vendor",
       title: stopped
         ? `Keyword "${k.text}" took ${usd(k.costMicros)} and converted nothing, with no spend since ${k.lastSpendOn}`
         : `Keyword "${k.text}" spent ${usd(k.costMicros)} over 90 days with no conversions`,
@@ -2791,8 +2817,18 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
         ? `No monthly figure: the keyword has taken no spend since ${k.lastSpendOn}, so there is no spend left to recover. The ${usd(k.costMicros)} is what it took before then.`
         : `${usd(monthly)}/month at ${Math.round(RECOVERY_RATE * 100)}% recovery. Pausing a keyword removes its spend but also its `
           + `assists, which we cannot see from last-click conversions — hence the haircut.`,
-      changePayload: null,
-      guardNote: "Pausing keywords and changing bids are outside the guarded API scope. Keyword final-URL changes are in scope and can be proposed separately.",
+      changePayload: pause
+        ? {
+            op: "keywordStatuses",
+            body: [{ campaign: k.campaignName, keyword: k.text, resourceName: k.criterionResourceName, status: "PAUSED", cutMicros: (cutCents as number) * 10_000, reason: pause }],
+            plainEnglish: `Pause the keyword "${k.text}" in ${k.campaignName}.`,
+            guard: "Re-read before it is written: still running, no conversions, spend still past the value of a lead.",
+            routineClass: "pause_keyword_past_cut",
+          }
+        : null,
+      guardNote: pause
+        ? "Pausing is reversible: Undo turns the keyword back on. Check the landing page too."
+        : "Changing bids is outside the guarded API scope, and a pause is only proposed once spend passes the recorded value of a lead. Keyword final-URL changes are in scope and can be proposed separately.",
     });
   }
 
@@ -3021,7 +3057,8 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   const byGroup = new Map<string, AdGroupAdRow[]>();
   for (const a of input.ads) byGroup.set(a.adGroupId, [...(byGroup.get(a.adGroupId) ?? []), a]);
   const thin = Array.from(byGroup.entries()).filter(([, v]) => v.length < THRESHOLDS.minAdsPerGroup);
-  if (accountWorthARow && thin.length) {
+  // Structure, not spend: no account floor.
+  if (thin.length) {
     out.push({
       entityType: "account", entityId: `${input.accountId}:thin_ad_groups`, entityName: "Ad coverage",
       findingType: "thin_ad_group", severity: "medium", riskLevel: "low",

@@ -100,6 +100,8 @@ export const RANK_BASIS: Record<string, RankBasis> = {
   // Money leaving now that stopping this keeps. Each already carries its own
   // haircut and its own assumption sentence; nothing is haircut twice here.
   wasted_search_term: "recoverable",
+  negative_brand_name: "recoverable",
+  negative_off_offer: "recoverable",
   dead_keyword: "recoverable",
   cpa_above_target: "recoverable",
 

@@ -112,6 +112,9 @@ export interface RecheckInputs {
   negativesRead: boolean;
   keywordsTruncated?: boolean;
   searchTermsTruncated?: boolean;
+  /** R208. Absent = not asked. */
+  otherNamesRead?: boolean;
+  planRead?: boolean;
 }
 
 export function unrecheckableTypes(i: RecheckInputs): Map<string, string> {
@@ -122,6 +125,11 @@ export function unrecheckableTypes(i: RecheckInputs): Map<string, string> {
   if (!i.negativesRead) add(["wasted_search_term", "converting_search_term"], "the account's negative keywords could not be read");
   if (i.keywordsTruncated) add(["dead_keyword"], "the keyword report came back full, so keywords behind the cut were not read");
   if (i.searchTermsTruncated) add(["wasted_search_term", "converting_search_term"], "the search-terms report came back full, so terms behind the cut were not read");
+  const routineNegatives = ["negative_brand_name", "negative_off_offer"];
+  if (!i.negativesRead) add(routineNegatives, "the account's negative keywords could not be read");
+  if (i.searchTermsTruncated) add(routineNegatives, "the search-terms report came back full, so terms behind the cut were not read");
+  if (i.otherNamesRead === false) add(["negative_brand_name"], "the other business names could not be read");
+  if (i.planRead === false) add(["plan_mismatch"], "the recorded plan or the ad groups could not be read");
   return out;
 }
 
