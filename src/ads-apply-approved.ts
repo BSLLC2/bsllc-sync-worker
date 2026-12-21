@@ -5,7 +5,7 @@ import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
 import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
-import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentCapFor } from "./ads/store.js";
+import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentFor } from "./ads/store.js";
 import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 
@@ -70,8 +70,7 @@ async function budgetConsentRefusal(c: pg.Client, r: Pending): Promise<string | 
   const after = m?.accountMonthlyAfterCents;
   const approved = m?.approvedBudgetMonthlyCents;
   if (after == null || approved == null || !(after > approved)) return null;
-  const cap = await budgetRaiseConsentCapFor(c, r.client_id);
-  return budgetConsentVerdict(after, approved, cap);
+  return budgetConsentVerdict(after, approved, await budgetRaiseConsentFor(c, r.client_id));
 }
 
 async function main() {

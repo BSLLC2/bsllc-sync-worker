@@ -518,12 +518,15 @@ export interface ClientEconomics {
   /** The month that figure was typed for, so a stale one says how old it is. */
   adBudgetMonth?: string | null;
   /**
-   * R207: the monthly cap, above the approved budget, the client agreed to
-   * raise spend up to (`clients.budget_raise_consent` = 'on' with a cap above
-   * nought). Null = no consent (none given, offered only, withdrawn, or the
-   * column is not deployed).
+   * R207 layer 1: standing consent to raise spend above the approved budget by
+   * up to this percent (1..20; null = no consent: none, offered, withdrawn, or
+   * the column is not deployed).
    */
-  budgetRaiseConsentCapCents?: number | null;
+  budgetRaiseConsentCapPct?: number | null;
+  /** R207 layer 2: automatic raises are on. The app decides the return criteria at approve time. */
+  budgetRaiseAuto?: boolean;
+  /** The client's own hard monthly maximum, in cents. Null = none. */
+  budgetRaiseClientCeilingCents?: number | null;
   /**
    * WHY A FIGURE IS MISSING, where the record knows. A close rate of null has
    * four different causes and one sentence ("nobody has answered") was written
@@ -1761,13 +1764,22 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   // is shared out, and inventing a split would read as a fact.
   const accountBudgetMonthlyCents = accountMonthlyBudgetCents(input.campaigns);
   const approvedBudgetMonthlyCents = input.economics?.adBudgetMonthlyCents ?? null;
-  // R207: with standing consent the budget guard's ceiling is approved + cap.
-  // With no approved budget recorded consent lifts nothing.
-  const consentCapCents = approvedBudgetMonthlyCents != null && approvedBudgetMonthlyCents > 0
-    && (input.economics?.budgetRaiseConsentCapCents ?? 0) > 0
-    ? Math.round(input.economics?.budgetRaiseConsentCapCents as number) : 0;
-  const budgetCeilingMonthlyCents = approvedBudgetMonthlyCents != null ? approvedBudgetMonthlyCents + consentCapCents : null;
-  const approvedBudgetReached = atApprovedBudget(accountBudgetMonthlyCents, budgetCeilingMonthlyCents);
+  // R207: the budget guard's ceiling. Layer 1 = approved x (1 + pct/100), pct
+  // clamped to 20. Layer 2 (automatic) lifts it to the client's own hard max,
+  // or to no ceiling when none is set (per-change caps still apply). The client
+  // ceiling binds both layers. With no approved budget recorded nothing lifts.
+  const hasApproved = approvedBudgetMonthlyCents != null && approvedBudgetMonthlyCents > 0;
+  const rawPct = input.economics?.budgetRaiseConsentCapPct ?? null;
+  const layer1Pct = hasApproved && rawPct != null && rawPct > 0 ? Math.min(20, rawPct) : 0;
+  const layer1CeilingCents = hasApproved ? Math.round((approvedBudgetMonthlyCents as number) * (1 + layer1Pct / 100)) : null;
+  const layer2On = hasApproved && input.economics?.budgetRaiseAuto === true;
+  const hardMaxCents = (input.economics?.budgetRaiseClientCeilingCents ?? 0) > 0 ? (input.economics?.budgetRaiseClientCeilingCents as number) : null;
+  const rawCeiling = layer2On ? Infinity : layer1CeilingCents;
+  const budgetCeilingMonthlyCents: number | null = rawCeiling == null ? null
+    : Math.min(rawCeiling, hardMaxCents ?? Infinity) === Infinity ? null
+    : Math.min(rawCeiling, hardMaxCents ?? Infinity);
+  const approvedBudgetReached = hasApproved && layer2On && budgetCeilingMonthlyCents == null
+    ? false : atApprovedBudget(accountBudgetMonthlyCents, budgetCeilingMonthlyCents);
   /** Printed under every figure that leaned on a target, and under every one
    *  that could not lean on one. A missing target is named, never passed over. */
   const targetLines = targets.length
@@ -1823,7 +1835,8 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       const currentDailyUsd = c.dailyBudgetMicros / 1_000_000;
       let consentClampedOut = false;
       let accountMonthlyAfterCents = accountBudgetMonthlyCents + Math.round((newDailyUsd - currentDailyUsd) * 100 * BUDGET_DAYS_PER_MONTH);
-      if (consentCapCents > 0 && budgetCeilingMonthlyCents != null && accountMonthlyAfterCents > budgetCeilingMonthlyCents) {
+      if (hasApproved && budgetCeilingMonthlyCents != null && accountMonthlyAfterCents > budgetCeilingMonthlyCents
+          && (layer1Pct > 0 || layer2On)) {
         const room = budgetCeilingMonthlyCents - accountBudgetMonthlyCents;
         const clamped = Math.floor((currentDailyUsd + room / 100 / BUDGET_DAYS_PER_MONTH) * 100) / 100;
         if (room <= 0 || clamped <= currentDailyUsd) consentClampedOut = true;
@@ -1832,8 +1845,9 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
           accountMonthlyAfterCents = accountBudgetMonthlyCents + Math.round((newDailyUsd - currentDailyUsd) * 100 * BUDGET_DAYS_PER_MONTH);
         }
       }
-      const reliesOnConsent = consentCapCents > 0 && approvedBudgetMonthlyCents != null && !consentClampedOut
-        && accountMonthlyAfterCents > approvedBudgetMonthlyCents;
+      const aboveApproved = hasApproved && !consentClampedOut && accountMonthlyAfterCents > (approvedBudgetMonthlyCents as number);
+      const reliesOnAutoConsent = aboveApproved && layer2On && accountMonthlyAfterCents > (layer1Pct > 0 ? (layer1CeilingCents as number) : (approvedBudgetMonthlyCents as number));
+      const reliesOnConsent = aboveApproved && layer1Pct > 0 && !reliesOnAutoConsent;
 
       // ── What the extra budget is actually worth ──────────────────────────
       // Until this version the impact on a budget-capped campaign WAS the
@@ -1955,7 +1969,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
             // budget relies on the client's standing consent. The apply job
             // re-checks it against `accountMonthlyAfterCents`.
             ...(propose && approvedBudgetMonthlyCents != null
-              ? { accountMonthlyAfterCents, approvedBudgetMonthlyCents, ...(reliesOnConsent ? { reliesOnConsent: 1, consentCapCents } : {}) }
+              ? { accountMonthlyAfterCents, approvedBudgetMonthlyCents, ...(reliesOnConsent ? { reliesOnConsent: 1, consentCapPct: layer1Pct } : {}), ...(reliesOnAutoConsent ? { reliesOnAutoConsent: 1 } : {}) }
               : {}),
           },
           ...win,
@@ -1964,7 +1978,10 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
             `Impression share ${pct(c.impressionShare ?? 0)} · lost to budget ${pct(budgetLost)}`,
             `Daily budget ${usd(c.dailyBudgetMicros)}`,
             ...(reliesOnConsent
-              ? [`This raise takes the account to about ${usd(accountMonthlyAfterCents * 10_000)} a month, above the ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} approved. It relies on the client's standing consent to raise spend up to ${usd(consentCapCents * 10_000)} a month more (ceiling ${usd((budgetCeilingMonthlyCents ?? 0) * 10_000)}).`]
+              ? [`This raise takes the account to about ${usd(accountMonthlyAfterCents * 10_000)} a month, above the ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} approved. It relies on the client's standing consent to raise spend by up to ${layer1Pct}% (ceiling ${usd((layer1CeilingCents ?? 0) * 10_000)}).`]
+              : []),
+            ...(reliesOnAutoConsent
+              ? [`This raise takes the account to about ${usd(accountMonthlyAfterCents * 10_000)} a month, above the ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} approved and past the standing-consent ceiling. It relies on the client's automatic-raise consent${hardMaxCents != null ? `, up to their own maximum of ${usd(hardMaxCents * 10_000)} a month` : ""}.`]
               : []),
             ...(routedToClient
               ? [`Account budgets add up to about ${usd(accountBudgetMonthlyCents * 10_000)} a month against ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} a month approved by the client. Reaching the approved figure is read as ${Math.round(APPROVED_BUDGET_REACHED_SHARE * 100)}% of it, and that share is ours.`]

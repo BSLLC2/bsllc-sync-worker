@@ -474,24 +474,32 @@ section("6. budget_limited on an account spending the budget the client approved
   const roomLeft = evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: 600_000 } }));
   ok("control: with room left under the approved budget raising it is not the client's decision",
     find(roomLeft.findings, "budget_limited", "Brand Awareness")[0]?.changePayload != null);
-  // R207: standing consent moves the ceiling to approved + cap.
+  // R207: layer 1 (percent over approved) and layer 2 (automatic) move the ceiling.
   const acct = accountMonthlyBudgetCents(och().campaigns);
-  const withCap = (cap: number | null, approved = 343_000) =>
-    find(evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: approved, budgetRaiseConsentCapCents: cap } })).findings, "budget_limited", "Brand Awareness")[0];
-  ok("R207 no consent: routed to the client", withCap(null)?.evidence.metrics.atApprovedBudget === 1 && withCap(null)?.changePayload === null);
-  const cUnder = withCap(100_000);
-  const cBody = (cUnder?.changePayload as { body: { newDailyUsd: number }[] } | null)?.body?.[0];
-  ok("R207 consent, room under the ceiling: proposed as an ordinary finding, not routed",
-    cUnder?.changePayload != null && cUnder.evidence.metrics.atApprovedBudget === undefined, cUnder?.title);
-  ok("R207 …the new month stays at or under approved + cap, flagged and said in a line",
-    (cUnder?.evidence.metrics.accountMonthlyAfterCents ?? 1e12) <= 343_000 + 100_000 && cUnder?.evidence.metrics.reliesOnConsent === 1
-    && /standing consent/.test(cUnder?.evidence.lines.join(" ") ?? ""), String(cUnder?.evidence.metrics.accountMonthlyAfterCents));
-  const cTight = withCap(acct - 343_000 + 5_000 > 0 ? acct - 343_000 + 5_000 : 5_000);
-  const tBody = (cTight?.changePayload as { body: { newDailyUsd: number }[] } | null)?.body?.[0];
-  ok("R207 consent with little room: the step is clamped below the plain +25%",
-    cTight?.changePayload == null || (tBody?.newDailyUsd ?? 999) < (cBody?.newDailyUsd ?? 0) || (tBody?.newDailyUsd ?? 999) < 25, String(tBody?.newDailyUsd));
-  ok("R207 consent but the account is already past approved + cap: routed to the client",
-    withCap(100_000, Math.max(1, acct - 150_000))?.evidence.metrics.atApprovedBudget === 1);
+  type Over = { pct?: number | null; auto?: boolean; hard?: number | null };
+  const rowWith = (o: Over, approved = 343_000) =>
+    find(evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: approved,
+      budgetRaiseConsentCapPct: o.pct ?? null, budgetRaiseAuto: o.auto ?? false, budgetRaiseClientCeilingCents: o.hard ?? null } })).findings, "budget_limited", "Brand Awareness")[0];
+  ok("R207 no consent: routed to the client", rowWith({})?.evidence.metrics.atApprovedBudget === 1 && rowWith({})?.changePayload === null);
+  const l1 = rowWith({ pct: 20 });
+  ok("R207 layer 1 under its ceiling: proposed, flagged, said in a line, month within approved x 1.2",
+    l1?.changePayload != null && l1.evidence.metrics.atApprovedBudget === undefined && l1.evidence.metrics.reliesOnConsent === 1
+    && (l1.evidence.metrics.accountMonthlyAfterCents ?? 1e12) <= 343_000 * 1.2 && /standing consent/.test(l1.evidence.lines.join(" ")),
+    String(l1?.evidence.metrics.accountMonthlyAfterCents));
+  ok("R207 a percent above 20 reads as 20", (rowWith({ pct: 90 })?.evidence.metrics.accountMonthlyAfterCents ?? 1e12) <= 343_000 * 1.2);
+  const pastL1 = Math.max(1, Math.round(acct / 1.25));
+  ok("R207 layer 1 only, account past its ceiling: routed to the client", rowWith({ pct: 20 }, pastL1)?.evidence.metrics.atApprovedBudget === 1);
+  const l2 = rowWith({ pct: 20, auto: true }, pastL1);
+  ok("R207 layer 2 on, above the layer-1 ceiling: proposed, flagged reliesOnAutoConsent, not routed",
+    l2?.changePayload != null && l2.evidence.metrics.reliesOnAutoConsent === 1 && l2.evidence.metrics.atApprovedBudget === undefined, l2?.title);
+  const hard = acct + 40_000; // above the plain step: the ceiling does not bind
+  const hardTight = acct + 14_000;
+  const l2h = rowWith({ pct: 20, auto: true, hard }, pastL1);
+  ok("R207 the client ceiling is never passed (clamped, or routed once the account is within 5% of it)",
+    l2h?.changePayload == null ? l2h?.evidence.metrics.atApprovedBudget === 1 : (l2h.evidence.metrics.accountMonthlyAfterCents ?? 1e12) <= hard, String(l2h?.evidence.metrics.accountMonthlyAfterCents));
+  const l2t = rowWith({ pct: 20, auto: true, hard: hardTight }, pastL1);
+  ok("R207 a tight client ceiling is never passed", l2t?.changePayload == null || (l2t.evidence.metrics.accountMonthlyAfterCents ?? 1e12) <= hardTight);
+  ok("R207 account already at the client ceiling: routed to the client", rowWith({ auto: true, hard: acct }, pastL1)?.evidence.metrics.atApprovedBudget === 1);
   ok("the approved budget is compared with the account's budgets, a shared budget counted once",
     accountMonthlyBudgetCents([
       { id: "1", dailyBudgetMicros: 50_000_000, budgetResourceName: "b1" },
