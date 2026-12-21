@@ -32,3 +32,4 @@ jobs:
           ARGS=""
           [ -n "${{ inputs.client }}" ] && ARGS="--client=${{ inputs.client }}"
           npx tsx src/ads-audit.ts $ARGS
+          npx tsx src/ads-read-dump.ts --customer=2926084993 --since=2026-12-16
