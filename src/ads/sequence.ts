@@ -63,6 +63,7 @@ export type FindingStage = (typeof FINDING_STAGES)[number];
 export const FINDING_STAGE: Record<string, FindingStage> = {
   // Money leaving for nothing.
   wasted_search_term: "stop",
+  exact_negative_term: "stop",
   dead_keyword: "stop",
   no_conversions: "stop",
   broken_final_url: "stop",

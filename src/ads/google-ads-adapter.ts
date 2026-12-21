@@ -271,6 +271,8 @@ export class GoogleAdsAdapter implements PlatformAdapter {
   ) {}
 
   private customerCache = new Map<string, any>();
+  /** A read handle for readers that are not part of `read` (R208 search terms). */
+  handle(accountId: string): Promise<any> { return this.customer(accountId); }
   private async customer(accountId: string): Promise<any> {
     const hit = this.customerCache.get(accountId);
     if (hit) return hit;
@@ -508,10 +510,20 @@ export class GoogleAdsAdapter implements PlatformAdapter {
        WHERE shared_set.type = 'NEGATIVE_KEYWORDS'
          AND shared_set.status = 'ENABLED'
          AND shared_criterion.type = 'KEYWORD'`, log);
-    const accountNegRows = await tryQuery(customer, "account-level negatives", `
-      SELECT customer_negative_criterion.keyword.text, customer_negative_criterion.keyword.match_type
+    // Account-level negatives are a LIST attached to the account; the criterion
+    // itself has no keyword on it. Null = unread, [] = no list.
+    const accountListRows = await tryQuery(customer, "account-level negative list", `
+      SELECT customer_negative_criterion.negative_keyword_list.shared_set
         FROM customer_negative_criterion
-       WHERE customer_negative_criterion.type = 'KEYWORD'`, log);
+       WHERE customer_negative_criterion.type = 'NEGATIVE_KEYWORD_LIST'`, log);
+    const accountLists: string[] = (accountListRows ?? [])
+      .map((r: any) => String(r.customer_negative_criterion?.negative_keyword_list?.shared_set ?? ""))
+      .filter((rn: string) => /^customers\/\d+\/sharedSets\/\d+$/.test(rn));
+    const accountNegRows = accountListRows == null ? null : accountLists.length === 0 ? [] : await tryQuery(customer, "account-level negative keywords", `
+      SELECT shared_criterion.keyword.text, shared_criterion.keyword.match_type
+        FROM shared_criterion
+       WHERE shared_criterion.type = 'KEYWORD'
+         AND shared_set.resource_name IN (${accountLists.map((rn) => `'${rn}'`).join(", ")})`, log);
     const negativeRules: NegativeRuleFacts = combineNegativeRules(
       campaignRules,
       shapeSharedNegativeRules(sharedAttachRows, sharedCriterionRows, matchType),
