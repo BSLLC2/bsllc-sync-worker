@@ -3,7 +3,9 @@ name: QBO — card fee guard
 # R206: card payment is offered only to clients who opted in (and their
 # invoices carry the fee line). Turns card off on open invoices and active
 # recurring templates for everyone else; adds the fee line to opted-in
-# templates. Scheduled runs apply; manual runs default to a dry run.
+# templates. Manual runs default to a dry run. Scheduled runs write only once
+# the repo variable CARD_FEE_GUARD_APPLY is "true" (set after the first dry run
+# has been checked); until then they print what they would change.
 on:
   schedule:
     - cron: "40 13 * * *"
@@ -38,6 +40,8 @@ jobs:
         run: |
           set -o pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" != "false" ]; then
+            npm run card-fee-guard 2>&1 | tee run.log
+          elif [ "${{ github.event_name }}" = "schedule" ] && [ "${{ vars.CARD_FEE_GUARD_APPLY }}" != "true" ]; then
             npm run card-fee-guard 2>&1 | tee run.log
           else
             npm run card-fee-guard -- --apply 2>&1 | tee run.log
