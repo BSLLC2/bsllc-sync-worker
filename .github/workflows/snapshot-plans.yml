@@ -1,8 +1,7 @@
 name: Snapshot plan docs (freeze a plan to an immutable PDF for sign-off)
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
+  # The schedule lives in queues.yml (R186). This file runs the one queue by hand.
   workflow_dispatch:
     inputs:
       dry_run:
@@ -13,6 +12,10 @@ on:
         description: "Optional commitment id — snapshot only that task's queued row(s)"
         required: false
         default: ""
+
+concurrency:
+  group: queues
+  cancel-in-progress: false
 
 jobs:
   snapshot:

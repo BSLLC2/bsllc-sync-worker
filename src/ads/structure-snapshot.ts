@@ -149,6 +149,7 @@
  * reader guessing a unit off a column name is how a cost per conversion of
  * millions of dollars reached a client's screen.
  */
+import { bulkInsert } from "../bulk-insert.js";
 import type pg from "pg";
 import { createHash, randomUUID } from "node:crypto";
 
@@ -1025,13 +1026,13 @@ export async function loadOpenIntervals(
   }));
 }
 
-/** Apply a plan. One statement per row; a snapshot is small and a batch that
- *  half-applies is worse than one that is slow. */
+/** Apply a plan. Unmoved and new rows, which are thousands, go in one statement
+ *  each (R186); closes and replaces are few and stay one per row. */
 export async function applySnapshotPlan(
   c: pg.Client, clientId: string, platform: string, accountId: string, plan: ReconcilePlan, on: string,
 ): Promise<void> {
-  for (const t of plan.touches) {
-    await c.query(`UPDATE ads_structure_entities SET last_seen_on = $2, updated_at = now() WHERE id = $1`, [t.id, on]);
+  if (plan.touches.length) {
+    await c.query(`UPDATE ads_structure_entities SET last_seen_on = $2, updated_at = now() WHERE id = ANY($1::text[])`, [plan.touches.map((t) => t.id), on]);
   }
   for (const cl of plan.closes) {
     await c.query(`UPDATE ads_structure_entities SET valid_to = $2, updated_at = now() WHERE id = $1 AND valid_to IS NULL`, [cl.id, cl.validTo]);
@@ -1046,20 +1047,16 @@ export async function applySnapshotPlan(
       [r.id, e.parentId, e.campaignId, e.name, e.status, r.hash, JSON.stringify(e.attrs), on],
     );
   }
-  for (const o of plan.opens) {
-    const e = o.entity;
-    await c.query(
-      `INSERT INTO ads_structure_entities (
-         id, client_id, platform, account_id, entity_kind, entity_id, parent_id, campaign_id,
-         name, status, content_hash, attrs_json, valid_from, valid_to, last_seen_on)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL,$14)
-       ON CONFLICT (platform, account_id, entity_kind, entity_id, valid_from) DO NOTHING`,
-      [
-        randomUUID(), clientId, platform, accountId, e.kind, e.entityId, e.parentId, e.campaignId,
-        e.name, e.status, o.hash, JSON.stringify(e.attrs), on, on,
-      ],
-    );
-  }
+  await bulkInsert(c, {
+    table: "ads_structure_entities",
+    columns: ["id", "client_id", "platform", "account_id", "entity_kind", "entity_id", "parent_id", "campaign_id",
+      "name", "status", "content_hash", "attrs_json", "valid_from", "valid_to", "last_seen_on"],
+    key: ["platform", "account_id", "entity_kind", "entity_id", "valid_from"],
+    onConflict: "ON CONFLICT (platform, account_id, entity_kind, entity_id, valid_from) DO NOTHING",
+  }, plan.opens.map(({ entity: e, hash }) => [
+    randomUUID(), clientId, platform, accountId, e.kind, e.entityId, e.parentId, e.campaignId,
+    e.name, e.status, hash, JSON.stringify(e.attrs), on, null, on,
+  ]));
 }
 
 /**

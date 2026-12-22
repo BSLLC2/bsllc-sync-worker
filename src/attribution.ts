@@ -5,6 +5,7 @@
  * import-hubspot-metrics (plants the our-channels monthly revenue metric), so
  * both classify a deal the same way.
  */
+import { bulkInsert } from "./bulk-insert.js";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
 import { phone10 } from "./lead-keys.js";
@@ -276,25 +277,26 @@ export async function ensureLeadAttributionsTable(c: pg.Client): Promise<void> {
 /** Upsert every row for one (client, crm) and drop rows for records the CRM
  *  no longer has (deleted sample data disappears here the next morning). */
 export async function writeAttributions(c: pg.Client, clientId: string, crm: "d365" | "hubspot", rows: AttributionRow[]): Promise<{ upserted: number; removed: number }> {
-  let upserted = 0;
-  for (const r of rows) {
+  const values = rows.map((r) => {
     // OCH (handoff 150): a record is stored under a label, never under the person's name.
     const recordName = r.clientSlug === OCH_SLUG && r.recordName && !isScrubbed(r.recordName) ? scrubLabel("Record", r.recordCreatedOn, r.recordId) : r.recordName;
-    await c.query(
-      `INSERT INTO lead_attributions (id, client_id, client_slug, crm, record_type, record_id, record_name, record_created_on, source_value, bucket,
-         match_method, web_inquiry_id, web_inquiry_at, gclid, stage, won_on, value_cents, is_sample, sample_suspect, sample_reason, synced_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20, now())
-       ON CONFLICT (client_id, crm, record_type, record_id) DO UPDATE SET
-         record_name = EXCLUDED.record_name, record_created_on = EXCLUDED.record_created_on, source_value = EXCLUDED.source_value,
-         bucket = EXCLUDED.bucket, match_method = EXCLUDED.match_method, web_inquiry_id = EXCLUDED.web_inquiry_id,
-         web_inquiry_at = EXCLUDED.web_inquiry_at, gclid = EXCLUDED.gclid, stage = EXCLUDED.stage, won_on = EXCLUDED.won_on,
-         value_cents = EXCLUDED.value_cents, is_sample = EXCLUDED.is_sample,
-         sample_suspect = EXCLUDED.sample_suspect, sample_reason = EXCLUDED.sample_reason, synced_at = now()`,
-      [randomUUID(), r.clientId, r.clientSlug, r.crm, r.recordType, r.recordId, recordName, r.recordCreatedOn, r.sourceValue, r.bucket,
-        r.matchMethod, r.webInquiryId, r.webInquiryAt, r.gclid, r.stage, r.wonOn, r.valueCents, r.isSample, r.sampleSuspect, r.sampleReason],
-    );
-    upserted++;
-  }
+    return [randomUUID(), r.clientId, r.clientSlug, r.crm, r.recordType, r.recordId, recordName, r.recordCreatedOn, r.sourceValue, r.bucket,
+      r.matchMethod, r.webInquiryId, r.webInquiryAt, r.gclid, r.stage, r.wonOn, r.valueCents, r.isSample, r.sampleSuspect, r.sampleReason];
+  });
+  await bulkInsert(c, {
+    table: "lead_attributions",
+    columns: ["id", "client_id", "client_slug", "crm", "record_type", "record_id", "record_name", "record_created_on", "source_value", "bucket",
+      "match_method", "web_inquiry_id", "web_inquiry_at", "gclid", "stage", "won_on", "value_cents", "is_sample", "sample_suspect", "sample_reason"],
+    nowColumns: ["synced_at"],
+    key: ["client_id", "crm", "record_type", "record_id"],
+    onConflict: `ON CONFLICT (client_id, crm, record_type, record_id) DO UPDATE SET
+      record_name = EXCLUDED.record_name, record_created_on = EXCLUDED.record_created_on, source_value = EXCLUDED.source_value,
+      bucket = EXCLUDED.bucket, match_method = EXCLUDED.match_method, web_inquiry_id = EXCLUDED.web_inquiry_id,
+      web_inquiry_at = EXCLUDED.web_inquiry_at, gclid = EXCLUDED.gclid, stage = EXCLUDED.stage, won_on = EXCLUDED.won_on,
+      value_cents = EXCLUDED.value_cents, is_sample = EXCLUDED.is_sample,
+      sample_suspect = EXCLUDED.sample_suspect, sample_reason = EXCLUDED.sample_reason, synced_at = now()`,
+  }, values);
+  const upserted = rows.length;
   const keep = rows.map((r) => `${r.recordType}:${r.recordId}`);
   const del = await c.query(
     `DELETE FROM lead_attributions WHERE client_id = $1 AND crm = $2 AND NOT (record_type || ':' || record_id = ANY($3::text[]))`,

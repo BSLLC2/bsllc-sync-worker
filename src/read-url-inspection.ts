@@ -1,4 +1,5 @@
 #!/usr/bin/env tsx
+import { mapLimit } from "./map-limit.js";
 import "dotenv/config";
 import { appendFileSync } from "node:fs";
 import pg from "pg";
@@ -72,17 +73,18 @@ async function main() {
     let saError: string | null = null;
     try { sa = serviceAccount(); } catch (e) { saError = safeMessage(e, secrets); }
 
-    for (const client of chosen) {
+    // One property each, so the accounts are inspected side by side (R186); each still asks one address at a time.
+    await mapLimit(chosen, 6, async (client) => {
       const property = maps.find((m) => m.client_id === client.id)?.external_id?.trim() ?? null;
       if (!property) {
         if (!dryRun) await writeSignalRun(c, client.id, signalRun("gsc_inspect", "off", "No Search Console property is connected for this account."), now);
-        continue;
+        return;
       }
       if (!sa) {
         noKey += 1;
         lines.push(`${client.name}: ${saError}`);
         if (!dryRun) await writeSignalRun(c, client.id, signalRun("gsc_inspect", "no_key", saError), now);
-        continue;
+        return;
       }
       const rows = (await c.query<{ page_path: string; period: string; clicks: number | null; impressions: number | null }>(
         `SELECT page_path, period, clicks, impressions FROM seo_page_behaviour WHERE client_id = $1 AND source = 'gsc' AND device = 'all'`, [client.id])).rows;
@@ -111,10 +113,10 @@ async function main() {
       console.log(line); lines.push(line);
       if (res.run.detail) console.log(`  ${res.run.status} - ${res.run.detail}`);
       if (dryRun) for (const p of res.plan) console.log(`  would inspect ${p.url} (${p.pickedFor})`);
-      if (dryRun) continue;
+      if (dryRun) return;
       for (const r of res.rows) await writeInspection(c, client.id, r);
       await writeSignalRun(c, client.id, res.run, now);
-    }
+    });
   } finally {
     await c.end();
   }

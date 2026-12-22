@@ -1,20 +1,24 @@
 name: CI
 
-# Every push and every pull request. Nothing here touches a credential, a
+# Every pull request and every push to main. Nothing here touches a credential, a
 # client account or the database — it typechecks the worker and runs the pure
 # guards, so it can run on every commit without a single secret. A guard
 # nothing runs is a guard nobody knows is asleep.
 on:
+  # R186: a branch is checked once, by its pull request. A push alone runs only on main.
   push:
+    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -170,6 +174,7 @@ jobs:
   # scratch schema the guard creates and drops. No credential, no client data:
   # every row is invented. The main job above stays free of any database.
   ads-store:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -218,5 +223,7 @@ jobs:
         run: npm run verify-och-call-breakdown
       - name: Branded-search months job, against a pretend Search Console (real SQL)
         run: npm run verify-query-months
+      - name: Many rows in one statement (R186, real SQL)
+        run: npm run verify-bulk-insert
       - name: A churned client is written as nought in the MRR snapshot
         run: npm run verify-mrr-rule

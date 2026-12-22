@@ -1,4 +1,5 @@
 #!/usr/bin/env tsx
+import { bulkInsert } from "./bulk-insert.js";
 import "dotenv/config";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
@@ -259,26 +260,37 @@ async function main() {
       for (const v of vendors.slice(0, 3)) console.log(`    vendor ${v.id} ${v.name}`);
       for (const b of bills.slice(0, 3)) console.log(`    bill ${b.id} ${b.vendorName} ${b.txnDate} $${b.totalAmt} (balance $${b.balance})`);
     } else {
-      for (const a of accounts) await c.query(
-        `INSERT INTO qbo_accounts (id, name, fully_qualified_name, account_type, account_sub_type, classification, parent_id, active, current_balance_cents, synced_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, now())
-         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, fully_qualified_name = EXCLUDED.fully_qualified_name, account_type = EXCLUDED.account_type,
-           account_sub_type = EXCLUDED.account_sub_type, classification = EXCLUDED.classification, parent_id = EXCLUDED.parent_id, active = EXCLUDED.active,
-           current_balance_cents = EXCLUDED.current_balance_cents, synced_at = now()`,
-        [a.id, a.name, a.fullyQualifiedName, a.accountType, a.accountSubType, a.classification, a.parentId, a.active, a.currentBalance != null ? Math.round(a.currentBalance * 100) : null]);
-      for (const v of vendors) await c.query(
-        `INSERT INTO qbo_vendors (id, name, active, balance_cents, synced_at) VALUES ($1,$2,$3,$4, now())
-         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, active = EXCLUDED.active, balance_cents = EXCLUDED.balance_cents, synced_at = now()`,
-        [v.id, v.name, v.active, Math.round(v.balance * 100)]);
-      for (const k of classes) await c.query(
-        `INSERT INTO qbo_classes (id, name, fully_qualified_name, active, synced_at) VALUES ($1,$2,$3,$4, now())
-         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, fully_qualified_name = EXCLUDED.fully_qualified_name, active = EXCLUDED.active, synced_at = now()`,
-        [k.id, k.name, k.fullyQualifiedName, k.active]);
-      for (const b of bills) await c.query(
-        `INSERT INTO qbo_bills (id, vendor_id, vendor_name, doc_number, txn_date, due_date, total_cents, balance_cents, synced_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now())
-         ON CONFLICT (id) DO UPDATE SET vendor_id = EXCLUDED.vendor_id, vendor_name = EXCLUDED.vendor_name, doc_number = EXCLUDED.doc_number, txn_date = EXCLUDED.txn_date,
-           due_date = EXCLUDED.due_date, total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, synced_at = now()`,
-        [b.id, b.vendorId, b.vendorName, b.docNumber, b.txnDate, b.dueDate, Math.round(b.totalAmt * 100), Math.round(b.balance * 100)]);
+      await bulkInsert(c, {
+        table: "qbo_accounts",
+        columns: ["id", "name", "fully_qualified_name", "account_type", "account_sub_type", "classification", "parent_id", "active", "current_balance_cents"],
+        nowColumns: ["synced_at"],
+        key: ["id"],
+        onConflict: `ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, fully_qualified_name = EXCLUDED.fully_qualified_name, account_type = EXCLUDED.account_type,
+          account_sub_type = EXCLUDED.account_sub_type, classification = EXCLUDED.classification, parent_id = EXCLUDED.parent_id, active = EXCLUDED.active,
+          current_balance_cents = EXCLUDED.current_balance_cents, synced_at = now()`,
+      }, accounts.map((a) => [a.id, a.name, a.fullyQualifiedName, a.accountType, a.accountSubType, a.classification, a.parentId, a.active, a.currentBalance != null ? Math.round(a.currentBalance * 100) : null]));
+      await bulkInsert(c, {
+        table: "qbo_vendors",
+        columns: ["id", "name", "active", "balance_cents"],
+        nowColumns: ["synced_at"],
+        key: ["id"],
+        onConflict: "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, active = EXCLUDED.active, balance_cents = EXCLUDED.balance_cents, synced_at = now()",
+      }, vendors.map((v) => [v.id, v.name, v.active, Math.round(v.balance * 100)]));
+      await bulkInsert(c, {
+        table: "qbo_classes",
+        columns: ["id", "name", "fully_qualified_name", "active"],
+        nowColumns: ["synced_at"],
+        key: ["id"],
+        onConflict: "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, fully_qualified_name = EXCLUDED.fully_qualified_name, active = EXCLUDED.active, synced_at = now()",
+      }, classes.map((k) => [k.id, k.name, k.fullyQualifiedName, k.active]));
+      await bulkInsert(c, {
+        table: "qbo_bills",
+        columns: ["id", "vendor_id", "vendor_name", "doc_number", "txn_date", "due_date", "total_cents", "balance_cents"],
+        nowColumns: ["synced_at"],
+        key: ["id"],
+        onConflict: `ON CONFLICT (id) DO UPDATE SET vendor_id = EXCLUDED.vendor_id, vendor_name = EXCLUDED.vendor_name, doc_number = EXCLUDED.doc_number, txn_date = EXCLUDED.txn_date,
+          due_date = EXCLUDED.due_date, total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, synced_at = now()`,
+      }, bills.map((b) => [b.id, b.vendorId, b.vendorName, b.docNumber, b.txnDate, b.dueDate, Math.round(b.totalAmt * 100), Math.round(b.balance * 100)]));
     }
     const customerIds = new Set((await c.query<{ id: string }>(`SELECT id FROM qbo_customers`)).rows.map((r) => r.id));
     const vendorIds = new Set(vendors.map((v) => v.id));
@@ -292,11 +304,20 @@ async function main() {
       await c.query("BEGIN");
       try {
         for (const p of periods) await c.query(`DELETE FROM qbo_pnl_lines WHERE dimension = $1 AND period_start = $2 AND period_end = $3`, [dimension, p.start, p.end]);
-        for (const r of rows) await c.query(
-          `INSERT INTO qbo_pnl_lines (period_start, period_end, dimension, dimension_id, dimension_name, line_type, account_id, account_name, section, amount_cents, synced_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
-           ON CONFLICT (period_start, period_end, dimension, dimension_id, line_type, account_id) DO UPDATE SET amount_cents = qbo_pnl_lines.amount_cents + EXCLUDED.amount_cents, synced_at = now()`,
-          [r.periodStart, r.periodEnd, dimension, r.dimensionId, r.dimensionName, r.line.lineType, r.line.accountId, r.line.accountName, r.line.section, r.amount]);
+        // Two report lines on one key add up, as the row-by-row upsert added them.
+        const byKey = new Map<string, unknown[]>();
+        for (const r of rows) {
+          const k = JSON.stringify([r.periodStart, r.periodEnd, r.dimensionId, r.line.lineType, r.line.accountId]);
+          const seen = byKey.get(k);
+          if (seen) seen[9] = (seen[9] as number) + r.amount;
+          else byKey.set(k, [r.periodStart, r.periodEnd, dimension, r.dimensionId, r.dimensionName, r.line.lineType, r.line.accountId, r.line.accountName, r.line.section, r.amount]);
+        }
+        await bulkInsert(c, {
+          table: "qbo_pnl_lines",
+          columns: ["period_start", "period_end", "dimension", "dimension_id", "dimension_name", "line_type", "account_id", "account_name", "section", "amount_cents"],
+          nowColumns: ["synced_at"],
+          onConflict: "ON CONFLICT (period_start, period_end, dimension, dimension_id, line_type, account_id) DO UPDATE SET amount_cents = qbo_pnl_lines.amount_cents + EXCLUDED.amount_cents, synced_at = now()",
+        }, Array.from(byKey.values()));
         await c.query("COMMIT");
       } catch (e) { await c.query("ROLLBACK"); throw e; }
     };
@@ -382,11 +403,13 @@ async function main() {
           await c.query("BEGIN");
           try {
             await c.query(`DELETE FROM qbo_transactions WHERE txn_date >= $1 AND txn_date <= $2`, [m.start, m.end]);
-            for (const r of rows) await c.query(
-              `INSERT INTO qbo_transactions (id, txn_id, txn_type, txn_date, doc_number, account_id, account_name, name, name_id, customer_id, vendor_id, class_id, class_name, memo, split_account, amount_cents, qbo_url, synced_at)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17, now())
-               ON CONFLICT (id) DO UPDATE SET amount_cents = EXCLUDED.amount_cents, memo = EXCLUDED.memo, synced_at = now()`,
-              [r.id, r.txnId, r.txnType, r.txnDate, r.docNumber, r.accountId, r.accountName, r.name, r.nameId, r.customerId, r.vendorId, r.classId, r.className, r.memo, r.splitAccount, r.amountCents, r.url]);
+            await bulkInsert(c, {
+              table: "qbo_transactions",
+              columns: ["id", "txn_id", "txn_type", "txn_date", "doc_number", "account_id", "account_name", "name", "name_id", "customer_id", "vendor_id", "class_id", "class_name", "memo", "split_account", "amount_cents", "qbo_url"],
+              nowColumns: ["synced_at"],
+              key: ["id"],
+              onConflict: "ON CONFLICT (id) DO UPDATE SET amount_cents = EXCLUDED.amount_cents, memo = EXCLUDED.memo, synced_at = now()",
+            }, rows.map((r) => [r.id, r.txnId, r.txnType, r.txnDate, r.docNumber, r.accountId, r.accountName, r.name, r.nameId, r.customerId, r.vendorId, r.classId, r.className, r.memo, r.splitAccount, r.amountCents, r.url]));
             await c.query("COMMIT");
           } catch (e) { await c.query("ROLLBACK"); throw e; }
         } else if (m === months[months.length - 1]) {
@@ -407,12 +430,14 @@ async function main() {
           await c.query("BEGIN");
           try {
             await c.query(`DELETE FROM qbo_aging WHERE as_of_date = $1 AND kind = $2`, [todayIso, kind]);
-            for (const r of rows) await c.query(
-              `INSERT INTO qbo_aging (as_of_date, kind, entity_id, entity_name, current_cents, d1_30_cents, d31_60_cents, d61_90_cents, d91_plus_cents, total_cents, synced_at)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
-               ON CONFLICT (as_of_date, kind, entity_id) DO UPDATE SET entity_name = EXCLUDED.entity_name, current_cents = EXCLUDED.current_cents, d1_30_cents = EXCLUDED.d1_30_cents,
-                 d31_60_cents = EXCLUDED.d31_60_cents, d61_90_cents = EXCLUDED.d61_90_cents, d91_plus_cents = EXCLUDED.d91_plus_cents, total_cents = EXCLUDED.total_cents, synced_at = now()`,
-              [todayIso, kind, r.entityId, r.entityName, r.buckets[0] ?? 0, r.buckets[1] ?? 0, r.buckets[2] ?? 0, r.buckets[3] ?? 0, r.buckets[4] ?? 0, r.total]);
+            await bulkInsert(c, {
+              table: "qbo_aging",
+              columns: ["as_of_date", "kind", "entity_id", "entity_name", "current_cents", "d1_30_cents", "d31_60_cents", "d61_90_cents", "d91_plus_cents", "total_cents"],
+              nowColumns: ["synced_at"],
+              key: ["as_of_date", "kind", "entity_id"],
+              onConflict: `ON CONFLICT (as_of_date, kind, entity_id) DO UPDATE SET entity_name = EXCLUDED.entity_name, current_cents = EXCLUDED.current_cents, d1_30_cents = EXCLUDED.d1_30_cents,
+                d31_60_cents = EXCLUDED.d31_60_cents, d61_90_cents = EXCLUDED.d61_90_cents, d91_plus_cents = EXCLUDED.d91_plus_cents, total_cents = EXCLUDED.total_cents, synced_at = now()`,
+            }, rows.map((r) => [todayIso, kind, r.entityId, r.entityName, r.buckets[0] ?? 0, r.buckets[1] ?? 0, r.buckets[2] ?? 0, r.buckets[3] ?? 0, r.buckets[4] ?? 0, r.total]));
             // Keep the last 400 days of daily aging so a trend is possible without unbounded growth.
             await c.query(`DELETE FROM qbo_aging WHERE kind = $1 AND as_of_date < to_char(now() - interval '400 days', 'YYYY-MM-DD')`, [kind]);
             await c.query("COMMIT");

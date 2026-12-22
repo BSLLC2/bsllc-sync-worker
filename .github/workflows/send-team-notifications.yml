@@ -4,8 +4,7 @@ name: Send team notifications
 # enqueues in team_notifications, routed to each person's chosen channels
 # (push / Slack DM / SMS). Runs every 3 min + on demand. No-op when empty.
 on:
-  schedule:
-    - cron: "*/3 * * * *"
+  # The schedule lives in queues.yml (R186). This file runs the one queue by hand.
   workflow_dispatch:
     inputs:
       dry_run:
@@ -14,7 +13,7 @@ on:
         default: "false"
 
 concurrency:
-  group: send-team-notifications
+  group: queues
   cancel-in-progress: false
 
 jobs:
