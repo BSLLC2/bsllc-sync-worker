@@ -4,6 +4,7 @@ import pg from "pg";
 import { randomUUID } from "node:crypto";
 import { QboClient } from "./qbo.js";
 import { ymd } from "./dates.js";
+import { withCcFee, type QuoteLine } from "./cc-fee.js";
 import { buildQuotePdf } from "./quote-pdf.js";
 import { signingInvoicePlan, signingInvoiceLines, remainingScheduleMemo, lineTotalCents } from "./quote-schedule.js";
 
@@ -114,19 +115,6 @@ async function resolveAccountingSetup(c: pg.Client, dealId: string | null): Prom
     contactName: row.contact_name ?? row.ob_contact_name, phone: row.phone ?? row.ob_phone,
     address,
   };
-}
-
-interface QuoteLine { name: string; description: string | null; amount: number; itemId: string | null; monthly: boolean }
-
-/** Append a processing-fee line item (a % of the given lines' subtotal) when
- *  the client opted into paying by card — the rare exception, so this only
- *  ever adds a line, never touches the base pricing lines. */
-function withCcFee(lines: QuoteLine[], accounting: { paysByCard: boolean; ccFeePct: number | null }): QuoteLine[] {
-  if (!accounting.paysByCard || !accounting.ccFeePct) return lines;
-  const subtotal = lines.reduce((s, l) => s + l.amount, 0);
-  const fee = Math.round(subtotal * (accounting.ccFeePct / 100) * 100) / 100;
-  if (fee <= 0) return lines;
-  return [...lines, { name: `Credit card processing fee (${accounting.ccFeePct}%)`, description: null, amount: fee, itemId: null, monthly: false }];
 }
 
 const MILESTONE_SQL = `UPDATE billing_milestones SET status='invoiced', invoiced_at=now(), invoiced_by='QuickBooks signing invoice', invoice_ref=$2
@@ -342,7 +330,7 @@ async function main() {
         }
         if (plan && !planHold) {
           const billTo = accounting.email ?? r.signed_email;
-          const created = await qbo.createInvoiceFull(customerId, withCcFee(planLines, accounting), { email: billTo, allowOnlinePayment: accounting.paysByCard, customerMemo: remainingScheduleMemo(plan) });
+          const created = await qbo.createInvoiceFull(customerId, withCcFee(planLines, accounting), { email: billTo, allowCardPayment: accounting.paysByCard, customerMemo: remainingScheduleMemo(plan) });
           const invoiceId = created.id;
           if (plan.kind === "first-payment") await markSigningMilestoneInvoiced(c, r.id, created.docNumber ?? invoiceId);
           await c.query(`UPDATE pricing_quotes SET qbo_invoice_id=$2, qbo_synced_at=now(), qbo_sync_error=NULL WHERE id=$1`, [r.id, invoiceId]);
@@ -411,7 +399,7 @@ async function main() {
             && (t.Invoice?.RecurringInfo?.Name === templateName || t.Invoice?.RecurringInfo?.Name === legacyTemplateName));
           const recurringId = existing?.Invoice?.Id
             ?? await qbo.createRecurringInvoiceTemplate(customerId, templateName, withCcFee(monthlyLines, accounting), startDate, endDate, {
-              email: accounting.email ?? r.signed_email, ccEmails: accounting.ccEmails, allowOnlinePayment: accounting.paysByCard,
+              email: accounting.email ?? r.signed_email, ccEmails: accounting.ccEmails, allowCardPayment: accounting.paysByCard,
             });
           await c.query(`UPDATE pricing_quotes SET qbo_recurring_template_id=$2, qbo_synced_at=now(), qbo_sync_error=NULL WHERE id=$1`, [r.id, recurringId]);
           console.log(existing

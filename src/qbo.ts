@@ -480,7 +480,7 @@ export class QboClient {
     });
   }
 
-  private buildLines(lines: QboLine[]) {
+  buildLines(lines: QboLine[]) {
     const defaultItem = process.env.QBO_DEFAULT_ITEM_ID?.trim() || "1";
     return lines.filter((l) => l.amount > 0).map((l) => {
       const label = l.description ? `${l.name}: ${l.description}` : l.name;
@@ -501,12 +501,12 @@ export class QboClient {
    *  where a client can save a card, so this is the one piece of "autopay"
    *  actually settable via the public Accounting API — see the doc comment
    *  on createRecurringInvoiceTemplate for what isn't. */
-  async createInvoice(customerId: string, lines: QboLine[], opts?: { email?: string | null; dueDate?: string | null; allowOnlinePayment?: boolean; customerMemo?: string | null }): Promise<string> {
+  async createInvoice(customerId: string, lines: QboLine[], opts?: { email?: string | null; dueDate?: string | null; allowCardPayment: boolean; customerMemo?: string | null }): Promise<string> {
     return (await this.createInvoiceFull(customerId, lines, opts)).id;
   }
 
   /** Same as createInvoice but also returns QBO's DocNumber (the number the client sees). */
-  async createInvoiceFull(customerId: string, lines: QboLine[], opts?: { email?: string | null; dueDate?: string | null; allowOnlinePayment?: boolean; customerMemo?: string | null }): Promise<{ id: string; docNumber: string | null }> {
+  async createInvoiceFull(customerId: string, lines: QboLine[], opts?: { email?: string | null; dueDate?: string | null; allowCardPayment: boolean; customerMemo?: string | null }): Promise<{ id: string; docNumber: string | null }> {
     const body: Record<string, unknown> = {
       CustomerRef: { value: customerId },
       Line: this.buildLines(lines),
@@ -514,7 +514,8 @@ export class QboClient {
     if (opts?.email) { body.BillEmail = { Address: opts.email }; body.EmailStatus = "NeedToSend"; }
     if (opts?.dueDate) body.DueDate = opts.dueDate;
     if (opts?.customerMemo) body.CustomerMemo = { value: opts.customerMemo.slice(0, 1000) };
-    if (opts?.allowOnlinePayment) { body.AllowOnlineACHPayment = true; body.AllowOnlineCreditCardPayment = true; }
+    // Always set both explicitly: unset falls back to the company default (card on).
+    body.AllowOnlineACHPayment = true; body.AllowOnlineCreditCardPayment = opts?.allowCardPayment === true;
     const inv = await this.call<{ Invoice: { Id: string; DocNumber?: string } }>("POST", "invoice", body);
     return { id: inv.Invoice.Id, docNumber: inv.Invoice.DocNumber ?? null };
   }
@@ -556,7 +557,7 @@ export class QboClient {
    *  from the QBO UI after this creates it. */
   async createRecurringInvoiceTemplate(
     customerId: string, name: string, lines: QboLine[], startDate: string, endDate?: string | null,
-    opts?: { email?: string | null; ccEmails?: string | null; allowOnlinePayment?: boolean },
+    opts?: { email?: string | null; ccEmails?: string | null; allowCardPayment: boolean },
   ): Promise<string> {
     const dayOfMonth = Number(startDate.slice(8, 10)) || 1;
     const invoice: Record<string, unknown> = {
@@ -588,7 +589,7 @@ export class QboClient {
     };
     if (opts?.email) invoice.BillEmail = { Address: opts.email };
     if (opts?.ccEmails) invoice.BillEmailCc = { Address: opts.ccEmails };
-    if (opts?.allowOnlinePayment) { invoice.AllowOnlineACHPayment = true; invoice.AllowOnlineCreditCardPayment = true; }
+    invoice.AllowOnlineACHPayment = true; invoice.AllowOnlineCreditCardPayment = opts?.allowCardPayment === true;
     // Wrapped as RecurringTransaction.Invoice.Id, NOT flat Invoice.Id --
     // confirmed live 2026-09-01 (the flat shape threw "Cannot read
     // properties of undefined (reading 'Id')" despite QBO returning 200).
@@ -597,6 +598,25 @@ export class QboClient {
     // tell the first time this was written.
     const created = await this.call<{ RecurringTransaction: { Invoice: { Id: string } } }>("POST", "recurringtransaction", { Invoice: invoice });
     return created.RecurringTransaction.Invoice.Id;
+  }
+
+  /** Raw open invoices (Balance > 0) with SyncToken and the online-payment flags, for card-fee-guard. */
+  async getOpenInvoicesRaw(): Promise<QboRawInvoice[]> {
+    return this.queryAll<QboRawInvoice>("Invoice", "*", "Balance > '0'");
+  }
+
+  /** Sparse update of an invoice's online-payment flags only. Never touches lines or amounts, never emails. */
+  async setInvoicePaymentOptions(invoiceId: string, syncToken: string, allowCard: boolean): Promise<void> {
+    await this.call("POST", "invoice", { Id: invoiceId, SyncToken: syncToken, sparse: true, AllowOnlineACHPayment: true, AllowOnlineCreditCardPayment: allowCard });
+  }
+
+  /** Sparse update of a recurring Invoice template (same RecurringTransaction.Invoice wrapper as create).
+   *  `extra` may carry a full replacement Line array (QBO replaces Line wholesale on update). */
+  async updateRecurringInvoiceTemplate(id: string, syncToken: string, patch: { allowCard?: boolean; lines?: unknown[] }): Promise<void> {
+    const invoice: Record<string, unknown> = { Id: id, SyncToken: syncToken, sparse: true };
+    if (patch.allowCard !== undefined) { invoice.AllowOnlineACHPayment = true; invoice.AllowOnlineCreditCardPayment = patch.allowCard; }
+    if (patch.lines) invoice.Line = patch.lines;
+    await this.call("POST", "recurringtransaction", { Invoice: invoice });
   }
 
   /** Attach a file (e.g. the signed-quote PDF) to an Invoice record via QBO's
@@ -629,6 +649,13 @@ export class QboClient {
   }
 }
 
+export interface QboRawInvoice {
+  Id: string; SyncToken: string; DocNumber?: string; Balance?: number;
+  CustomerRef?: { value?: string; name?: string };
+  AllowOnlineCreditCardPayment?: boolean; AllowOnlineACHPayment?: boolean;
+  Line?: { Id?: string; Amount?: number; DetailType?: string; Description?: string; SalesItemLineDetail?: { ItemRef?: { value?: string; name?: string } } }[];
+  RecurringInfo?: { Name?: string; Active?: boolean };
+}
 export interface QboLine { name: string; description?: string | null; amount: number; itemId?: string | null; monthly?: boolean }
 
 // Shape of a QBO Reports API response (ProfitAndLoss/BalanceSheet/CashFlow) —

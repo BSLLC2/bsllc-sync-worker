@@ -34,6 +34,7 @@
  * page per level rather than walking every object.
  */
 
+import { VerifyReadError, classifyReadError, assertWindowComplete } from "./read-state.js";
 import type {
   PlatformAdapter, PlatformCapabilities, AdapterContext, ValidationResult, ApplyResult, VerifyMetrics,
 } from "./platform.js";
@@ -127,6 +128,9 @@ export class MetaAdapter implements PlatformAdapter {
     return body;
   }
 
+  /** Names of the reads the last `read` could not run. */
+  readonly failedReads = new Set<string>();
+
   /**
    * Read the account's campaigns and their insights for the window.
    *
@@ -136,6 +140,7 @@ export class MetaAdapter implements PlatformAdapter {
    * platform they are looking at, they just find nothing where there is nothing.
    */
   async read(ctx: AdapterContext): Promise<AuditInput> {
+    this.failedReads.clear();
     const empty: AuditInput = {
       platform: "meta", accountId: ctx.accountId,
       windowStart: ctx.windowStart, windowEnd: ctx.windowEnd,
@@ -175,6 +180,7 @@ export class MetaAdapter implements PlatformAdapter {
       });
       insights = Array.isArray(resp?.data) ? resp.data : [];
     } catch (e) {
+      this.failedReads.add("meta insights");
       this.onLog(`    ⚠ Meta insights failed for ${act}: ${e instanceof Error ? e.message : e}`);
       return empty;
     }
@@ -210,6 +216,7 @@ export class MetaAdapter implements PlatformAdapter {
         categories.set(String(c.id), cats);
       }
     } catch (e) {
+      this.failedReads.add("meta campaigns");
       this.onLog(`    ⚠ Meta campaign budgets failed for ${act}: ${e instanceof Error ? e.message : e}`);
     }
 
@@ -242,6 +249,7 @@ export class MetaAdapter implements PlatformAdapter {
           });
         }
       } catch (e) {
+        this.failedReads.add("meta ad set insights");
         this.onLog(`    ⚠ Meta ad-set insights failed for ${act}: ${e instanceof Error ? e.message : e}`);
       }
       for (const a of resp?.data ?? []) {
@@ -268,6 +276,7 @@ export class MetaAdapter implements PlatformAdapter {
         });
       }
     } catch (e) {
+      this.failedReads.add("meta ad sets");
       this.onLog(`    ⚠ Meta ad sets failed for ${act}: ${e instanceof Error ? e.message : e}`);
     }
 
@@ -450,11 +459,16 @@ export class MetaAdapter implements PlatformAdapter {
     return { ok: true, message: `Restored ${restored.length} Meta change(s).`, result: { restored }, priorValues: null, rollbackPlan: [] };
   }
 
-  async verify(_entityType: string, entityId: string, windowStart: string, windowEnd: string): Promise<VerifyMetrics> {
+  async verify(entityType: string, entityId: string, windowStart: string, windowEnd: string): Promise<VerifyMetrics> {
+    // A missing token, a failed call or a malformed reply throws: zeros here
+    // would be stored as a measured window. A reply with no rows at all is a
+    // real answer (no delivery) and is the one case that returns zeros.
     const zero = { metrics: { costMicros: 0, clicks: 0, impressions: 0, conversions: 0 }, windowStart, windowEnd };
-    if (!this.cfg.accessToken) return zero;
+    if (!this.cfg.accessToken) throw new VerifyReadError("unavailable", "Meta verify: no access token, could not read");
+    assertWindowComplete(windowEnd);
     try {
-      const resp = await this.graph(`${entityId}/insights`, {
+      const node = entityType === "account" ? `act_${this.accountForOps.replace(/^act_/, "")}` : entityId;
+      const resp = await this.graph(`${node}/insights`, {
         time_range: JSON.stringify({ since: windowStart, until: windowEnd }),
         fields: "spend,clicks,inline_link_clicks,impressions,actions,objective_results",
       });
@@ -475,7 +489,9 @@ export class MetaAdapter implements PlatformAdapter {
       };
     } catch (e) {
       this.onLog(`    ⚠ Meta verify failed for ${entityId}: ${e instanceof Error ? e.message : e}`);
-      return zero;
+      if (e instanceof VerifyReadError) throw e;
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new VerifyReadError(classifyReadError(msg), `Meta verify ${entityId} ${windowStart}..${windowEnd}: ${msg.slice(0, 200)}`);
     }
   }
 }

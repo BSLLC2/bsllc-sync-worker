@@ -7,6 +7,10 @@ import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
 import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentFor } from "./ads/store.js";
 import { budgetConsentVerdict } from "./ads/budget-consent.js";
+import { guardApprovedBatch } from "./ads/apply-guards.js";
+import { applyRefusal } from "./ads/autonomy/store.js";
+import { matchedWindows } from "./ads/matched-windows.js";
+import { readApplyBaseline } from "./ads/apply-baseline.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 
 /**
@@ -44,9 +48,6 @@ import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 const ACTOR = "ads-apply-approved";
 
 /** Window length used for the before/after comparison, in days. */
-const MEASURE_DAYS = 28;
-const ymd = (d: Date) => d.toISOString().slice(0, 10);
-const daysAgo = (n: number) => ymd(new Date(Date.now() - n * 86_400_000));
 
 /** Counted for the heartbeat note, so a quiet hour is distinguishable from a
  *  dead job (see src/ads-operability.ts). */
@@ -57,7 +58,7 @@ interface Pending {
   entity_type: string; entity_id: string; title: string;
   change_payload_json: string | null; rollback_json: string | null;
   approved_by: string | null;
-  evidence_json?: string | null;
+  finding_type?: string; evidence_json?: string | null;
 }
 
 /** Null = fine to apply. Otherwise the recorded reason. */
@@ -128,7 +129,7 @@ async function main() {
     // ── 2. Approved changes ─────────────────────────────────────────────────
     const { rows: approved } = await c.query<Pending>(
       `SELECT id, client_id, platform, account_id, entity_type, entity_id, title,
-              change_payload_json, rollback_json, approved_by, evidence_json
+              change_payload_json, rollback_json, approved_by, finding_type, evidence_json
          FROM ads_findings
         WHERE status = 'approved' AND change_payload_json IS NOT NULL
         ORDER BY est_impact_cents DESC NULLS LAST`,
@@ -142,7 +143,44 @@ async function main() {
     tally.approved = approved.length;
     tally.rollbacks = rollbacks.length;
 
+    // Refusals that look across the whole batch, before anything is touched.
+    const parse = (t: string | null | undefined) => { try { return t ? JSON.parse(t) : null; } catch { return null; } };
+    const guards = guardApprovedBatch(approved.map((r) => ({
+      id: r.id, findingType: r.finding_type ?? "",
+      payload: parse(r.change_payload_json),
+      evidenceMetrics: parse(r.evidence_json)?.metrics ?? null,
+    })));
+
     for (const r of approved) {
+      // ── 00. Not another run's finding. Two overlapping runs read the same
+      // approved rows; a session-level advisory lock per finding plus a fresh
+      // status read means only one of them applies it.
+      const lockKey = `ads-apply:${r.id}`;
+      const { rows: lk } = await c.query<{ ok: boolean }>(`SELECT pg_try_advisory_lock(hashtext($1)) AS ok`, [lockKey]);
+      if (!lk[0]?.ok) { console.log(`\n⏭ ${r.title}: another run holds this finding — skipped`); continue; }
+      try {
+        const { rows: still } = await c.query(`SELECT 1 FROM ads_findings WHERE id = $1 AND status = 'approved'`, [r.id]);
+        if (!still.length) { console.log(`\n⏭ ${r.title}: no longer approved (another run got there first) — skipped`); continue; }
+        await applyOne(r);
+      } finally {
+        await c.query(`SELECT pg_advisory_unlock(hashtext($1))`, [lockKey]);
+      }
+    }
+
+    async function applyOne(r: Pending) {
+      // ── 000. Batch guards: contradiction, stacked budget, rank-limited.
+      const g = guards.refused.get(r.id);
+      if (g) {
+        tally.blocked++;
+        console.log(`\n⛔ ${r.title}\n   ${g.reason}`);
+        await logEvent(c, r.id, "apply_failed", ACTOR, g.reason, null);
+        // Contradictions and rank-limited go back to 'proposed' so a person
+        // sees them; a stacked step simply stays approved for the next run.
+        if (g.kind !== "stacked") {
+          await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+        }
+        return;
+      }
       // ── 0. Did the client ever agree to us changing this account? ─────────
       // Refused, not deferred: leaving it at 'approved' would park it under
       // "Approved — waiting on the worker" in the dashboard, which reads as a
@@ -160,7 +198,7 @@ async function main() {
           null,
         );
         await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
-        continue;
+        return;
       }
 
       // ── 0b. R207: a raise that takes the month above the approved budget
@@ -172,14 +210,14 @@ async function main() {
         console.log(`\n⛔ ${r.title}\n   ${budgetRefusal}`);
         await logEvent(c, r.id, "apply_failed", ACTOR, `Refused: ${budgetRefusal}`, null);
         await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
-        continue;
+        return;
       }
 
       const payload = JSON.parse(r.change_payload_json ?? "null") as { op: string; body: unknown } | null;
       if (!payload?.op) {
         tally.failed++;
         await logEvent(c, r.id, "apply_failed", ACTOR, "No change payload on an approved finding.", null);
-        continue;
+        return;
       }
       const adapter = adapterFor(r.platform);
       const accountId = r.platform === "google_ads" ? digitsOnly(r.account_id) : r.account_id;
@@ -196,17 +234,59 @@ async function main() {
         // Back to proposed, not dismissed: the account changed under us and a
         // person should see the refreshed evidence, not lose the finding.
         await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
-        continue;
+        return;
       }
       console.log(`   ✅ validated${v.serverValidated ? " by the platform" : " locally only (platform has no dry-run endpoint)"}`);
 
-      if (dryRun) { console.log(`   (dry run — not applied)`); continue; }
+      // Stop switches bind every change; an automated approval is also
+      // re-checked. Read fresh each time it is called.
+      const recheck = () => applyRefusal(c, {
+        findingId: r.id, clientId: r.client_id, platform: r.platform, accountId,
+        approvedBy: r.approved_by, payload, evidenceJson: r.evidence_json, findingType: r.finding_type,
+      });
+
+      if (dryRun) {
+        console.log(`   autonomy check: ${(await recheck()) ?? "would pass"}`);
+        console.log(`   (dry run — not applied)`);
+        return;
+      }
 
       // 2. Before-metrics, taken BEFORE the mutate.
-      const before = await adapter.verify(r.entity_type, r.entity_id, daysAgo(MEASURE_DAYS + 1), daysAgo(1));
+      // A failed read is "could not read", never a window of zeros: with no
+      // baseline the change is not made, the finding stays approved, and the
+      // next run tries again.
+      // Matched baselines for the 14- and 28-day checks, anchored to the day
+      // of the change: the N days ending yesterday. Both are read now, so the
+      // after-check compares like with like instead of scaling 28 days down.
+      const anchorAt = new Date();
+      const base = await readApplyBaseline(adapter, r.entity_type, r.entity_id, anchorAt);
+      if (!base.ok) {
+        tally.failed++;
+        console.log(`   ✖ ${base.reason}`);
+        // One line per distinct reason, not one per hourly retry.
+        const { rows: last } = await c.query<{ detail: string | null }>(
+          `SELECT note AS detail FROM ads_finding_events WHERE finding_id = $1 AND action = 'apply_failed' ORDER BY at DESC LIMIT 1`, [r.id],
+        ).catch(() => ({ rows: [] as { detail: string | null }[] }));
+        if (last[0]?.detail !== base.reason) await logEvent(c, r.id, "apply_failed", ACTOR, base.reason, null);
+        return;
+      }
+      const w28 = base.windows["28"]!;
+      const before = { metrics: w28.metrics, windowStart: w28.windowStart, windowEnd: w28.windowEnd };
+      const baselineWindows = base.windows;
 
       // 3 + 4. Apply, and insist on prior values.
       const protectedPatterns = await protectedPatternsFor(c, r.client_id);
+
+      // Last thing before the mutate, so a switch pressed a second ago counts.
+      const refusal = await recheck();
+      if (refusal) {
+        tally.blocked++;
+        console.log(`   ⛔ ${refusal}`);
+        await logEvent(c, r.id, "apply_failed", ACTOR, refusal, null);
+        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+        return;
+      }
+
       const out = r.platform === "google_ads"
         ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns)
         : await adapter.apply(payload.op, payload.body);
@@ -216,7 +296,7 @@ async function main() {
         console.log(`   ✖ apply failed: ${out.message.slice(0, 400)}`);
         await logEvent(c, r.id, "apply_failed", ACTOR, out.priorValues ? out.message.slice(0, 500) : "No prior values were recorded, so the change was not treated as applied.", null);
         await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
-        continue;
+        return;
       }
 
       // 5. Record everything, and schedule the after-checks.
@@ -226,7 +306,7 @@ async function main() {
            applied_result_json = $3, rollback_json = $4, before_metrics_json = $5,
            verify_at_14 = now() + interval '14 days', verify_at_28 = now() + interval '28 days'
          WHERE id = $1`,
-        [r.id, ACTOR, JSON.stringify(out.result), JSON.stringify(out.priorValues), JSON.stringify(before)],
+        [r.id, ACTOR, JSON.stringify(out.result), JSON.stringify(out.priorValues), JSON.stringify({ ...before, anchor: matchedWindows(anchorAt, 14).anchor, windows: baselineWindows })],
       );
       await logEvent(
         c, r.id, "applied", ACTOR,
@@ -241,7 +321,7 @@ async function main() {
       { approved: tally.approved, applied: tally.applied, failed: tally.failed, blocked: tally.blocked, rollbacks: tally.rollbacks },
       dryRun
         ? `dry run — ${tally.approved} approved change(s) validated, nothing applied`
-        : `${tally.applied} applied, ${tally.failed} failed, ${tally.blocked} refused for want of client write authority`,
+        : `${tally.applied} applied, ${tally.failed} failed, ${tally.blocked} refused before any change`,
     ));
   } finally {
     await c.end();

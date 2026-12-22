@@ -25,6 +25,7 @@ import type {
   AuditInput, CampaignRow, SearchTermRow, KeywordRow, AdGroupAdRow,
   ConversionActionRow, TrackingFacts,
 } from "./rules.js";
+import { VerifyReadError, classifyReadError, assertWindowComplete } from "./read-state.js";
 import type { ConversionLagRow } from "./bidding-readiness.js";
 import type { DailyConversionRow } from "./tracking-outage.js";
 import type { ExistingKeyword } from "./query-promotion.js";
@@ -240,6 +241,7 @@ async function safeQuery(customer: any, label: string, gaql: string, onLog?: (s:
   } catch (e: any) {
     const msg = e?.errors?.map((x: any) => x.message).join("; ") || e?.message || String(e);
     (onLog ?? console.log)(`    ⚠ ${label} query failed: ${msg.slice(0, 200)}`);
+    customer.onQueryFailed?.(label);
     return [];
   }
 }
@@ -256,6 +258,7 @@ async function tryQuery(customer: any, label: string, gaql: string, onLog?: (s: 
   } catch (e: any) {
     const msg = e?.errors?.map((x: any) => x.message).join("; ") || e?.message || String(e);
     (onLog ?? console.log)(`    ⚠ ${label} query failed: ${msg.slice(0, 200)}`);
+    customer.onQueryFailed?.(label);
     return null;
   }
 }
@@ -270,6 +273,8 @@ export class GoogleAdsAdapter implements PlatformAdapter {
   ) {}
 
   private customerCache = new Map<string, any>();
+  /** A read handle for readers that are not part of `read` (R208 search terms). */
+  handle(accountId: string): Promise<any> { return this.customer(accountId); }
   private async customer(accountId: string): Promise<any> {
     const hit = this.customerCache.get(accountId);
     if (hit) return hit;
@@ -311,8 +316,16 @@ export class GoogleAdsAdapter implements PlatformAdapter {
   }
 
   // ── Read ───────────────────────────────────────────────────────────────────
+  /** Labels of the queries the last `read` could not run. */
+  readonly failedReads = new Set<string>();
+
   async read(ctx: AdapterContext): Promise<AuditInput> {
-    const customer = await this.customer(ctx.accountId);
+    this.failedReads.clear();
+    const opened = await this.customer(ctx.accountId);
+    const customer = {
+      query: (q: string) => opened.query(q),
+      onQueryFailed: (label: string) => { this.failedReads.add(label); },
+    };
     const log = this.onLog;
 
     // Impression-share metrics are averaged over whatever window you ask for, so
@@ -507,10 +520,25 @@ export class GoogleAdsAdapter implements PlatformAdapter {
        WHERE shared_set.type = 'NEGATIVE_KEYWORDS'
          AND shared_set.status = 'ENABLED'
          AND shared_criterion.type = 'KEYWORD'`, log);
-    const accountNegRows = await tryQuery(customer, "account-level negatives", `
-      SELECT customer_negative_criterion.keyword.text, customer_negative_criterion.keyword.match_type
+    // Account-level negatives are a LIST attached to the account; the criterion
+    // itself has no keyword on it. Null = unread, [] = no list.
+    const accountListRows = await tryQuery(customer, "account-level negative list", `
+      SELECT customer_negative_criterion.negative_keyword_list.shared_set
         FROM customer_negative_criterion
-       WHERE customer_negative_criterion.type = 'KEYWORD'`, log);
+       WHERE customer_negative_criterion.type = 'NEGATIVE_KEYWORD_LIST'`, log);
+    let accountLists: string[] | null = accountListRows && accountListRows
+      .map((r: any) => String(r.customer_negative_criterion?.negative_keyword_list?.shared_set ?? ""))
+      .filter((rn: string) => /^customers\/\d+\/sharedSets\/\d+$/.test(rn));
+    // A list row we cannot name is a list we did not read, never "no list".
+    if (accountLists && accountLists.length < accountListRows!.length) {
+      customer.onQueryFailed("account-level negative list");
+      accountLists = null;
+    }
+    const accountNegRows = accountLists == null ? null : accountLists.length === 0 ? [] : await tryQuery(customer, "account-level negative keywords", `
+      SELECT shared_criterion.keyword.text, shared_criterion.keyword.match_type
+        FROM shared_criterion
+       WHERE shared_criterion.type = 'KEYWORD'
+         AND shared_set.resource_name IN (${accountLists.map((rn) => `'${rn}'`).join(", ")})`, log);
     const negativeRules: NegativeRuleFacts = combineNegativeRules(
       campaignRules,
       shapeSharedNegativeRules(sharedAttachRows, sharedCriterionRows, matchType),
@@ -1093,7 +1121,17 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       : `SELECT metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions
            FROM customer WHERE ${between}`;
 
-    const rows = await safeQuery(customer, `verify ${entityType}`, gaql, this.onLog);
+    // STRICT, unlike the audit reads: a failed query throws, because [] summed
+    // is a window of zeros and callers store it as a measurement.
+    assertWindowComplete(windowEnd);
+    let rows: any[];
+    try {
+      rows = await customer.query(gaql);
+    } catch (e: any) {
+      const msg = e?.errors?.map((x: any) => x.message).join("; ") || e?.message || String(e);
+      this.onLog(`    ⚠ verify ${entityType} query failed: ${String(msg).slice(0, 200)}`);
+      throw new VerifyReadError(classifyReadError(String(msg)), `Google Ads verify ${entityType} ${windowStart}..${windowEnd}: ${String(msg).slice(0, 200)}`);
+    }
     const metrics = rows.reduce(
       (acc, r: any) => ({
         costMicros: acc.costMicros + Number(r.metrics?.cost_micros ?? 0),
