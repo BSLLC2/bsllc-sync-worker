@@ -5,7 +5,8 @@ import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
 import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
-import { logEvent, protectedPatternsFor, adsWriteAuthorityFor } from "./ads/store.js";
+import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentFor } from "./ads/store.js";
+import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
 import { matchedWindows } from "./ads/matched-windows.js";
@@ -58,6 +59,19 @@ interface Pending {
   change_payload_json: string | null; rollback_json: string | null;
   approved_by: string | null;
   finding_type?: string; evidence_json?: string | null;
+}
+
+/** Null = fine to apply. Otherwise the recorded reason. */
+async function budgetConsentRefusal(c: pg.Client, r: Pending): Promise<string | null> {
+  let op: string | undefined;
+  try { op = (JSON.parse(r.change_payload_json ?? "null") as { op?: string } | null)?.op; } catch { return null; }
+  if (op !== "budgets") return null;
+  let m: Record<string, number> | undefined;
+  try { m = (JSON.parse(r.evidence_json ?? "null") as { metrics?: Record<string, number> } | null)?.metrics; } catch { return null; }
+  const after = m?.accountMonthlyAfterCents;
+  const approved = m?.approvedBudgetMonthlyCents;
+  if (after == null || approved == null || !(after > approved)) return null;
+  return budgetConsentVerdict(after, approved, await budgetRaiseConsentFor(c, r.client_id));
 }
 
 async function main() {
@@ -183,6 +197,18 @@ async function main() {
           `Refused: ${authority.clientName} has no ads change authority recorded (currently "${authority.value}"), so the account is treated as read-only and nothing was changed. Record what the client agreed to on their Paid campaigns tab, then approve again.`,
           null,
         );
+        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+        return;
+      }
+
+      // ── 0b. R207: a raise that takes the month above the approved budget
+      // needs standing consent that is still 'on', and must stay inside
+      // approved + cap. Re-checked here, not trusted from approval time.
+      const budgetRefusal = await budgetConsentRefusal(c, r);
+      if (budgetRefusal) {
+        tally.blocked++;
+        console.log(`\n⛔ ${r.title}\n   ${budgetRefusal}`);
+        await logEvent(c, r.id, "apply_failed", ACTOR, `Refused: ${budgetRefusal}`, null);
         await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
         return;
       }

@@ -735,6 +735,9 @@ export async function clientEconomicsFor(
     cplCeilingMonth: null,
     adBudgetMonthlyCents: null,
     adBudgetMonth: null,
+    budgetRaiseConsentCapPct: null,
+    budgetRaiseAuto: false,
+    budgetRaiseClientCeilingCents: null,
   };
 
   try {
@@ -827,7 +830,38 @@ export async function clientEconomicsFor(
     /* column not deployed → unanswered */
   }
 
+  // R207: standing consent to raise spend above the approved budget. Only
+  // 'on' with a cap above nought counts. Column missing → no consent.
+  const consent = await budgetRaiseConsentFor(c, clientId);
+  out.budgetRaiseConsentCapPct = consent.capPct;
+  out.budgetRaiseAuto = consent.auto;
+  out.budgetRaiseClientCeilingCents = consent.clientCeilingCents;
+
   return out;
+}
+
+export interface BudgetRaiseConsent { capPct: number | null; auto: boolean; clientCeilingCents: number | null }
+
+/** R207 consent for a client. Each column is read on its own and a missing one
+ *  (not deployed yet) is off, never an error. Layer 1 counts only when
+ *  `budget_raise_consent` = 'on'; its percent is read as 1..20 (a larger value is 20,
+ *  a missing one 20). Layer 2 counts only when `budget_raise_auto` is on. */
+export async function budgetRaiseConsentFor(c: pg.Client, clientId: string): Promise<BudgetRaiseConsent> {
+  const one = async (col: string): Promise<unknown> => {
+    try {
+      const { rows } = await c.query(`SELECT ${col} AS v FROM clients WHERE id = $1`, [clientId]);
+      return rows[0]?.v ?? null;
+    } catch {
+      return null; /* column not deployed yet → off */
+    }
+  };
+  const on = (await one("budget_raise_consent")) === "on";
+  const pctRaw = Number(await one("budget_raise_consent_cap_pct"));
+  const capPct = on ? (Number.isFinite(pctRaw) && pctRaw > 0 ? Math.min(20, Math.round(pctRaw)) : 20) : null;
+  const autoRaw = await one("budget_raise_auto");
+  const auto = autoRaw === true || autoRaw === "on";
+  const ceil = Number(await one("budget_raise_client_ceiling_cents"));
+  return { capPct, auto, clientCeilingCents: Number.isFinite(ceil) && ceil > 0 ? Math.round(ceil) : null };
 }
 
 /**

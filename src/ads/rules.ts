@@ -518,6 +518,16 @@ export interface ClientEconomics {
   /** The month that figure was typed for, so a stale one says how old it is. */
   adBudgetMonth?: string | null;
   /**
+   * R207 layer 1: standing consent to raise spend above the approved budget by
+   * up to this percent (1..20; null = no consent: none, offered, withdrawn, or
+   * the column is not deployed).
+   */
+  budgetRaiseConsentCapPct?: number | null;
+  /** R207 layer 2: automatic raises are on. The app decides the return criteria at approve time. */
+  budgetRaiseAuto?: boolean;
+  /** The client's own hard monthly maximum, in cents. Null = none. */
+  budgetRaiseClientCeilingCents?: number | null;
+  /**
    * WHY A FIGURE IS MISSING, where the record knows. A close rate of null has
    * four different causes and one sentence ("nobody has answered") was written
    * for the first only:
@@ -1756,7 +1766,22 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   // is shared out, and inventing a split would read as a fact.
   const accountBudgetMonthlyCents = accountMonthlyBudgetCents(input.campaigns);
   const approvedBudgetMonthlyCents = input.economics?.adBudgetMonthlyCents ?? null;
-  const approvedBudgetReached = atApprovedBudget(accountBudgetMonthlyCents, approvedBudgetMonthlyCents);
+  // R207: the budget guard's ceiling. Layer 1 = approved x (1 + pct/100), pct
+  // clamped to 20. Layer 2 (automatic) lifts it to the client's own hard max,
+  // or to no ceiling when none is set (per-change caps still apply). The client
+  // ceiling binds both layers. With no approved budget recorded nothing lifts.
+  const hasApproved = approvedBudgetMonthlyCents != null && approvedBudgetMonthlyCents > 0;
+  const rawPct = input.economics?.budgetRaiseConsentCapPct ?? null;
+  const layer1Pct = hasApproved && rawPct != null && rawPct > 0 ? Math.min(20, rawPct) : 0;
+  const layer1CeilingCents = hasApproved ? Math.round((approvedBudgetMonthlyCents as number) * (1 + layer1Pct / 100)) : null;
+  const layer2On = hasApproved && input.economics?.budgetRaiseAuto === true;
+  const hardMaxCents = (input.economics?.budgetRaiseClientCeilingCents ?? 0) > 0 ? (input.economics?.budgetRaiseClientCeilingCents as number) : null;
+  const rawCeiling = layer2On ? Infinity : layer1CeilingCents;
+  const budgetCeilingMonthlyCents: number | null = rawCeiling == null ? null
+    : Math.min(rawCeiling, hardMaxCents ?? Infinity) === Infinity ? null
+    : Math.min(rawCeiling, hardMaxCents ?? Infinity);
+  const approvedBudgetReached = hasApproved && layer2On && budgetCeilingMonthlyCents == null
+    ? false : atApprovedBudget(accountBudgetMonthlyCents, budgetCeilingMonthlyCents);
   /** Printed under every figure that leaned on a target, and under every one
    *  that could not lean on one. A missing target is named, never passed over. */
   const targetLines = targets.length
@@ -1805,7 +1830,26 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       // Meta proposal steps 20%; every other platform keeps its +25%.
       const isMeta = input.platform === "meta";
       const stepPct = isMeta ? 20 : 25;
-      const newDailyUsd = Math.round((c.dailyBudgetMicros / 1_000_000) * (1 + stepPct / 100) * 100) / 100;
+      let newDailyUsd = Math.round((c.dailyBudgetMicros / 1_000_000) * (1 + stepPct / 100) * 100) / 100;
+      // R207: the step may not take the account's month above the ceiling
+      // (approved + the cap the client agreed to). Clamp it; a clamp that
+      // leaves nothing to add routes the row to the client as above.
+      const currentDailyUsd = c.dailyBudgetMicros / 1_000_000;
+      let consentClampedOut = false;
+      let accountMonthlyAfterCents = accountBudgetMonthlyCents + Math.round((newDailyUsd - currentDailyUsd) * 100 * BUDGET_DAYS_PER_MONTH);
+      if (hasApproved && budgetCeilingMonthlyCents != null && accountMonthlyAfterCents > budgetCeilingMonthlyCents
+          && (layer1Pct > 0 || layer2On)) {
+        const room = budgetCeilingMonthlyCents - accountBudgetMonthlyCents;
+        const clamped = Math.floor((currentDailyUsd + room / 100 / BUDGET_DAYS_PER_MONTH) * 100) / 100;
+        if (room <= 0 || clamped <= currentDailyUsd) consentClampedOut = true;
+        else {
+          newDailyUsd = clamped;
+          accountMonthlyAfterCents = accountBudgetMonthlyCents + Math.round((newDailyUsd - currentDailyUsd) * 100 * BUDGET_DAYS_PER_MONTH);
+        }
+      }
+      const aboveApproved = hasApproved && !consentClampedOut && accountMonthlyAfterCents > (approvedBudgetMonthlyCents as number);
+      const reliesOnAutoConsent = aboveApproved && layer2On && accountMonthlyAfterCents > (layer1Pct > 0 ? (layer1CeilingCents as number) : (approvedBudgetMonthlyCents as number));
+      const reliesOnConsent = aboveApproved && layer1Pct > 0 && !reliesOnAutoConsent;
 
       // ── What the extra budget is actually worth ──────────────────────────
       // Until this version the impact on a budget-capped campaign WAS the
@@ -1846,7 +1890,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       // budget, then Ask the client) and this row is marked for it instead of
       // standing as a separate thing to approve. Nothing is dropped: the row
       // stays, carries `atApprovedBudget`, and feeds that card.
-      const routedToClient = approvedBudgetReached === true && converting && !overTarget && biddingAllowsBudget;
+      const routedToClient = (approvedBudgetReached === true || consentClampedOut) && converting && !overTarget && biddingAllowsBudget;
       if (routedToClient) {
         accounting.budgetRoutedToClient.push({
           campaignName: c.name, accountMonthlyCents: accountBudgetMonthlyCents,
@@ -1923,12 +1967,24 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
             ...(routedToClient
               ? { atApprovedBudget: 1, approvedBudgetMonthlyCents: approvedBudgetMonthlyCents as number, accountBudgetMonthlyCents }
               : {}),
+            // R207: a proposal that takes the account above the approved
+            // budget relies on the client's standing consent. The apply job
+            // re-checks it against `accountMonthlyAfterCents`.
+            ...(propose && approvedBudgetMonthlyCents != null
+              ? { accountMonthlyAfterCents, approvedBudgetMonthlyCents, ...(reliesOnConsent ? { reliesOnConsent: 1, consentCapPct: layer1Pct } : {}), ...(reliesOnAutoConsent ? { reliesOnAutoConsent: 1 } : {}) }
+              : {}),
           },
           ...win,
           lines: [
             `${usd(c.costMicros)} spent · ${c.clicks} clicks · ${c.conversions.toFixed(1)} conversions (30 days)`,
             `Impression share ${pct(c.impressionShare ?? 0)} · lost to budget ${pct(budgetLost)}`,
             `Daily budget ${usd(c.dailyBudgetMicros)}`,
+            ...(reliesOnConsent
+              ? [`This raise takes the account to about ${usd(accountMonthlyAfterCents * 10_000)} a month, above the ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} approved. It relies on the client's standing consent to raise spend by up to ${layer1Pct}% (ceiling ${usd((layer1CeilingCents ?? 0) * 10_000)}).`]
+              : []),
+            ...(reliesOnAutoConsent
+              ? [`This raise takes the account to about ${usd(accountMonthlyAfterCents * 10_000)} a month, above the ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} approved and past the standing-consent ceiling. It relies on the client's automatic-raise consent${hardMaxCents != null ? `, up to their own maximum of ${usd(hardMaxCents * 10_000)} a month` : ""}.`]
+              : []),
             ...(routedToClient
               ? [`Account budgets add up to about ${usd(accountBudgetMonthlyCents * 10_000)} a month against ${usd((approvedBudgetMonthlyCents ?? 0) * 10_000)} a month approved by the client. Reaching the approved figure is read as ${Math.round(APPROVED_BUDGET_REACHED_SHARE * 100)}% of it, and that share is ours.`]
               : approvedBudgetMonthlyCents == null
