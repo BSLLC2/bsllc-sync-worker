@@ -1,0 +1,63 @@
+name: BS LLC ads: closed deals and calls (daily)
+
+# R213. BS LLC's own Google Ads (owner sign-off 2026-12-22). Two steps:
+#   1. Closed deals with an ad click id inside 90 days go to the secondary "Closed deal (offline)" action, through the
+#      same job and Data Manager path as every offline upload (src/upload-offline-conversions.ts).
+#   2. Google's call log is read for staff to match to CRM contacts (src/read-ad-calls.ts).
+# VALIDATE ONLY until the repository variable CRM_DEALS_MODE is set to "send". The conversion action is found by its
+# name (variable CRM_DEALS_ACTION, default "Closed deal (offline)"); if it does not exist the run says so and stops.
+on:
+  schedule:
+    - cron: "40 8 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: upload-offline-conversions
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Closed deals to Google Ads
+        id: deals
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GOOGLE_ADS_CLIENT_ID: ${{ secrets.GOOGLE_ADS_CLIENT_ID }}
+          GOOGLE_ADS_CLIENT_SECRET: ${{ secrets.GOOGLE_ADS_CLIENT_SECRET }}
+          GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
+          GOOGLE_ADS_REFRESH_TOKEN: ${{ secrets.GOOGLE_ADS_REFRESH_TOKEN }}
+          GOOGLE_ADS_LOGIN_CUSTOMER_ID: ${{ secrets.GOOGLE_ADS_LOGIN_CUSTOMER_ID || '2141712409' }}
+          DATA_MANAGER_REFRESH_TOKEN: ${{ secrets.DATA_MANAGER_REFRESH_TOKEN }}
+          OFFLINE_UPLOAD_CLIENTS: ${{ vars.OFFLINE_UPLOAD_CLIENTS }}
+          CRM_DEALS_ACTION: ${{ vars.CRM_DEALS_ACTION }}
+          CRM_DEALS_MODE: ${{ vars.CRM_DEALS_MODE }}
+        run: |
+          MODE=validate
+          [ "$CRM_DEALS_MODE" = "send" ] && MODE=send
+          set -o pipefail
+          npm run upload-offline-conversions -- --source=crm_deals --mode=$MODE 2>&1 | tee run.log
+      - name: Calls from Google Ads
+        if: always()
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GOOGLE_ADS_CLIENT_ID: ${{ secrets.GOOGLE_ADS_CLIENT_ID }}
+          GOOGLE_ADS_CLIENT_SECRET: ${{ secrets.GOOGLE_ADS_CLIENT_SECRET }}
+          GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
+          GOOGLE_ADS_REFRESH_TOKEN: ${{ secrets.GOOGLE_ADS_REFRESH_TOKEN }}
+          GOOGLE_ADS_LOGIN_CUSTOMER_ID: ${{ secrets.GOOGLE_ADS_LOGIN_CUSTOMER_ID || '2141712409' }}
+        run: |
+          set -o pipefail
+          npm run read-ad-calls 2>&1 | tee -a run.log
+      - name: Heartbeat
+        if: always()
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run heartbeat -- --job=crm_deals_upload --status=${{ job.status }} --note="${{ steps.deals.outputs.summary }}" --log=run.log

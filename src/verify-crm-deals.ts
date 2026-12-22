@@ -1,3 +1,5 @@
+import { crmDailyList, runDaily } from "./ads/crm-deals-daily.js";
+import { toAdCall } from "./ads/call-view.js";
 import { planCrmDeals, isMarketingLead, dealKey, type DealFact } from "./ads/crm-deals.js";
 import { runClient, type Db } from "./ads/offline-upload-run.js";
 import { parseAllowList } from "./ads/offline-upload.js";
@@ -91,6 +93,20 @@ f = fake({ deals: "fail" }); o = await runClient("bs-llc-internal", entry, "dry"
 check("a failed read of the CRM stops the run, never reads as no deals", o.status === "stopped" && /could not be read/.test(o.stop ?? ""));
 f = fake({ deals: [] }); o = await runClient("bs-llc-internal", entry, "validate", f.deps);
 check("no deals: nothing sent, no Google call", o.ready === 0 && f.bodies.length === 0);
+
+console.log("3b. the daily run (R213)");
+check("daily list: BS LLC's CRM only, never a sheet client; the action name is config", JSON.stringify(crmDailyList({ "diesel-power-group": { action: "Sale" } }, "")) === JSON.stringify({ "bs-llc-internal": { action: "Closed deal (offline)", source: "crm_deals" } }) && crmDailyList({}, "Other name")["bs-llc-internal"]!.action === "Other name");
+f = fake(); o = await runClient("diesel-power-group", entry, "dry", f.deps);
+check("BS LLC's deals are sent for no other client", o.status === "stopped");
+f = fake(); o = await runDaily(entry, "validate", f.deps);
+check("daily validate: click id only, no contact details, nothing recorded", o.status === "validated" && f.bodies.length === 1 && f.bodies[0].validateOnly === true && !f.bodies[0].events[0].userData && f.recorded.length === 0);
+f = fake(); o = await runDaily(entry, "send", f.deps);
+check("daily send: checks first, then sends once", o.status === "sent" && f.bodies.length === 2 && f.bodies[0].validateOnly === true && f.bodies[1].validateOnly === false && f.recorded.length === 1);
+f = fake({ deals: [{ id: "d3", amount_cents: 500000, closed: "2026-12-11", gclid: null, gbraid: null, wbraid: null, click_on: null, first_touch_url: "https://bsllc.biz/", original_source: null, email: "x@example.com", phone: null }] }); o = await runDaily(entry, "send", f.deps);
+check("daily: a deal with no click id is not sent", o.ready === 0 && f.bodies.length === 0 && f.recorded.length === 0);
+const sentAlready = fake({ sent: true }); o = await runDaily(entry, "send", sentAlready.deps);
+check("daily: a retry never sends the same deal twice", sentAlready.bodies.length === 0);
+check("call_view row: kept by resource name; a row without one is dropped; area code only", toAdCall({ call_view: { resource_name: "customers/1/callViews/a", start_call_date_time: "2026-12-22 10:00:00", call_duration_seconds: 75, call_status: 3, caller_area_code: "513" }, campaign: { name: "C" } })?.areaCode === "513" && toAdCall({ call_view: {} }) === null);
 
 console.log("4. the files");
 import { readFileSync } from "node:fs";
