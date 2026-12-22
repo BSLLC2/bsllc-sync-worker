@@ -34,7 +34,8 @@ export const dmBase = (): string => fake() ?? "https://datamanager.googleapis.co
 const tokenUrl = (): string => (fake() ? `${fake()}/token` : "https://oauth2.googleapis.com/token");
 
 export interface DmRow {
-  gclid: string; closed: string; valueDollars: number | null; transactionId: string;
+  /** At least one of gclid, gbraid, wbraid or userIdentifiers. A CRM deal with no usable click goes on hashed contact details alone. */
+  gclid?: string; gbraid?: string; wbraid?: string; closed: string; valueDollars: number | null; transactionId: string;
   /** Hashed phone and email (src/ads/user-identifiers.ts), only when the client's gate allows. Never logged or stored. */
   userIdentifiers?: readonly UserIdentifier[];
 }
@@ -65,7 +66,7 @@ export function buildIngestBody(dest: DmDestination, rows: readonly DmRow[], val
     events: rows.map((r) => ({
       eventTimestamp: eventTimestamp(r.closed),
       transactionId: r.transactionId,
-      adIdentifiers: { gclid: r.gclid },
+      ...(r.gclid || r.gbraid || r.wbraid ? { adIdentifiers: { ...(r.gclid ? { gclid: r.gclid } : r.gbraid ? { gbraid: r.gbraid } : { wbraid: r.wbraid }) } } : {}),
       eventSource: "OTHER",
       ...(r.valueDollars != null && r.valueDollars > 0 ? { conversionValue: r.valueDollars, currency: "USD" } : {}),
       ...(r.userIdentifiers?.length ? { userData: { userIdentifiers: r.userIdentifiers.map((i) => ({ ...i })) } } : {}),

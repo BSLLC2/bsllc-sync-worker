@@ -19,6 +19,7 @@
     "och-sheet-check": "tsx src/och-sheet-canary.ts",
     "verify-offline-upload": "tsx src/verify-offline-upload.ts",
     "verify-offline-upload-stats": "tsx src/verify-offline-upload-stats.ts",
+    "verify-crm-deals": "tsx src/verify-crm-deals.ts",
     "upload-offline-conversions": "tsx src/upload-offline-conversions.ts",
     "verify-data-manager": "tsx src/verify-data-manager.ts",
     "verify-enhanced-identifiers": "tsx src/verify-enhanced-identifiers.ts",

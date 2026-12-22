@@ -128,6 +128,8 @@ jobs:
         run: npm run verify-enhanced-identifiers
       - name: Sales-sheet upload, through the Data Manager only
         run: npm run verify-offline-upload
+      - name: CRM closed deals upload, validate first, counts only (R208)
+        run: npm run verify-crm-deals
       - name: The OCH upload says what it sent, counts only (handoff 146)
         run: npm run verify-offline-upload-stats
       - name: OCH sheet connection, end to end against a pretend Google
