@@ -38,6 +38,7 @@
  *
  * Pure except the store functions at the foot, which take a client.
  */
+import { bulkInsert } from "../bulk-insert.js";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { evidencedMetric } from "../metric-evidence.js";
@@ -177,13 +178,13 @@ export async function storeSearchTermDays(
   await c.query("BEGIN");
   try {
     await c.query(`DELETE FROM ads_search_term_days WHERE platform = $1 AND account_id = $2 AND day BETWEEN $3 AND $4`, [PLATFORM, accountId, window.start, window.end]);
-    for (const r of rows) {
-      await c.query(
-        `INSERT INTO ads_search_term_days (id, client_id, platform, account_id, campaign_id, campaign_name, ad_group_id, ad_group_name, term, matched_keyword, match_type, day, impressions, clicks, cost_micros, conversions, conversions_value, impression_share, term_status, synced_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NULL,$18, now())`,
-        [randomUUID(), clientId, PLATFORM, accountId, r.campaignId, r.campaignName, r.adGroupId, r.adGroupName, r.term, r.matchedKeyword, r.matchType, r.date, r.impressions, r.clicks, r.costMicros, r.conversions, r.conversionsValue, r.termStatus],
-      );
-    }
+    await bulkInsert(c, {
+      table: "ads_search_term_days",
+      columns: ["id", "client_id", "platform", "account_id", "campaign_id", "campaign_name", "ad_group_id", "ad_group_name", "term", "matched_keyword",
+        "match_type", "day", "impressions", "clicks", "cost_micros", "conversions", "conversions_value", "impression_share", "term_status"],
+      nowColumns: ["synced_at"],
+    }, rows.map((r) => [randomUUID(), clientId, PLATFORM, accountId, r.campaignId, r.campaignName, r.adGroupId, r.adGroupName, r.term, r.matchedKeyword,
+      r.matchType, r.date, r.impressions, r.clicks, r.costMicros, r.conversions, r.conversionsValue, null, r.termStatus]));
     await c.query(`DELETE FROM ads_search_term_days WHERE platform = $1 AND account_id = $2 AND day < $3`, [PLATFORM, accountId, addDays(window.end, -RETAIN_DAYS)]);
     await c.query(
       `INSERT INTO ads_search_term_scans (id, client_id, platform, account_id, covered_from, covered_to, last_scan_at, ok, rows_read, note)

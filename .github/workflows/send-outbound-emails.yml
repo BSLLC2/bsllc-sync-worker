@@ -5,8 +5,7 @@ name: Send outbound emails (queue)
 # gmail.send scope on that delegation. Runs every 10 min + on demand. No-op
 # when the queue is empty.
 on:
-  schedule:
-    - cron: "*/10 * * * *"
+  # The schedule lives in queues.yml (R186). This file runs the one queue by hand.
   workflow_dispatch:
     inputs:
       dry_run:
@@ -15,7 +14,7 @@ on:
         default: "false"
 
 concurrency:
-  group: send-outbound-emails
+  group: queues
   cancel-in-progress: false
 
 jobs:

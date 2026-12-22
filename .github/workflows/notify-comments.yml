@@ -4,8 +4,7 @@ name: Notify client comments (Slack)
 # schedule (every 10 min) and can be dispatched manually. Needs the repo secret
 # SLACK_WEBHOOK_URL (a Slack Incoming Webhook). No-op if that secret is unset.
 on:
-  schedule:
-    - cron: "*/10 * * * *"
+  # The schedule lives in queues.yml (R186). This file runs the one queue by hand.
   workflow_dispatch:
     inputs:
       test_post:
@@ -14,7 +13,7 @@ on:
         default: false
 
 concurrency:
-  group: notify-comments
+  group: queues
   cancel-in-progress: false
 
 jobs:

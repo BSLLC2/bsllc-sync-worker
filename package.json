@@ -222,6 +222,7 @@
     "verify-gaql-fields": "tsx src/verify-gaql-fields.ts",
     "ads-search-term-days": "tsx src/ads-search-term-days.ts",
     "read-wp-changes": "tsx src/read-wp-changes.ts",
+    "verify-bulk-insert": "tsx src/verify-bulk-insert.ts",
     "verify-term-days-wp": "tsx src/verify-term-days-wp.ts",
     "ads-findings": "tsx src/ads-findings-run.ts",
     "ads-apply-approved": "tsx src/ads-apply-approved.ts",

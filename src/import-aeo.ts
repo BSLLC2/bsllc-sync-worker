@@ -1,4 +1,5 @@
 #!/usr/bin/env tsx
+import { mapLimit } from "./map-limit.js";
 import "dotenv/config";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
@@ -90,11 +91,14 @@ async function main() {
       const perPrompt: AeoResult[][] = [];
       const checkedAt = new Date();
       const toStore: Array<{ promptId: string; prompt: string; r: AeoResult }> = [];
-      for (const { id: promptId, prompt } of prompts) {
-        const results = await Promise.all(providers.map((p) => aeoCheck(creds, p, prompt, brand, domain)));
+      // Five questions at a time (R186): each engine call is a long wait, and one
+      // question at a time billed that wait end to end.
+      const answered = await mapLimit(prompts, 5, async ({ prompt }) => Promise.all(providers.map((p) => aeoCheck(creds, p, prompt, brand, domain))));
+      answered.forEach((results, i) => {
+        const { id: promptId, prompt } = prompts[i]!;
         perPrompt.push(results);
         for (const r of results) toStore.push({ promptId, prompt, r });
-      }
+      });
       const sum = summarizeAeo(providers, perPrompt);
       const { errors, calls, mentionedPrompts, citedPrompts } = sum;
 

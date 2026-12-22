@@ -5,6 +5,7 @@
  * and a pretend Google, including the dry run, which must make no write at all.
  * One client's failure never stops the others.
  */
+import { mapLimit } from "../map-limit.js";
 import { safeMessage } from "../page-behaviour/http.js";
 import { configKey, sanitiseConfig, withSiteDefault } from "./config.js";
 import { readClientReport, type Deps } from "./run.js";
@@ -54,14 +55,22 @@ export async function processClients(opts: {
   now?: () => Date;
 }): Promise<PipelineResult> {
   const res: PipelineResult = { attempted: 0, answered: 0, withoutProperty: 0, casualties: [], lines: [], summary: "", allFailed: false };
-  for (const client of opts.clients) {
+  // Each client is its own property with its own quota, so they are read side by side (R186);
+  // inside one property the calls stay one at a time. Writes stay one at a time, in order.
+  const reads = await mapLimit(opts.clients, 4, async (client) => {
     // No typed hostname list: the client's recorded site is the default. A typed list wins.
     const config = withSiteDefault(sanitiseConfig(opts.settings.get(configKey(client.id))), client.site);
-    let result: ClientReportResult;
     try {
-      result = await readClientReport({ id: client.id, name: client.name, ga4Property: client.property }, config, opts.deps);
+      return { result: await readClientReport({ id: client.id, name: client.name, ga4Property: client.property }, config, opts.deps), why: null };
     } catch (e) {
-      res.casualties.push(`${client.name}: could not be read (${safeMessage(e)})`);
+      return { result: null, why: safeMessage(e) };
+    }
+  });
+  for (let i = 0; i < opts.clients.length; i++) {
+    const client = opts.clients[i]!;
+    const { result, why } = reads[i]!;
+    if (!result) {
+      res.casualties.push(`${client.name}: could not be read (${why})`);
       res.attempted += 1;
       continue;
     }

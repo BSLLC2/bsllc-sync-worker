@@ -1,4 +1,5 @@
 #!/usr/bin/env tsx
+import { bulkInsert } from "./bulk-insert.js";
 import "dotenv/config";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
@@ -191,14 +192,14 @@ async function main() {
     }
 
     const customers = await qbo.getCustomers();
-    for (const cust of customers) {
-      await c.query(
-        `INSERT INTO qbo_customers (id, name, fully_qualified_name, parent_id, synced_at) VALUES ($1, $2, $3, $4, now())
-         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, fully_qualified_name = EXCLUDED.fully_qualified_name,
-           parent_id = EXCLUDED.parent_id, synced_at = now()`,
-        [cust.id, cust.name, cust.fullyQualifiedName, cust.parentId],
-      );
-    }
+    await bulkInsert(c, {
+      table: "qbo_customers",
+      columns: ["id", "name", "fully_qualified_name", "parent_id"],
+      nowColumns: ["synced_at"],
+      key: ["id"],
+      onConflict: `ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, fully_qualified_name = EXCLUDED.fully_qualified_name,
+        parent_id = EXCLUDED.parent_id, synced_at = now()`,
+    }, customers.map((cust) => [cust.id, cust.name, cust.fullyQualifiedName, cust.parentId]));
     console.log(`  ✓ ${customers.length} customer(s)`);
 
     const invoices = await qbo.getInvoices();
@@ -209,40 +210,38 @@ async function main() {
     // known. The read that succeeds and is still SHORT is a different failure
     // and is caught by QuickBooks' own count, not by this flag.
     const invoiceFetchCompleted = true;
-    let lineCount = 0;
-    for (const inv of invoices) {
-      await c.query(
-        `INSERT INTO qbo_invoices (id, customer_id, customer_name, doc_number, txn_date, due_date, total_cents, balance_cents, invoice_link, email_status, synced_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
-         ON CONFLICT (id) DO UPDATE SET customer_id = EXCLUDED.customer_id, customer_name = EXCLUDED.customer_name,
-           doc_number = EXCLUDED.doc_number, txn_date = EXCLUDED.txn_date, due_date = EXCLUDED.due_date,
-           total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, invoice_link = EXCLUDED.invoice_link, email_status = EXCLUDED.email_status, synced_at = now(),
-           -- An invoice QuickBooks is returning again is not a closed one. The
-           -- mark ends itself here rather than needing anybody to clear it,
-           -- the same way the app's own staging flags do.
-           sync_closed_at = NULL, sync_closed_reason = NULL, sync_closed_balance_cents = NULL`,
-        [inv.id, inv.customerId, inv.customerName, inv.docNumber, inv.txnDate, inv.dueDate, toCents(inv.totalAmt), toCents(inv.balance), inv.invoiceLink, inv.emailStatus],
-      );
-      // R163: the invoice's lines, replaced whole in one transaction so a
-      // reader never sees half an old set and half a new one.
-      await c.query("BEGIN");
-      try {
-        await c.query(`DELETE FROM qbo_invoice_lines WHERE invoice_id = $1`, [inv.id]);
-        for (const l of inv.lines) {
-          await c.query(
-            `INSERT INTO qbo_invoice_lines (invoice_id, line_num, item_id, item_name, description, qty, amount_cents, synced_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now())
-             ON CONFLICT (invoice_id, line_num) DO UPDATE SET item_id = EXCLUDED.item_id, item_name = EXCLUDED.item_name,
-               description = EXCLUDED.description, qty = EXCLUDED.qty, amount_cents = EXCLUDED.amount_cents, synced_at = now()`,
-            [inv.id, l.lineNum, l.itemId, l.itemName, l.description, l.qty, l.amountCents],
-          );
-          lineCount++;
-        }
-        await c.query("COMMIT");
-      } catch (e) {
-        await c.query("ROLLBACK");
-        throw e;
-      }
+    await bulkInsert(c, {
+      table: "qbo_invoices",
+      columns: ["id", "customer_id", "customer_name", "doc_number", "txn_date", "due_date", "total_cents", "balance_cents", "invoice_link", "email_status"],
+      nowColumns: ["synced_at"],
+      key: ["id"],
+      // An invoice QuickBooks is returning again is not a closed one. The mark
+      // ends itself here rather than needing anybody to clear it, the same way
+      // the app's own staging flags do.
+      onConflict: `ON CONFLICT (id) DO UPDATE SET customer_id = EXCLUDED.customer_id, customer_name = EXCLUDED.customer_name,
+        doc_number = EXCLUDED.doc_number, txn_date = EXCLUDED.txn_date, due_date = EXCLUDED.due_date,
+        total_cents = EXCLUDED.total_cents, balance_cents = EXCLUDED.balance_cents, invoice_link = EXCLUDED.invoice_link, email_status = EXCLUDED.email_status, synced_at = now(),
+        sync_closed_at = NULL, sync_closed_reason = NULL, sync_closed_balance_cents = NULL`,
+    }, invoices.map((inv) => [inv.id, inv.customerId, inv.customerName, inv.docNumber, inv.txnDate, inv.dueDate, toCents(inv.totalAmt), toCents(inv.balance), inv.invoiceLink, inv.emailStatus]));
+    // R163: the invoices' lines, replaced whole in one transaction so a reader
+    // never sees half an old set and half a new one.
+    const lines = invoices.flatMap((inv) => inv.lines.map((l) => [inv.id, l.lineNum, l.itemId, l.itemName, l.description, l.qty, l.amountCents]));
+    const lineCount = lines.length;
+    await c.query("BEGIN");
+    try {
+      await c.query(`DELETE FROM qbo_invoice_lines WHERE invoice_id = ANY($1::text[])`, [invoices.map((i) => i.id)]);
+      await bulkInsert(c, {
+        table: "qbo_invoice_lines",
+        columns: ["invoice_id", "line_num", "item_id", "item_name", "description", "qty", "amount_cents"],
+        nowColumns: ["synced_at"],
+        key: ["invoice_id", "line_num"],
+        onConflict: `ON CONFLICT (invoice_id, line_num) DO UPDATE SET item_id = EXCLUDED.item_id, item_name = EXCLUDED.item_name,
+          description = EXCLUDED.description, qty = EXCLUDED.qty, amount_cents = EXCLUDED.amount_cents, synced_at = now()`,
+      }, lines);
+      await c.query("COMMIT");
+    } catch (e) {
+      await c.query("ROLLBACK");
+      throw e;
     }
     console.log(`  ✓ ${invoices.length} invoice(s), ${lineCount} item line(s)`);
 
@@ -306,30 +305,28 @@ async function main() {
     reconcileSummary = plan.summary;
 
     const payments = await qbo.getPayments();
-    for (const p of payments) {
-      await c.query(
-        `INSERT INTO qbo_payments (payment_id, invoice_id, customer_id, txn_date, amount_cents, synced_at)
-         VALUES ($1, $2, $3, $4, $5, now())
-         ON CONFLICT (payment_id, invoice_id) DO UPDATE SET customer_id = EXCLUDED.customer_id, txn_date = EXCLUDED.txn_date,
-           amount_cents = EXCLUDED.amount_cents, synced_at = now()`,
-        [p.paymentId, p.invoiceId, p.customerId, p.txnDate, toCents(p.amount)],
-      );
-    }
+    await bulkInsert(c, {
+      table: "qbo_payments",
+      columns: ["payment_id", "invoice_id", "customer_id", "txn_date", "amount_cents"],
+      nowColumns: ["synced_at"],
+      key: ["payment_id", "invoice_id"],
+      onConflict: `ON CONFLICT (payment_id, invoice_id) DO UPDATE SET customer_id = EXCLUDED.customer_id, txn_date = EXCLUDED.txn_date,
+        amount_cents = EXCLUDED.amount_cents, synced_at = now()`,
+    }, payments.map((p) => [p.paymentId, p.invoiceId, p.customerId, p.txnDate, toCents(p.amount)]));
     console.log(`  ✓ ${payments.length} payment-to-invoice application(s)`);
 
     // R128: unmatched payments. Rows are touched only after a full, successful read, so a failed read leaves the
     // last stored rows; a payment QuickBooks no longer reports as unapplied is set to 0 (never deleted).
     try {
       const unapplied = await qbo.getUnappliedPayments();
-      for (const u of unapplied) {
-        await c.query(
-          `INSERT INTO qbo_unapplied_payments (payment_id, customer_id, customer_name, txn_date, unapplied_cents, synced_at)
-           VALUES ($1, $2, $3, $4, $5, now())
-           ON CONFLICT (payment_id) DO UPDATE SET customer_id = EXCLUDED.customer_id, customer_name = EXCLUDED.customer_name,
-             txn_date = EXCLUDED.txn_date, unapplied_cents = EXCLUDED.unapplied_cents, synced_at = now()`,
-          [u.paymentId, u.customerId, u.customerName, u.txnDate, toCents(u.unapplied)],
-        );
-      }
+      await bulkInsert(c, {
+        table: "qbo_unapplied_payments",
+        columns: ["payment_id", "customer_id", "customer_name", "txn_date", "unapplied_cents"],
+        nowColumns: ["synced_at"],
+        key: ["payment_id"],
+        onConflict: `ON CONFLICT (payment_id) DO UPDATE SET customer_id = EXCLUDED.customer_id, customer_name = EXCLUDED.customer_name,
+          txn_date = EXCLUDED.txn_date, unapplied_cents = EXCLUDED.unapplied_cents, synced_at = now()`,
+      }, unapplied.map((u) => [u.paymentId, u.customerId, u.customerName, u.txnDate, toCents(u.unapplied)]));
       await c.query(`UPDATE qbo_unapplied_payments SET unapplied_cents = 0, synced_at = now() WHERE NOT (payment_id = ANY($1::text[]))`, [unapplied.map((u) => u.paymentId)]);
       console.log(`  ✓ ${unapplied.length} payment(s) not matched to an invoice`);
     } catch (e) {
