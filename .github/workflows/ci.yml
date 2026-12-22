@@ -32,6 +32,8 @@ jobs:
         run: npm run verify-ads-findings
       - name: R207 measurement integrity
         run: npm run verify-r207-measurement
+      - name: Exact negatives operation
+        run: npm run verify-exact-negatives
       - name: R210 ads autonomy recheck
         run: npm run verify:ads-autonomy
       - name: Ads evidence-strength guard

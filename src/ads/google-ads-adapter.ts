@@ -273,6 +273,8 @@ export class GoogleAdsAdapter implements PlatformAdapter {
   ) {}
 
   private customerCache = new Map<string, any>();
+  /** A read handle for readers that are not part of `read` (R208 search terms). */
+  handle(accountId: string): Promise<any> { return this.customer(accountId); }
   private async customer(accountId: string): Promise<any> {
     const hit = this.customerCache.get(accountId);
     if (hit) return hit;
