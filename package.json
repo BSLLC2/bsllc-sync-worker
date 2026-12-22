@@ -188,6 +188,8 @@
     "incremental": "tsx src/index.ts --mode=incremental",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
+    "report-suspect-outcomes": "tsx src/report-suspect-outcomes.ts",
+    "verify-r207-measurement": "tsx src/verify-r207-measurement.ts",
     "set-task-category": "tsx src/set-task-category.ts",
     "set-client-status": "tsx src/set-client-status.ts",
     "set-client-modules": "tsx src/set-client-modules.ts",
