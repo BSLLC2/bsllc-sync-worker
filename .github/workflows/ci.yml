@@ -32,6 +32,8 @@ jobs:
         run: npm run verify-ads-findings
       - name: R207 measurement integrity
         run: npm run verify-r207-measurement
+      - name: R210 ads autonomy recheck
+        run: npm run verify:ads-autonomy
       - name: Ads evidence-strength guard
         run: npm run verify-ads-evidence-strength
       - name: Ads findings reflect what was done in the account

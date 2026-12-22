@@ -7,6 +7,7 @@ import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
 import { logEvent, protectedPatternsFor, adsWriteAuthorityFor } from "./ads/store.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
+import { applyRefusal } from "./ads/autonomy/store.js";
 import { matchedWindows } from "./ads/matched-windows.js";
 import { readApplyBaseline } from "./ads/apply-baseline.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
@@ -211,7 +212,18 @@ async function main() {
       }
       console.log(`   ✅ validated${v.serverValidated ? " by the platform" : " locally only (platform has no dry-run endpoint)"}`);
 
-      if (dryRun) { console.log(`   (dry run — not applied)`); return; }
+      // Stop switches bind every change; an automated approval is also
+      // re-checked. Read fresh each time it is called.
+      const recheck = () => applyRefusal(c, {
+        findingId: r.id, clientId: r.client_id, platform: r.platform, accountId,
+        approvedBy: r.approved_by, payload, evidenceJson: r.evidence_json, findingType: r.finding_type,
+      });
+
+      if (dryRun) {
+        console.log(`   autonomy check: ${(await recheck()) ?? "would pass"}`);
+        console.log(`   (dry run — not applied)`);
+        return;
+      }
 
       // 2. Before-metrics, taken BEFORE the mutate.
       // A failed read is "could not read", never a window of zeros: with no
@@ -238,6 +250,17 @@ async function main() {
 
       // 3 + 4. Apply, and insist on prior values.
       const protectedPatterns = await protectedPatternsFor(c, r.client_id);
+
+      // Last thing before the mutate, so a switch pressed a second ago counts.
+      const refusal = await recheck();
+      if (refusal) {
+        tally.blocked++;
+        console.log(`   ⛔ ${refusal}`);
+        await logEvent(c, r.id, "apply_failed", ACTOR, refusal, null);
+        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+        return;
+      }
+
       const out = r.platform === "google_ads"
         ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns)
         : await adapter.apply(payload.op, payload.body);
@@ -272,7 +295,7 @@ async function main() {
       { approved: tally.approved, applied: tally.applied, failed: tally.failed, blocked: tally.blocked, rollbacks: tally.rollbacks },
       dryRun
         ? `dry run — ${tally.approved} approved change(s) validated, nothing applied`
-        : `${tally.applied} applied, ${tally.failed} failed, ${tally.blocked} refused for want of client write authority`,
+        : `${tally.applied} applied, ${tally.failed} failed, ${tally.blocked} refused before any change`,
     ));
   } finally {
     await c.end();

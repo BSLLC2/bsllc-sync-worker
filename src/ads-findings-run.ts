@@ -16,6 +16,7 @@ import {
   outcomeFeedFactsFor, clientServicesFor, researchFactsFor, phoneDemandFor, seoTargetsFor,
 } from "./ads/store.js";
 import type { PlatformAdapter } from "./ads/platform.js";
+import { collectionOf, writeCollectionRun, type Collection } from "./ads/autonomy/collection.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import { planSeeds, seedSourceLine } from "./ads/keyword-sourcing.js";
 
@@ -71,6 +72,7 @@ async function auditOne(
   clientName: string,
   accountId: string,
   dryRun: boolean,
+  collected: (read: Parameters<typeof collectionOf>[0]["input"]) => Promise<void>,
 ): Promise<AuditedAccount> {
   const startedAt = new Date();
   const { start, end } = ninetyDayWindow();
@@ -79,6 +81,7 @@ async function auditOne(
   if (protectedPatterns.length) console.log(`  protected terms: ${protectedPatterns.join(", ")}`);
 
   const platformInput = await adapter.read({ accountId, windowStart: start, windowEnd: end, protectedPatterns });
+  await collected(platformInput);
   // Two keyword numbers, because they are two different lists and one of them
   // used to stand in for the other. `keywords` is what SPENT in the window, cut
   // at the top spenders; `existingKeywords` is what the account HOLDS, read
@@ -406,6 +409,7 @@ async function main() {
   const dryRun = argv.includes("--dry-run");
   const cfg = loadConfig();
   const runStartedAt = new Date();
+  const runId = process.env.GITHUB_RUN_ID || randomUUID();
 
   const api = new GoogleAdsApi({ client_id: cfg.clientId, client_secret: cfg.clientSecret, developer_token: cfg.developerToken });
   const google = new GoogleAdsAdapter(api, cfg);
@@ -451,8 +455,17 @@ async function main() {
         const accountId = platform === "google_ads" ? digitsOnly(t.accountId) : t.accountId;
         audited.add(skipKey(platform, t.clientId, accountId));
         const accountStart = new Date();
+        // One row per account attempted, whether or not the read worked.
+        let recorded = false;
+        const record = async (input: Parameters<typeof collectionOf>[0]["input"], error?: string) => {
+          if (dryRun || recorded) return;
+          recorded = true;
+          const read: Collection = collectionOf({ platform, credentialed, input, failedReads: input ? adapter.failedReads ?? new Set() : new Set(), error });
+          const failed = await writeCollectionRun(c, { runId, clientId: t.clientId, platform, accountId, startedAt: accountStart, ...read });
+          if (failed) console.log(`    ⚠ ${failed}`);
+        };
         try {
-          const r = await auditOne(c, adapter, platform, t.clientId, t.clientName, accountId, dryRun);
+          const r = await auditOne(c, adapter, platform, t.clientId, t.clientName, accountId, dryRun, record);
           accountsRead++;
           totalCreated += r.created; totalReopened += r.reopened;
           totalFindings += r.findings.length;
@@ -482,6 +495,7 @@ async function main() {
           // weekly run down for every other client.
           accountsFailed++;
           console.log(`  ⚠ ${t.clientName} [${accountId}] failed: ${e instanceof Error ? e.message : e}`);
+          await record(null, failureReason(e));
           if (!dryRun) {
             const failed = await writeRunRecord(c, {
               clientId: t.clientId, platform, accountId, startedAt: accountStart, scoped: Boolean(onlyClient),

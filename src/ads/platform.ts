@@ -106,6 +106,8 @@ export interface PlatformAdapter {
   capabilities(): PlatformCapabilities;
   /** Read-only evidence pull, normalized into the rules engine's input shape. */
   read(ctx: AdapterContext): Promise<AuditInput>;
+  /** What the last `read` could not run. */
+  readonly failedReads?: ReadonlySet<string>;
   /** Dry run. Must not change anything, on any code path. */
   validate(op: string, body: unknown): Promise<ValidationResult>;
   /** Apply. Must return prior values or refuse. */
