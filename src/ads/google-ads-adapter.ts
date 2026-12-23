@@ -18,6 +18,7 @@ import {
   applyChangeSet, rollbackChangeSet, openCustomer,
   type ChangeSet, type PriorValue,
 } from "../apply-ads-changes.js";
+import type { OpsFacts } from "./ops/common.js";
 import type {
   PlatformAdapter, PlatformCapabilities, AdapterContext, ValidationResult, ApplyResult, VerifyMetrics,
 } from "./platform.js";
@@ -244,6 +245,56 @@ async function safeQuery(customer: any, label: string, gaql: string, onLog?: (s:
     customer.onQueryFailed?.(label);
     return [];
   }
+}
+
+/** The shared-list and account-level negatives, folded onto the campaign's own.
+ *  Used by the audit and by the added operations just before a write. */
+export async function readNegativeRules(
+  customer: any, campaignRules: ReturnType<typeof shapeCampaignNegativeRules>, log: (m: string) => void,
+): Promise<NegativeRuleFacts> {
+  // THE TWO SOURCES THE PULL ABOVE NEVER SAW, both read-only GAQL, and both
+  // allowed to fail without costing the first. A negative on a shared list
+  // attached to a campaign, or on the account itself, blocks a query exactly
+  // as a campaign's own does; leaving them out meant a query the account
+  // already refuses was still recommended as a keyword. A failed read of
+  // either is NAMED on the result and never read as "nothing is blocked
+  // there" — it can only ever leave a blocked query listed, which is clutter.
+  const sharedAttachRows = await tryQuery(customer, "shared negative list attachments", `
+    SELECT campaign.id, shared_set.id, shared_set.name
+      FROM campaign_shared_set
+     WHERE shared_set.type = 'NEGATIVE_KEYWORDS'
+       AND campaign_shared_set.status = 'ENABLED'`, log);
+  const sharedCriterionRows = await tryQuery(customer, "shared negative list keywords", `
+    SELECT shared_set.id, shared_set.name,
+           shared_criterion.keyword.text, shared_criterion.keyword.match_type
+      FROM shared_criterion
+     WHERE shared_set.type = 'NEGATIVE_KEYWORDS'
+       AND shared_set.status = 'ENABLED'
+       AND shared_criterion.type = 'KEYWORD'`, log);
+  // Account-level negatives are a LIST attached to the account; the criterion
+  // itself has no keyword on it. Null = unread, [] = no list.
+  const accountListRows = await tryQuery(customer, "account-level negative list", `
+    SELECT customer_negative_criterion.negative_keyword_list.shared_set
+      FROM customer_negative_criterion
+     WHERE customer_negative_criterion.type = 'NEGATIVE_KEYWORD_LIST'`, log);
+  let accountLists: string[] | null = accountListRows && accountListRows
+    .map((r: any) => String(r.customer_negative_criterion?.negative_keyword_list?.shared_set ?? ""))
+    .filter((rn: string) => /^customers\/\d+\/sharedSets\/\d+$/.test(rn));
+  // A list row we cannot name is a list we did not read, never "no list".
+  if (accountLists && accountLists.length < accountListRows!.length) {
+    customer.onQueryFailed?.("account-level negative list");
+    accountLists = null;
+  }
+  const accountNegRows = accountLists == null ? null : accountLists.length === 0 ? [] : await tryQuery(customer, "account-level negative keywords", `
+    SELECT shared_criterion.keyword.text, shared_criterion.keyword.match_type
+      FROM shared_criterion
+     WHERE shared_criterion.type = 'KEYWORD'
+       AND shared_set.resource_name IN (${accountLists.map((rn) => `'${rn}'`).join(", ")})`, log);
+  return combineNegativeRules(
+    campaignRules,
+    shapeSharedNegativeRules(sharedAttachRows, sharedCriterionRows, matchType),
+    shapeAccountNegativeRules(accountNegRows, matchType),
+  );
 }
 
 /**
@@ -501,49 +552,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
     // from a phrase or a broad one (blocks every query holding the words).
     const campaignRules = shapeCampaignNegativeRules(negRows, matchType);
 
-    // THE TWO SOURCES THE PULL ABOVE NEVER SAW, both read-only GAQL, and both
-    // allowed to fail without costing the first. A negative on a shared list
-    // attached to a campaign, or on the account itself, blocks a query exactly
-    // as a campaign's own does; leaving them out meant a query the account
-    // already refuses was still recommended as a keyword. A failed read of
-    // either is NAMED on the result and never read as "nothing is blocked
-    // there" — it can only ever leave a blocked query listed, which is clutter.
-    const sharedAttachRows = await tryQuery(customer, "shared negative list attachments", `
-      SELECT campaign.id, shared_set.id, shared_set.name
-        FROM campaign_shared_set
-       WHERE shared_set.type = 'NEGATIVE_KEYWORDS'
-         AND campaign_shared_set.status = 'ENABLED'`, log);
-    const sharedCriterionRows = await tryQuery(customer, "shared negative list keywords", `
-      SELECT shared_set.id, shared_set.name,
-             shared_criterion.keyword.text, shared_criterion.keyword.match_type
-        FROM shared_criterion
-       WHERE shared_set.type = 'NEGATIVE_KEYWORDS'
-         AND shared_set.status = 'ENABLED'
-         AND shared_criterion.type = 'KEYWORD'`, log);
-    // Account-level negatives are a LIST attached to the account; the criterion
-    // itself has no keyword on it. Null = unread, [] = no list.
-    const accountListRows = await tryQuery(customer, "account-level negative list", `
-      SELECT customer_negative_criterion.negative_keyword_list.shared_set
-        FROM customer_negative_criterion
-       WHERE customer_negative_criterion.type = 'NEGATIVE_KEYWORD_LIST'`, log);
-    let accountLists: string[] | null = accountListRows && accountListRows
-      .map((r: any) => String(r.customer_negative_criterion?.negative_keyword_list?.shared_set ?? ""))
-      .filter((rn: string) => /^customers\/\d+\/sharedSets\/\d+$/.test(rn));
-    // A list row we cannot name is a list we did not read, never "no list".
-    if (accountLists && accountLists.length < accountListRows!.length) {
-      customer.onQueryFailed("account-level negative list");
-      accountLists = null;
-    }
-    const accountNegRows = accountLists == null ? null : accountLists.length === 0 ? [] : await tryQuery(customer, "account-level negative keywords", `
-      SELECT shared_criterion.keyword.text, shared_criterion.keyword.match_type
-        FROM shared_criterion
-       WHERE shared_criterion.type = 'KEYWORD'
-         AND shared_set.resource_name IN (${accountLists.map((rn) => `'${rn}'`).join(", ")})`, log);
-    const negativeRules: NegativeRuleFacts = combineNegativeRules(
-      campaignRules,
-      shapeSharedNegativeRules(sharedAttachRows, sharedCriterionRows, matchType),
-      shapeAccountNegativeRules(accountNegRows, matchType),
-    );
+    const negativeRules = await readNegativeRules(customer, campaignRules, log);
     if (negativeRules.unread.length) log(`    ⚠ could not read ${negativeRules.unread.join(" or ")} — a query one of them blocks can still be listed`);
 
     // The flat sets the waste rule and the growth reading stand on, with the
@@ -1042,11 +1051,12 @@ export class GoogleAdsAdapter implements PlatformAdapter {
     return cs;
   }
 
-  async validate(op: string, body: unknown): Promise<ValidationResult> {
+  /** `facts` are the client's records the added operations are checked against. */
+  async validate(op: string, body: unknown, protectedPatterns: string[] = [], facts: OpsFacts | null = null): Promise<ValidationResult> {
     if (!this.accountForOps) throw new Error("bindAccount() first.");
     const customer = await this.customer(this.accountForOps);
     try {
-      const out = await applyChangeSet(customer, this.accountForOps, this.changeSetFor(op, body), { apply: false, onLog: this.onLog });
+      const out = await applyChangeSet(customer, this.accountForOps, this.changeSetFor(op, body, protectedPatterns), { apply: false, onLog: this.onLog, facts });
       return { ok: true, serverValidated: true, message: out.log.join("\n") };
     } catch (e: any) {
       const msg = e?.errors?.map((x: any) => x.message).join("; ") || (e instanceof Error ? e.message : String(e));
@@ -1054,13 +1064,13 @@ export class GoogleAdsAdapter implements PlatformAdapter {
     }
   }
 
-  async apply(op: string, body: unknown, protectedPatterns: string[] = []): Promise<ApplyResult> {
+  async apply(op: string, body: unknown, protectedPatterns: string[] = [], facts: OpsFacts | null = null): Promise<ApplyResult> {
     if (!this.accountForOps) throw new Error("bindAccount() first.");
     const customer = await this.customer(this.accountForOps);
     try {
       const out = await applyChangeSet(
         customer, this.accountForOps, this.changeSetFor(op, body, protectedPatterns),
-        { apply: true, onLog: this.onLog },
+        { apply: true, onLog: this.onLog, facts },
       );
       // No prior values means nothing was actually changed, or something was
       // changed we cannot reverse. Either way, do not report success — the

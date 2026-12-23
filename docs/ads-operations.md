@@ -1,0 +1,46 @@
+# Added Google Ads operations
+
+Payload on a finding: `{ op, body: [...], plainEnglish, guard }`. `body` is an array. The permission key is `evidence.operation`, and the worker derives it from `op` (evidence cannot relabel it). Nothing here is approved by the worker: an automated approval still needs live mode, the permission, a fresh decision, a complete account read and no stop switch.
+
+Common to every op below: the client's records are required (the hand-run CLI refuses these ops); churned or unread client refuses; every item is checked before one atomic write; validate-only, apply, read-back, undo; one added op per change set; resource names must be on the account.
+
+| op | permission key | body item | undo (`rollback_json` kind) | finding types that carry it |
+|---|---|---|---|---|
+| `keywordBids` | `keyword_bid` | `resourceName, keyword, fromBidMicros, newBidMicros, reason, increasePermission?` | `keyword_bid`: prior own bid, or cleared so it uses the ad group's | `cpa_above_target` (lower), `rank_limited` (raise 15%) |
+| `entityStatus` | `entity_status` | `entity: keyword\|ad\|adGroup, resourceName, action: pause\|enable, fromStatus, label, reason` | `entity_status`: exact prior status | `dead_keyword` (pause) |
+| `addKeywords` | `add_keyword` | `campaignId, term, source: search_term\|keyword_gap\|search_console, adGroupResourceName?, dataDate?, reason` | `keywords_added`: removes the recorded criteria only | `converting_search_term`, `keyword_gap` |
+| `phraseNegatives` | `phrase_negative` | `campaignId, phrase, reason` | `negatives_added` | `phrase_negative_term` (new) |
+| `createRsa` | `create_rsa` | `adGroupResourceName, headlines[], descriptions[], finalUrl, reason` | `ads_created`: pauses the ad | `thin_ad_group`, `weak_ad_strength` |
+| `bidTargets` | `bid_target` | `campaignResourceName, campaignName, field: targetCpaMicros\|targetRoas, from, to, reason, loosenPermission?` | `bid_target`: prior figure | `cpa_above_target` (tighten 10%) |
+
+Undo leaves alone (and reports as manual) a bid, status or target that changed after we set it.
+
+## Permission marker (set by the app, never by the worker)
+`increasePermission` / `loosenPermission`: `{ grantedBy, grantedAt, upTo }`. Refused where `grantedBy` starts `automation:`, `grantedAt` is over 14 days old, or the value goes past `upTo` (micros for bids and target CPA, ratio for target ROAS). The findings run rewrites a proposed finding's payload, so the app must write the marker at approval.
+
+## Undo records (`rollback_json`)
+- `keyword_bid` now also holds `priorEffectiveMicros` and `permissionUsed`; `bid_target` holds `permissionUsed`; `ads_created` holds `created[]` (`headlines, descriptions, finalUrl`). Payload (`body`) shapes are unchanged.
+- An undo that skips or cannot confirm anything leaves the finding un-reverted and writes an `apply_failed` event starting "Undo not finished, a person has to do this by hand:"; it is not retried until asked again. Added keywords and ads a person has since changed are left.
+
+## Measuring 20%
+Against the tightest of today, 29 days ago, and the value before the first automated raise (or loosening) since a person last approved it (applied findings) or set it (change history). A raise made with a permission marker counts as a person's. An old value the history cannot give, or unreadable records, means no increase, marker or not. An inherited bid with any own-bid change in 29 days whose old value is absent is therefore not raised.
+
+## Budget raises at apply (R214)
+Google Ads: a raise applies while the month (spend so far plus committed, and the full-month run rate, both) stays under 120% of the approved monthly budget; 120% or more needs the client's automatic-raise consent on. Client maximum, withdrawn consent and anything unreadable refuse; the first of the month refuses (no finished day). Restated from the dashboard's `permission.ts`, not copied; the automatic-raise conditions are checked by the dashboard only. Other platforms keep the earlier consent check.
+
+## Undo and counting
+Only applied, verifying, won and lost findings count as already raised; one with no approver counts as automated. The newest budget row decides, and zero or empty refuses. Toward 120% only raises count, never netted against cuts. With unread change history, undo leaves added keywords, and any new ad that is the last one serving, to a person.
+
+## Guards
+- keywordBids: MANUAL_CPC or ENHANCED_CPC only; live bid must equal `fromBidMicros`; max 2x, 20 items. 20% or more needs the marker, measured against the lower of today's bid and the bid 29 days ago (change history). No history, no raise. Automation refuses a keyword or ad group bid a person changed in 29 days.
+- entityStatus: keyword pause refuses any lifetime conversion or tied lead; ad pause refuses the last enabled, approved ad; ad group pause refuses conversions or leads; only ad groups are enabled, and only where we recorded the pause AND change history shows the last status change was that API pause. So a pause older than 29 days is never reversed automatically.
+- addKeywords: exact, no bid, no budget; max 5 per account per run; protected, brand and competitor terms refused; must be a confirmed service or on `seo_targets`; no existing keyword; no negative on the campaign, ad group, shared list or account. `search_term` needs 2 conversions in 90 days. The other two need data under 30 days old, no live phrase or broad keyword already covering it, and one clearly fitting ad group.
+- phraseNegatives: refused where the phrase would block a search converted in 365 days, a lead-tied search (90 days), any keyword, the brand, a protected term, a confirmed service, or a competitor campaign's target. A single word needs 4 letters.
+- createRsa: see `src/ads/ops/ad-copy.ts`. 3-15 headlines of 30, 2-4 descriptions of 90, under 3 enabled RSAs in the group, final URL already used there and read as working by the page reader in the last 35 days; a group with pinned lines is refused. Healthcare always refused.
+- bidTargets: existing target on the campaign's own (not shared) strategy; any state but ENABLED or LIMITED (learning, multiple, misconfigured, unknown, unread) refuses; 20% or more looser needs the marker.
+
+## Not built
+No finding proposes pausing an ad or pausing/enabling an ad group (the op accepts them). No Meta or Microsoft. `fittingAdGroup` restates the app's `chooseAdGroup`; it is not mirrored, so the two can drift.
+
+## A model writer for ad copy (not wired)
+`AdCopyWriter.write` in `ad-copy.ts`; today `factsWriter` recombines the ad group's running lines with a matching service. A model writer needs: secret `ANTHROPIC_API_KEY` on the findings job, host `api.anthropic.com`, and would send the ad group name, its running headlines and descriptions and the confirmed service names. No search terms, leads or patient data. It is a new third-party call, so it needs the owner's sign-off. Its output goes through the same validator, which only passes wording already in the facts, so a model adds little unless that rule is relaxed for a person-approved path.

@@ -9,6 +9,7 @@ import { accountingLines } from "./ads/run-accounting.js";
 import { pairKey, unrecheckableTypes, NOT_AUDITED_PREFIX, type NotRechecked } from "./ads/sweep-plan.js";
 import { buildRunSummary, failureReason, type AdsRunSummary, type ClosedRecord, type RunOutcome } from "./ads/run-summary.js";
 import { refineNarrative } from "./ads/narrative.js";
+import { attachOpFindings, PHRASE_FINDING_TYPE } from "./ads/ops/detect.js";
 import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
 import {
@@ -255,7 +256,25 @@ async function auditOne(
       console.log(`  exact negatives: ${exactUnread}`);
     }
   }
-  const findings = [...refined.findings, ...exactFindings];
+  // The findings that carry a payload for the added operations (docs/ads-operations.md).
+  let opFindings: DerivedFinding[] = [];
+  let opUnread = new Map<string, string>();
+  if (platform === "google_ads" && platformInput.campaigns.length > 0) {
+    try {
+      const ops = await attachOpFindings({
+        c, customer: await (adapter as GoogleAdsAdapter).handle(accountId), clientId, accountId,
+        input, findings: refined.findings, accounting,
+      });
+      opFindings = ops.added;
+      opUnread = ops.unreadTypes;
+      for (const l of ops.log) console.log(`  ${l}`);
+    } catch (e) {
+      const why = `could not read: ${e instanceof Error ? e.message : e}`;
+      opUnread = new Map([[PHRASE_FINDING_TYPE, why], ["keyword_gap", why]]);
+      console.log(`  ads operations: ${why}`);
+    }
+  }
+  const findings = [...refined.findings, ...exactFindings, ...opFindings];
   console.log(`  rules v${ADS_RULESET_VERSION} produced ${findings.length} finding(s) · narrative engine: ${engine}`);
 
   const present = new Set<string>();
@@ -314,6 +333,7 @@ async function auditOne(
       searchTermsTruncated: platformInput.searchTermsTruncated,
     });
     if (exactUnread) unrecheckable.set(EXACT_NEGATIVE_TYPE, exactUnread);
+    for (const [type, why] of opUnread) unrecheckable.set(type, why);
     const swept = await sweepResolved(c, clientId, platform, accountId, present, ACTOR, { currentRuleset: ADS_RULESET_VERSION, unrecheckable });
     closed.push(...swept.closed);
     notRechecked = swept.notRechecked;

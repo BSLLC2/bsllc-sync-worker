@@ -18,6 +18,16 @@ export interface ChangeToCheck {
   findingType?: string | null;
 }
 
+/** Payload op -> the permission it needs. */
+export const ADDED_OPERATION_KEYS: Record<string, string> = {
+  keywordBids: "keyword_bid",
+  entityStatus: "entity_status",
+  bidTargets: "bid_target",
+  createRsa: "create_rsa",
+  phraseNegatives: "phrase_negative",
+  addKeywords: "add_keyword",
+};
+
 /** Which registered operation a change is. Anything not plainly one of them is
  *  'unregistered', which no automation permission covers. */
 export function operationKey(
@@ -28,6 +38,11 @@ export function operationKey(
   const allExact = items.every((i) => i?.matchType == null || String(i.matchType).toUpperCase() === "EXACT");
   let named: unknown;
   try { named = evidenceJson ? JSON.parse(evidenceJson)?.operation : null; } catch { named = null; }
+  // The added operations are named by the payload itself: the evidence may not
+  // relabel one as something the approver is already permitted to do.
+  const added = ADDED_OPERATION_KEYS[payload.op];
+  if (added) return !named || named === added ? added : "unregistered";
+  if (typeof named === "string" && Object.values(ADDED_OPERATION_KEYS).includes(named)) return "unregistered";
   if (typeof named === "string" && named) return named === "exact_negative" && !allExact ? "unregistered" : named;
   if (payload.op === "campaignNegatives") {
     return findingType === "exact_negative_term" && items.length && allExact ? "exact_negative" : "unregistered";

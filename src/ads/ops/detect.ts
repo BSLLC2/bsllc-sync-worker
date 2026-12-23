@@ -1,0 +1,341 @@
+/**
+ * The findings half of the added operations: puts a payload on the rows the
+ * audit raised where the operation's own conditions hold, and raises the two
+ * the audit had no row for. Reads only. Nothing here approves or applies, and
+ * no payload carries a permission marker.
+ *
+ * A row without a payload keeps its text; keyword rows say why.
+ */
+import type pg from "pg";
+import type { AuditAccounting, AuditInput, DerivedFinding } from "../rules.js";
+import { BIDDING_STRATEGY_TYPE, enumName } from "../google-ads-adapter.js";
+import { GAP_MIN_TERM_VOLUME } from "../keyword-gap.js";
+import { negativeBlocks, rulesForCampaign, type NegativeMatchType } from "../negative-match.js";
+import { keywordCanServe } from "../query-promotion.js";
+import { rankImpact } from "../impact-rank.js";
+import { norm, cutValueCents, NAMED_CUT_VALUE_SHARE } from "./exact-negatives.js";
+import { fitKeywords, fittingAdGroup } from "./ad-group-fit.js";
+import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, termRefusal, type AddKeywordItem } from "./add-keywords.js";
+import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
+import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
+import { liveTarget } from "./bid-targets.js";
+import { factsWriter, validateAdCopy, type AdCopyWriter } from "./ad-copy.js";
+import { pageRefusal, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
+import { gatherOpsFacts } from "./facts.js";
+import type { OpsFacts } from "./common.js";
+
+export const PHRASE_FINDING_TYPE = "phrase_negative_term";
+export const BID_STEP = 0.15;
+export const TARGET_STEP = 0.1;
+/** Conversions in 30 days before a target is moved. */
+export const TARGET_MIN_CONVERSIONS = 15;
+
+export interface DetectArgs {
+  input: AuditInput;
+  findings: DerivedFinding[];
+  accounting: Pick<AuditAccounting, "promotions" | "gaps">;
+  accountId: string;
+  /** Organic searches from stored Search Console months. Null = unread. */
+  organic: readonly OrganicQuery[] | null;
+  facts: OpsFacts;
+  customer: any;
+  writer?: AdCopyWriter;
+}
+export interface OrganicQuery { query: string; clicks: number; impressions: number; position: number | null; readOn: string }
+
+const cap = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+function attach(f: DerivedFinding, operation: string, op: string, body: unknown[], plainEnglish: string, guard: string) {
+  f.changePayload = { op, body, plainEnglish, guard };
+  f.applicability = "api";
+  f.evidence = { ...f.evidence, operation } as DerivedFinding["evidence"];
+  f.guardNote = guard;
+}
+
+const KEYWORD_GUARD = "Exact match, no bid set so it starts at the ad group's bid, no budget change, at most 5 a run. Undo removes only the keyword added.";
+
+/** Why a stored idea gets no keyword, or where it goes. */
+function placeIdea(a: DetectArgs, term: string): { item: Pick<AddKeywordItem, "campaignId" | "adGroupResourceName"> } | { why: string } {
+  const why = termRefusal(term, a.facts);
+  if (why) return { why };
+  const list = a.input.existingKeywords;
+  if (list == null) return { why: "the keyword list could not be read" };
+  const t = norm(term);
+  if (list.some((k) => norm(k.text) === t)) return { why: "it is already a keyword" };
+  if (list.some((k) => keywordCanServe(k) !== "no" && k.matchType !== "EXACT"
+    && negativeBlocks(term, { text: k.text, matchType: (k.matchType ?? "UNKNOWN") as NegativeMatchType, source: "campaign" }))) {
+    return { why: "a live keyword already covers it" };
+  }
+  const fit = fittingAdGroup(term, fitKeywords(list));
+  if (!fit) return { why: "no existing ad group clearly fits it" };
+  const id = fit.split("/").pop()!;
+  const campaignId = list.find((k) => k.criterionResourceName?.includes(`/adGroupCriteria/${id}~`))?.campaignId;
+  if (!campaignId) return { why: "the ad group's campaign could not be read" };
+  const rules = rulesForCampaign(a.input.negativeRules, campaignId);
+  if (!rules || a.input.negativeRules?.unread.length) return { why: "the negative keywords could not all be read" };
+  if (rules.some((r) => negativeBlocks(term, r))) return { why: "a negative keyword blocks it" };
+  return { item: { campaignId, adGroupResourceName: fit } };
+}
+
+const ageDays = (now: Date, ymd: string | null | undefined) => (ymd ? (now.getTime() - Date.parse(`${ymd}T00:00:00Z`)) / 86_400_000 : NaN);
+
+/** Converted searches, then stored research, then organic searches, five a run in all. */
+export function addKeywordPayloads(a: DetectArgs): DerivedFinding[] {
+  let room = MAX_NEW_KEYWORDS;
+  const taken = new Set<string>();
+  const put = (f: DerivedFinding, list: AddKeywordItem[]) => {
+    if (!list.length) return;
+    attach(f, "add_keyword", "addKeywords", list, `Add ${list.map((i) => `[${i.term}]`).join(", ")} as exact keywords.`, KEYWORD_GUARD);
+  };
+
+  for (const cp of a.accounting.promotions ?? []) {
+    const f = a.findings.find((x) => x.findingType === "converting_search_term" && x.entityId === `${cp.campaignId}:promote_terms`);
+    if (!f) continue;
+    const list: AddKeywordItem[] = [];
+    for (const q of cp.queries) {
+      if (room <= 0 || taken.has(norm(q.term)) || termRefusal(q.term, a.facts)) continue;
+      list.push({ campaignId: cp.campaignId, term: q.term, source: "search_term", reason: `Converted ${q.conversions} times and is not a keyword.` });
+      taken.add(norm(q.term));
+      room--;
+    }
+    put(f, list);
+  }
+
+  const research = a.input.research;
+  const age = ageDays(a.facts.now, research?.ranAt);
+  const fresh = age >= -1 && age <= MAX_RESEARCH_AGE_DAYS;
+  for (const g of a.accounting.gaps ?? []) {
+    const f = a.findings.find((x) => x.findingType === "keyword_gap" && x.entityId === `${a.accountId}:gap:${cap(g.service)}`);
+    if (!f) continue;
+    const list: AddKeywordItem[] = [];
+    const notes: string[] = [];
+    if (!fresh) notes.push(research?.ranAt ? `No keyword is proposed: the research is from ${research.ranAt}, more than ${MAX_RESEARCH_AGE_DAYS} days old.` : "No keyword is proposed: the research carries no date.");
+    else {
+      for (const t of g.terms) {
+        if (room <= 0 || taken.has(norm(t.keyword))) continue;
+        if (t.volume == null || t.volume < GAP_MIN_TERM_VOLUME) { notes.push(`"${t.keyword}" not added: under ${GAP_MIN_TERM_VOLUME} searches a month, or not reported.`); continue; }
+        const p = placeIdea(a, t.keyword);
+        if ("why" in p) { notes.push(`"${t.keyword}" not added: ${p.why}.`); continue; }
+        list.push({ ...p.item, campaignId: p.item.campaignId, term: t.keyword, source: "keyword_gap", dataDate: research!.ranAt!, reason: `${t.volume} searches a month and nothing bids on it.` });
+        taken.add(norm(t.keyword));
+        room--;
+      }
+    }
+    f.evidence = { ...f.evidence, notes: [...((f.evidence as { notes?: string[] }).notes ?? []), ...notes.slice(0, 10)] } as DerivedFinding["evidence"];
+    put(f, list);
+  }
+
+  // Organic searches the site is found for and no ad bids on.
+  const volumes = new Map((research?.keywords ?? []).map((k) => [norm(k.keyword), k.volume]));
+  const list: AddKeywordItem[] = [];
+  const brand = a.facts.brandPatterns;
+  for (const q of brand == null ? [] : a.organic ?? []) {
+    if (room <= 0 || taken.has(norm(q.query))) continue;
+    if (brand!.some((b) => q.query.toLowerCase().includes(b.toLowerCase()))) continue;
+    if (!(q.clicks > 0 || (q.position != null && q.position >= 5 && q.position <= 20))) continue;
+    // Impressions are a floor on searches, so they can stand in where research has no volume.
+    if (Math.max(volumes.get(norm(q.query)) ?? 0, q.impressions) < GAP_MIN_TERM_VOLUME) continue;
+    if (!(ageDays(a.facts.now, q.readOn) <= MAX_RESEARCH_AGE_DAYS)) continue;
+    const p = placeIdea(a, q.query);
+    if ("why" in p) continue;
+    list.push({ ...p.item, campaignId: p.item.campaignId, term: q.query, source: "search_console", dataDate: q.readOn, reason: `${q.impressions} organic impressions, ${q.clicks} clicks, and nothing bids on it.` });
+    taken.add(norm(q.query));
+    room--;
+  }
+  if (!list.length) return [];
+  const f: DerivedFinding = {
+    entityType: "account", entityId: `${a.accountId}:gap:search-console`, entityName: "Organic searches", campaignId: null,
+    findingType: "keyword_gap", severity: "medium", riskLevel: "low", applicability: "api",
+    title: `${list.length} organic search${list.length === 1 ? "" : "es"} the site is found for and no ad bids on`,
+    summary: "People find the site for these in unpaid results. Each is covered by what the client sells or tracks, and fits an ad group that already runs.",
+    evidence: { metrics: { terms: list.length }, windowStart: a.input.windowStart, windowEnd: a.input.windowEnd, lines: list.map((i) => `"${i.term}": ${i.reason}`) },
+    estImpactCents: 0, impactUnit: "usd_month", impactAssumption: "No gain is claimed: what a new keyword will buy is not known before it runs.",
+    changePayload: null, guardNote: "",
+  };
+  put(f, list);
+  return [f];
+}
+
+/** Dead keywords: pause. */
+export function pausePayloads(a: DetectArgs): void {
+  for (const f of a.findings) {
+    if (f.findingType !== "dead_keyword" || !/\/adGroupCriteria\/\d+~\d+$/.test(f.entityId)) continue;
+    const low = f.entityName.toLowerCase();
+    if (a.facts.protectedPatterns == null || a.facts.protectedPatterns.some((p) => low.includes(p.toLowerCase()))) continue;
+    attach(f, "entity_status", "entityStatus",
+      [{ entity: "keyword", resourceName: f.entityId, action: "pause", fromStatus: "ENABLED", label: f.entityName, reason: "Spent with no conversions." }],
+      `Pause the keyword "${f.entityName}".`, "Refused if it ever converted or has a lead tied to it. Undo switches it back on.");
+  }
+}
+
+/** Over target: tighten a set target, or lower manual bids. Rank-limited and manual: raise proven keywords under 20%. */
+export async function biddingPayloads(a: DetectArgs): Promise<void> {
+  for (const f of a.findings) {
+    if (f.findingType !== "cpa_above_target" && f.findingType !== "rank_limited") continue;
+    const campaign = a.input.campaigns.find((c) => c.id === f.campaignId);
+    if (!campaign) continue;
+    const down = f.findingType === "cpa_above_target";
+    const ceiling = down ? Number((f.evidence.metrics as Record<string, number>).targetCents ?? 0) * 10_000 : campaign.conversions > 0 ? campaign.costMicros / campaign.conversions : 0;
+    if (!(ceiling > 0)) continue;
+    const strategy = campaign.bidStrategyType ?? null;
+
+    if (down && campaign.conversions >= TARGET_MIN_CONVERSIONS && campaign.resourceName) {
+      const live = await liveTarget(a.customer, campaign.resourceName);
+      if (live?.field === "targetCpaMicros" && live.value && !live.portfolio && live.value > ceiling) {
+        const to = Math.round(Math.max(ceiling, live.value * (1 - TARGET_STEP)) / 10_000) * 10_000;
+        attach(f, "bid_target", "bidTargets",
+          [{ campaignResourceName: campaign.resourceName, campaignName: campaign.name, field: "targetCpaMicros", from: live.value, to, reason: "Cost per conversion is over the target." }],
+          `Lower the target cost per conversion on "${campaign.name}" to $${(to / 1e6).toFixed(2)}.`, "Refused while bidding is learning. Undo restores the old target.");
+        continue;
+      }
+    }
+    if (strategy && !MANUAL_BID_STRATEGIES.has(strategy)) continue;
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    const rows = await a.customer.query(`
+      SELECT ad_group_criterion.resource_name, ad_group_criterion.keyword.text, ad_group_criterion.cpc_bid_micros,
+             ad_group.cpc_bid_micros, campaign.bidding_strategy_type, metrics.conversions, metrics.cost_micros
+        FROM keyword_view
+       WHERE segments.date BETWEEN '${day(a.facts.now.getTime() - 90 * 86_400_000)}' AND '${day(a.facts.now.getTime())}'
+         AND campaign.id = ${Number(campaign.id)}
+         AND ad_group_criterion.status = 'ENABLED' AND ad_group.status = 'ENABLED'`);
+    const list = rows.flatMap((r: any) => {
+      const s = enumName(BIDDING_STRATEGY_TYPE, r.campaign?.bidding_strategy_type);
+      const conv = Number(r.metrics?.conversions ?? 0);
+      const cpa = conv > 0 ? Number(r.metrics?.cost_micros ?? 0) / conv : null;
+      const cur = Number(r.ad_group_criterion?.cpc_bid_micros ?? 0) || Number(r.ad_group?.cpc_bid_micros ?? 0);
+      if (!s || !MANUAL_BID_STRATEGIES.has(s) || !cur || conv < 2 || cpa == null) return [];
+      if (down ? cpa <= ceiling : cpa > ceiling) return [];
+      const next = Math.round((cur * (down ? 1 - BID_STEP : 1 + BID_STEP)) / 10_000) * 10_000;
+      return [{ resourceName: String(r.ad_group_criterion.resource_name), keyword: String(r.ad_group_criterion?.keyword?.text ?? ""), fromBidMicros: cur, newBidMicros: next,
+        reason: `${conv.toFixed(1)} conversions at $${(cpa / 1e6).toFixed(2)} each.` }];
+    }).slice(0, 5);
+    if (list.length) {
+      attach(f, "keyword_bid", "keywordBids", list, `${down ? "Lower" : "Raise"} ${list.length} keyword bid(s) on "${campaign.name}" by ${BID_STEP * 100}%.`,
+        "Manual bidding only. 20% or more over the bid a month ago needs permission. Undo restores each bid.");
+    }
+  }
+}
+
+/** One more ad for thin or weak ad groups, from confirmed facts only. */
+export async function rsaPayloads(a: DetectArgs): Promise<void> {
+  const rows = a.findings.filter((f) => f.findingType === "thin_ad_group" || f.findingType === "weak_ad_strength");
+  if (!rows.length) return;
+  if (a.facts.healthcare !== false) {
+    for (const f of rows) f.evidence = { ...f.evidence, notes: ["New ad copy for this client is written by a person (healthcare, or not recorded)."] } as DerivedFinding["evidence"];
+    return;
+  }
+  const writer = a.writer ?? factsWriter;
+  const ads = await readAds(a.customer);
+  const services = (a.facts.services ?? []).map((s) => s.name);
+  const done = new Set<string>();
+  for (const f of rows) {
+    const thin = f.findingType === "thin_ad_group";
+    const list: RsaItem[] = [];
+    for (const row of a.input.ads) {
+      if (list.length >= MAX_RSA_ITEMS) break;
+      if (!thin && !["POOR", "AVERAGE"].includes(String(row.adStrength ?? "").toUpperCase())) continue;
+      if (thin && a.input.ads.filter((x) => x.adGroupId === row.adGroupId).length >= 2) continue;
+      const group = `customers/${a.accountId}/adGroups/${row.adGroupId}`;
+      if (done.has(group)) continue;
+      done.add(group);
+      const own = ads.filter((x) => x.adGroupRn === group);
+      if (own.some((x) => x.status === "ENABLED" && x.pinned)) continue;
+      if (own.filter((x) => x.rsa && x.status === "ENABLED").length >= MAX_RSAS_PER_GROUP) continue;
+      const running = own.filter((x) => x.status === "ENABLED" && x.approved);
+      const finalUrl = running[0]?.finalUrls[0];
+      const copy = finalUrl && await writer.write({ adGroupName: row.adGroupName, services,
+        ownHeadlines: running.flatMap((x) => x.headlines), ownDescriptions: running.flatMap((x) => x.descriptions) });
+      if (!finalUrl || !copy || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
+      if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: runningTexts(ads), services, competitorNames: a.facts.competitorNames }).length) continue;
+      list.push({ adGroupResourceName: group, ...copy, finalUrl, reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
+    }
+    if (list.length) {
+      attach(f, "create_rsa", "createRsa", list, `Add one responsive search ad to ${list.length} ad group(s), alongside what runs.`,
+        "Nothing is edited. Every line comes from a running ad or a confirmed service. Undo pauses the new ad.");
+    }
+  }
+}
+
+/** A recorded competitor's name that spent with nothing to show, as a phrase negative. */
+export async function phraseFindings(a: DetectArgs): Promise<DerivedFinding[]> {
+  const names = a.facts.competitorNames ?? [];
+  if (!names.length || a.facts.leads == null) return [];
+  const value = a.input.economics;
+  const reads = await phraseReads(a.customer, a.facts);
+  const out: DerivedFinding[] = [];
+  for (const phrase of names) {
+    for (const c of a.input.campaigns) {
+      const hits = a.input.searchTerms.filter((t) => t.campaignId === c.id && negativeBlocks(t.term, { text: phrase, matchType: "PHRASE", source: "campaign" }));
+      const cost = hits.reduce((s, t) => s + t.costMicros, 0);
+      // The same share of one lead's value the exact negative uses for a named business; $25 where unrecorded.
+      const lead = value && cutValueCents({ customerValueCents: value.customerValueCents, closeRatePct: value.closeRatePct });
+      const floor = lead ? lead * 10_000 * NAMED_CUT_VALUE_SHARE : 25_000_000;
+      if (cost < floor || rulesForCampaign(a.input.negativeRules, c.id)?.some((r) => negativeBlocks(phrase, r)) !== false) continue;
+      if (phraseRefusal(phrase, { campaignName: c.name, ...reads, facts: a.facts })) continue;
+      const usd = `$${(cost / 1e6).toFixed(2)}`;
+      const f: DerivedFinding = {
+        entityType: "campaign", entityId: `${c.id}:phrase:${norm(phrase)}`, entityName: phrase, campaignId: c.id,
+        findingType: PHRASE_FINDING_TYPE, severity: "medium", riskLevel: "medium", applicability: "api",
+        title: `Block searches containing "${phrase}" in "${c.name}"`,
+        summary: `Searches with this competitor's name spent ${usd} with no conversion and no lead. The phrase blocks nothing that has converted and no keyword held.`,
+        evidence: { metrics: { costMicros: cost, clicks: hits.reduce((s, t) => s + t.clicks, 0), conversions: 0 }, windowStart: a.input.windowStart, windowEnd: a.input.windowEnd,
+          lines: hits.slice(0, 20).map((t) => `"${t.term}": $${(t.costMicros / 1e6).toFixed(2)}`) },
+        estImpactCents: Math.round(cost / 30_000), impactUnit: "usd_month", impactAssumption: "A month of what these searches cost.",
+        changePayload: null, guardNote: "",
+      };
+      attach(f, "phrase_negative", "phraseNegatives", [{ campaignId: c.id, phrase, reason: `${usd} with no conversion.` }],
+        `Add "${phrase}" as a phrase negative on ${c.name}.`, "Refused if it would block anything that converted or produced a lead. Undo removes it.");
+      out.push({ ...f, rank: rankImpact(f, [], value, null) });
+    }
+  }
+  return out;
+}
+
+/** The last two stored months. Null = unread. */
+export async function organicQueries(c: pg.Client, clientId: string, now: Date): Promise<OrganicQuery[] | null> {
+  try {
+    const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+    const { rows } = await c.query(
+      `SELECT DISTINCT ON (query) query, clicks, impressions, position, to_char(synced_at, 'YYYY-MM-DD') AS read_on
+         FROM gsc_query_month WHERE client_id = $1 AND month >= $2::date
+        ORDER BY query, month DESC`, [clientId, since]);
+    return (rows as any[]).map((r) => ({ query: String(r.query), clicks: Number(r.clicks ?? 0), impressions: Number(r.impressions ?? 0),
+      position: r.position == null ? null : Number(r.position), readOn: String(r.read_on) }))
+      .sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions || a.query.localeCompare(b.query));
+  } catch {
+    return null;
+  }
+}
+
+/** `unreadTypes`: finding types this run could not judge, so none is closed as cleared. */
+export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[]; unreadTypes: Map<string, string>; log: string[] }> {
+  if (a.facts.clientStatus == null || a.facts.clientStatus === "churned") {
+    return { added: [], unreadTypes: new Map([[PHRASE_FINDING_TYPE, "the client is churned or could not be read"]]), log: ["ads operations: no payloads (churned or unread client)."] };
+  }
+  const added: DerivedFinding[] = [];
+  const failed: string[] = [];
+  const step = async (what: string, run: () => void | Promise<void>) => {
+    try { await run(); } catch (e) { failed.push(`${what}: ${e instanceof Error ? e.message : e}`); }
+  };
+  await step("new keywords", () => { added.push(...addKeywordPayloads(a)); });
+  await step("pauses", () => pausePayloads(a));
+  await step("bidding", () => biddingPayloads(a));
+  await step("new ads", () => rsaPayloads(a));
+  await step("phrase negatives", async () => { added.push(...await phraseFindings(a)); });
+  const withPayload = [...a.findings, ...added].filter((f) => f.changePayload && f.changePayload.op !== "budgets" && f.changePayload.op !== "campaignNegatives").length;
+  const unreadTypes = new Map<string, string>();
+  if (failed.length || a.facts.leads == null) unreadTypes.set(PHRASE_FINDING_TYPE, `could not read: ${failed.join("; ") || "leads and clicks"}`);
+  // The organic-search row is a keyword_gap row: a read it depends on failing is not the gap closing.
+  if (a.organic == null || a.facts.brandPatterns == null || a.input.existingKeywords == null || a.input.negativeRules?.byCampaign == null || failed.some((f) => f.startsWith("new keywords"))) {
+    unreadTypes.set("keyword_gap", "could not read what the organic searches are judged against");
+  }
+  return {
+    added, unreadTypes,
+    log: [`ads operations: ${withPayload} finding(s) carry a payload${a.organic == null ? " · organic searches not read" : ""}${failed.length ? ` · ${failed.join("; ")}` : ""}`],
+  };
+}
+
+export async function attachOpFindings(args: Omit<DetectArgs, "facts" | "organic"> & { c: pg.Client; clientId: string }) {
+  const facts = await gatherOpsFacts(args.c, { clientId: args.clientId, accountId: args.accountId, automation: false });
+  return detectOps({ ...args, facts, organic: await organicQueries(args.c, args.clientId, facts.now) });
+}

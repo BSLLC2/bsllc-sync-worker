@@ -1,16 +1,25 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
+import { gaqlString } from "./ads/ops/common.js";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
+import { applyKeywordBids, undoKeywordBid, type KeywordBidItem } from "./ads/ops/keyword-bids.js";
+import { applyEntityStatus, undoEntityStatus, type EntityKind, type EntityStatusItem } from "./ads/ops/entity-status.js";
+import { applyAddKeywords, undoAddKeywords, type AddKeywordItem } from "./ads/ops/add-keywords.js";
+import { applyPhraseNegatives, type PhraseNegativeItem } from "./ads/ops/phrase-negatives.js";
+import { applyCreateRsa, undoCreateRsa, type RsaItem } from "./ads/ops/create-rsa.js";
+import { applyBidTargets, undoBidTarget, type BidTargetItem } from "./ads/ops/bid-targets.js";
+import type { OpCtx, OpResult, OpsFacts } from "./ads/ops/common.js";
 
 /**
  * Applies a reviewed change set to one Google Ads account.
  *
  * This is deliberately NOT a general-purpose mutation tool. It supports a fixed,
  * narrow set of operations -- campaign daily budget, campaign-level negative
- * keywords (add and remove), keyword-level final URLs, and detaching assets.
+ * keywords (add and remove), keyword-level final URLs, detaching assets, data
+ * exclusions, and the guarded operations in src/ads/ops/ (docs/ads-operations.md).
  * Every mutate is validated with validate_only before it is applied, and the
  * prior value of anything changed is recorded so the change can be reversed.
  *
@@ -69,6 +78,12 @@ export interface ChangeSet {
   removeCampaignNegatives?: { campaign: string; matchType?: string; reason: string; keywords: string[] }[];
   keywordFinalUrls?: { reason: string; map: { keyword: string; url: string }[] }[];
   removeAssets?: { assetId: string; label: string; reason: string }[];
+  keywordBids?: KeywordBidItem[];
+  entityStatus?: EntityStatusItem[];
+  bidTargets?: BidTargetItem[];
+  createRsa?: RsaItem[];
+  phraseNegatives?: PhraseNegativeItem[];
+  addKeywords?: AddKeywordItem[];
   /**
    * Tell Smart Bidding to ignore conversion data over a stated date range.
    *
@@ -112,7 +127,23 @@ export type PriorValue =
   | { kind: "negatives_removed"; campaign: string; campaignResourceName: string; keywords: { text: string; matchType: string }[] }
   | { kind: "keyword_final_urls"; keyword: string; resourceName: string; finalUrls: string[] }
   | { kind: "asset_detached"; assetId: string; label: string; level: string; resourceName: string }
-  | { kind: "data_exclusion_created"; name: string; startDateTime: string; endDateTime: string; resourceNames: string[] };
+  | { kind: "data_exclusion_created"; name: string; startDateTime: string; endDateTime: string; resourceNames: string[] }
+  | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; priorEffectiveMicros: number; newCpcMicros: number; permissionUsed: boolean }
+  | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" }
+  | { kind: "keywords_added"; resourceNames: string[]; terms: string[] }
+  | { kind: "ads_created"; resourceNames: string[]; created: { headlines: string[]; descriptions: string[]; finalUrl: string }[] }
+  | { kind: "bid_target"; campaign: string; resourceName: string; holder: string; leaf: string; prior: number; next: number; permissionUsed: boolean };
+
+/** The operations in src/ads/ops/. Each needs the client's records (`facts`) and
+ *  refuses without them, so the hand-run CLI cannot use them. */
+const ADDED_OPS: [keyof ChangeSet, (ctx: OpCtx, body: unknown) => Promise<OpResult>][] = [
+  ["keywordBids", applyKeywordBids],
+  ["entityStatus", applyEntityStatus],
+  ["bidTargets", applyBidTargets],
+  ["createRsa", applyCreateRsa],
+  ["phraseNegatives", applyPhraseNegatives],
+  ["addKeywords", applyAddKeywords],
+];
 
 export interface ApplyOutcome {
   /** Human-readable reversal steps, exactly as the CLI has always printed them. */
@@ -164,7 +195,7 @@ export async function applyChangeSet(
   customer: any,
   customerId: string,
   cs: ChangeSet,
-  opts: { apply: boolean; onLog?: (line: string) => void } = { apply: false },
+  opts: { apply: boolean; onLog?: (line: string) => void; facts?: OpsFacts | null } = { apply: false },
 ): Promise<ApplyOutcome> {
   const apply = opts.apply;
   const log: string[] = [];
@@ -540,6 +571,18 @@ export async function applyChangeSet(
     }
   }
 
+  // One op per change set for these: a refusal in a second one after a first
+  // had written would lose the first one's prior values.
+  const added = ADDED_OPS.filter(([key]) => cs[key] !== undefined);
+  if (added.length) {
+    if (added.length > 1 || priorValues.length) throw new Error("Guard: one added operation per change set, on its own. Nothing more was changed.");
+    const [key, run] = added[0]!;
+    const out = await run({ customer, customerId, apply, say, facts: opts.facts as OpsFacts, brokenUrls: cs.brokenUrls }, cs[key]);
+    priorValues.push(...out.priorValues);
+    rollback.push(...out.rollback);
+    results.push(...out.results);
+  }
+
   return { rollback, priorValues, results, log };
 }
 
@@ -561,6 +604,12 @@ export async function rollbackChangeSet(
   const say = (line: string) => { log.push(line); (opts.onLog ?? console.log)(line); };
   const restored: string[] = [];
   const manual: string[] = [];
+  const ctx: OpCtx = { customer, customerId: "", apply: opts.apply, say, facts: null as unknown as OpsFacts };
+  const undone = (left: string | null, what: string) => {
+    if (left) { say(`  ⚠ ${left}`); manual.push(left); return; }
+    say(`  ✅ undo ${what}${opts.apply ? " — RESTORED" : " — validated"}`);
+    restored.push(what);
+  };
 
   for (const pv of priorValues) {
     switch (pv.kind) {
@@ -592,11 +641,21 @@ export async function rollbackChangeSet(
         break;
       }
       case "keyword_final_urls": {
-        const payload = [{ resource_name: pv.resourceName, final_urls: pv.finalUrls }];
-        await customer.adGroupCriteria.update(payload, { validate_only: true });
+        // The raw mutate with its mask: the typed update drops an empty list, leaving the URL in place.
+        const ops: any[] = [{ entity: "ad_group_criterion", operation: "update", resource: { resource_name: pv.resourceName, final_urls: pv.finalUrls } }];
+        await customer.mutateResources(ops, { validate_only: true });
         say(`  ✅ restore final URLs for "${pv.keyword}" → ${pv.finalUrls.length ? pv.finalUrls.join(", ") : "(inherits ad)"} — validated`);
-        if (opts.apply) { await customer.adGroupCriteria.update(payload); say(`     RESTORED`); }
-        restored.push(`final URLs for "${pv.keyword}"`);
+        let left: string | null = null;
+        if (opts.apply) {
+          await customer.mutateResources(ops);
+          const rows = await customer.query(`
+            SELECT ad_group_criterion.resource_name, ad_group_criterion.final_urls
+              FROM ad_group_criterion
+             WHERE ad_group_criterion.resource_name = ${gaqlString(pv.resourceName)}`);
+          const now: string[] | null = rows[0] ? rows[0].ad_group_criterion?.final_urls ?? [] : null;
+          if (!now || JSON.stringify(now) !== JSON.stringify(pv.finalUrls)) left = `"${pv.keyword}": the final URL undo was sent but the read-back did not confirm it. Check it in the account.`;
+        }
+        undone(left, `final URLs for "${pv.keyword}"`);
         break;
       }
       case "data_exclusion_created": {
@@ -607,6 +666,21 @@ export async function rollbackChangeSet(
         restored.push(`removed data exclusion "${pv.name}", so bidding counts those days again`);
         break;
       }
+      case "keyword_bid":
+        undone(await undoKeywordBid(ctx, pv), `bid on "${pv.keyword}"`);
+        break;
+      case "entity_status":
+        undone(await undoEntityStatus(ctx, pv), `${pv.entity} "${pv.label}" back to ${pv.from}`);
+        break;
+      case "keywords_added":
+        undone(await undoAddKeywords(ctx, pv), `removed new keyword(s) ${pv.terms.join(", ")}`);
+        break;
+      case "ads_created":
+        undone(await undoCreateRsa(ctx, pv), "paused the new ad(s)");
+        break;
+      case "bid_target":
+        undone(await undoBidTarget(ctx, pv), `target on "${pv.campaign}"`);
+        break;
       case "asset_detached": {
         say(`  ⚠ asset "${pv.label}" (${pv.assetId}) was detached at ${pv.level} level — re-linking needs the original field type, so this one is manual.`);
         manual.push(`Re-link asset ${pv.assetId} ("${pv.label}") at ${pv.level} level.`);
