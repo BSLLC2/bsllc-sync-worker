@@ -31,14 +31,13 @@ import { readinessFindings } from "./readiness-findings.js";
 import {
   queryPromotions, promotionClaim, dormantLine, keywordCanServe,
   PROMOTE_MIN_CONVERSIONS, PROMOTE_MIN_COST_MICROS,
-  type ExistingKeyword,
-} from "./query-promotion.js";
+  type ExistingKeyword, type CampaignPromotions } from "./query-promotion.js";
 import { headroomReading, headroomClaim } from "./headroom.js";
 import { demandCaptureReading, demandCaptureClaim, type DemandCaptureReading } from "./demand-capture.js";
 import { growthSilenceReading, growthSilenceClaim, type GrowthSilenceFact } from "./growth-silence.js";
 import { sequenceFindings } from "./sequence.js";
 import { volumeLimitReading, SPEND_SHARE_FLOOR, WEEKDAYS_READ, type VolumeLimitFacts, type VolumeCantTell } from "./volume-limited.js";
-import { keywordGaps, gapClaim, GAP_MIN_TERM_VOLUME, GAP_MIN_SERVICE_VOLUME, type ResearchFacts } from "./keyword-gap.js";
+import { keywordGaps, gapClaim, GAP_MIN_TERM_VOLUME, GAP_MIN_SERVICE_VOLUME, type ResearchFacts, type ServiceGap } from "./keyword-gap.js";
 import type { RecordedTarget } from "./keyword-sourcing.js";
 import { skippedSeedsLine } from "./service-seed.js";
 import type { ClientServiceFacts } from "./service-relevance.js";
@@ -1678,6 +1677,10 @@ export interface AuditAccounting {
   volumeUnread?: { campaignName: string | null; why: VolumeCantTell }[];
   /** Campaigns that raised a `volume_limited` row this run. */
   volumeRaised?: { campaignName: string; spendSharePct: number }[];
+  /** The structured readings behind `converting_search_term` and `keyword_gap`,
+   *  for ads/ops/detect.ts to build payloads from. */
+  promotions?: CampaignPromotions[];
+  gaps?: ServiceGap[];
 }
 
 export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; accounting: AuditAccounting } {
@@ -2638,6 +2641,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
     negatives: input.negativeRules ?? null,
   });
   accounting.promotionsBlocked = promotions.blocked;
+  accounting.promotions = promotions.byCampaign;
   accounting.negativesRead = promotions.negativesRead;
   accounting.negativeSourcesUnread = promotions.negativeSourcesUnread;
   for (const cp of promotions.byCampaign) {
@@ -3371,6 +3375,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       ? Object.values(input.searchTermSpendByCampaign).reduce((a, b) => a + b, 0) / accountTotals.costMicros
       : null,
   });
+  accounting.gaps = gaps.services;
   for (const g of gaps.services) {
     out.push({
       entityType: "account", entityId: `${input.accountId}:gap:${g.service.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,

@@ -238,6 +238,7 @@
     "verify-ads-keyword-bids": "tsx src/verify-ads-keyword-bids.ts",
     "verify-ads-entity-status": "tsx src/verify-ads-entity-status.ts",
     "verify-ads-bid-targets": "tsx src/verify-ads-bid-targets.ts",
+    "verify-ads-op-findings": "tsx src/verify-ads-op-findings.ts",
     "verify-ads-create-rsa": "tsx src/verify-ads-create-rsa.ts",
     "verify-ads-phrase-negatives": "tsx src/verify-ads-phrase-negatives.ts",
     "verify-ads-add-keywords": "tsx src/verify-ads-add-keywords.ts",

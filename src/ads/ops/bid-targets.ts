@@ -29,7 +29,7 @@ export interface BidTargetItem {
 const STATUS = ["UNSPECIFIED", "UNKNOWN", "ENABLED", "LEARNING_NEW", "LEARNING_SETTING_CHANGE", "LEARNING_BUDGET_CHANGE",
   "LEARNING_COMPOSITION_CHANGE", "LEARNING_CONVERSION_TYPE_CHANGE", "LEARNING_CONVERSION_SETTING_CHANGE"];
 
-async function liveTarget(customer: any, rn: string) {
+export async function liveTarget(customer: any, rn: string) {
   const rows = await customer.query(`
     SELECT campaign.resource_name, campaign.status, campaign.bidding_strategy, campaign.bidding_strategy_type,
            campaign.bidding_strategy_system_status, campaign.target_cpa.target_cpa_micros, campaign.target_roas.target_roas,
