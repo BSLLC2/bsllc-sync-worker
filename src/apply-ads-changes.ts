@@ -4,13 +4,16 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
+import { applyKeywordBids, undoKeywordBid, type KeywordBidItem } from "./ads/ops/keyword-bids.js";
+import type { OpCtx, OpResult, OpsFacts } from "./ads/ops/common.js";
 
 /**
  * Applies a reviewed change set to one Google Ads account.
  *
  * This is deliberately NOT a general-purpose mutation tool. It supports a fixed,
  * narrow set of operations -- campaign daily budget, campaign-level negative
- * keywords (add and remove), keyword-level final URLs, and detaching assets.
+ * keywords (add and remove), keyword-level final URLs, detaching assets, data
+ * exclusions, and the guarded operations in src/ads/ops/ (docs/ads-operations.md).
  * Every mutate is validated with validate_only before it is applied, and the
  * prior value of anything changed is recorded so the change can be reversed.
  *
@@ -69,6 +72,7 @@ export interface ChangeSet {
   removeCampaignNegatives?: { campaign: string; matchType?: string; reason: string; keywords: string[] }[];
   keywordFinalUrls?: { reason: string; map: { keyword: string; url: string }[] }[];
   removeAssets?: { assetId: string; label: string; reason: string }[];
+  keywordBids?: KeywordBidItem[];
   /**
    * Tell Smart Bidding to ignore conversion data over a stated date range.
    *
@@ -112,7 +116,14 @@ export type PriorValue =
   | { kind: "negatives_removed"; campaign: string; campaignResourceName: string; keywords: { text: string; matchType: string }[] }
   | { kind: "keyword_final_urls"; keyword: string; resourceName: string; finalUrls: string[] }
   | { kind: "asset_detached"; assetId: string; label: string; level: string; resourceName: string }
-  | { kind: "data_exclusion_created"; name: string; startDateTime: string; endDateTime: string; resourceNames: string[] };
+  | { kind: "data_exclusion_created"; name: string; startDateTime: string; endDateTime: string; resourceNames: string[] }
+  | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; newCpcMicros: number };
+
+/** The operations in src/ads/ops/. Each needs the client's records (`facts`) and
+ *  refuses without them, so the hand-run CLI cannot use them. */
+const ADDED_OPS: [keyof ChangeSet, (ctx: OpCtx, body: unknown) => Promise<OpResult>][] = [
+  ["keywordBids", applyKeywordBids],
+];
 
 export interface ApplyOutcome {
   /** Human-readable reversal steps, exactly as the CLI has always printed them. */
@@ -164,7 +175,7 @@ export async function applyChangeSet(
   customer: any,
   customerId: string,
   cs: ChangeSet,
-  opts: { apply: boolean; onLog?: (line: string) => void } = { apply: false },
+  opts: { apply: boolean; onLog?: (line: string) => void; facts?: OpsFacts | null } = { apply: false },
 ): Promise<ApplyOutcome> {
   const apply = opts.apply;
   const log: string[] = [];
@@ -540,6 +551,18 @@ export async function applyChangeSet(
     }
   }
 
+  // One op per change set for these: a refusal in a second one after a first
+  // had written would lose the first one's prior values.
+  const added = ADDED_OPS.filter(([key]) => cs[key] !== undefined);
+  if (added.length) {
+    if (added.length > 1 || priorValues.length) throw new Error("Guard: one added operation per change set, on its own. Nothing more was changed.");
+    const [key, run] = added[0]!;
+    const out = await run({ customer, customerId, apply, say, facts: opts.facts as OpsFacts }, cs[key]);
+    priorValues.push(...out.priorValues);
+    rollback.push(...out.rollback);
+    results.push(...out.results);
+  }
+
   return { rollback, priorValues, results, log };
 }
 
@@ -561,6 +584,12 @@ export async function rollbackChangeSet(
   const say = (line: string) => { log.push(line); (opts.onLog ?? console.log)(line); };
   const restored: string[] = [];
   const manual: string[] = [];
+  const ctx: OpCtx = { customer, customerId: "", apply: opts.apply, say, facts: null as unknown as OpsFacts };
+  const undone = (left: string | null, what: string) => {
+    if (left) { say(`  ⚠ ${left}`); manual.push(left); return; }
+    say(`  ✅ undo ${what}${opts.apply ? " — RESTORED" : " — validated"}`);
+    restored.push(what);
+  };
 
   for (const pv of priorValues) {
     switch (pv.kind) {
@@ -607,6 +636,9 @@ export async function rollbackChangeSet(
         restored.push(`removed data exclusion "${pv.name}", so bidding counts those days again`);
         break;
       }
+      case "keyword_bid":
+        undone(await undoKeywordBid(ctx, pv), `bid on "${pv.keyword}"`);
+        break;
       case "asset_detached": {
         say(`  ⚠ asset "${pv.label}" (${pv.assetId}) was detached at ${pv.level} level — re-linking needs the original field type, so this one is manual.`);
         manual.push(`Re-link asset ${pv.assetId} ("${pv.label}") at ${pv.level} level.`);

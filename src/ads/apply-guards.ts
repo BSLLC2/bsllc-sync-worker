@@ -33,6 +33,15 @@ export function budgetMoves(payload: { op: string; body: unknown } | null): Budg
   return out;
 }
 
+/** The things one of the added operations would touch. Two approved findings on
+ *  the same thing are never applied from one reading. */
+export function touched(payload: { op: string; body: unknown } | null): string[] {
+  if (!payload || !Array.isArray(payload.body) || payload.op === "budgets" || payload.op === "campaignNegatives") return [];
+  return (payload.body as Array<Record<string, unknown>>)
+    .map((b) => b?.resourceName ?? b?.adGroupResourceName)
+    .filter((k): k is string => typeof k === "string" && !!k);
+}
+
 export interface GuardResult {
   /** finding id -> reason, for findings that must NOT be applied this run */
   refused: Map<string, { reason: string; kind: "contradiction" | "rank_limited" | "stacked" }>;
@@ -59,6 +68,16 @@ export function guardApprovedBatch(batch: ApprovedFinding[]): GuardResult {
       list.push({ id: f.id, dir: m.dir });
       moves.set(m.key, list);
     }
+  }
+  const held = new Set<string>();
+  for (const f of batch) {
+    if (refused.has(f.id)) continue;
+    const keys = touched(f.payload);
+    if (keys.some((k) => held.has(k))) {
+      refused.set(f.id, { kind: "stacked", reason: "Waiting: another approved change to the same item goes first in this run." });
+      continue;
+    }
+    for (const k of keys) held.add(k);
   }
   for (const [key, list] of moves) {
     const dirs = new Set(list.filter((x) => x.dir !== "flat").map((x) => x.dir));

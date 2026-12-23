@@ -1,0 +1,131 @@
+/**
+ * What the added Google Ads operations share: the facts an apply needs from our
+ * own database, the refusal, the permission marker and the 29-day change
+ * history. PURE apart from the one change_event read.
+ *
+ * Every op reads and checks EVERY item before it writes anything, then sends one
+ * atomic mutate. A refusal therefore throws before the account is touched.
+ */
+import { CHANGE_ROW_LIMIT, changeGaql, normalizeChangeEvent, readChangeWindow, type CapturedChange } from "../change-history.js";
+import type { ConfirmedService } from "../service-relevance.js";
+import type { Lead } from "./exact-negatives-read.js";
+import type { PriorValue } from "../../apply-ads-changes.js";
+
+/** Gathered by facts.ts just before the write. Null = could not be read, and a
+ *  guard that needs it refuses. */
+export interface OpsFacts {
+  /** The client row's status. */
+  clientStatus: string | null;
+  healthcare: boolean | null;
+  protectedPatterns: readonly string[] | null;
+  brandPatterns: readonly string[] | null;
+  competitorNames: readonly string[] | null;
+  /** Confirmed services only. */
+  services: readonly ConfirmedService[] | null;
+  /** The client's own SEO target keywords. */
+  seoTargets: readonly string[] | null;
+  leads: readonly Lead[] | null;
+  /** Resource names this system paused and has not undone. */
+  pausedByUs: readonly string[] | null;
+  /** True where no person pressed Approve. */
+  automation: boolean;
+  now: Date;
+}
+
+export interface OpCtx {
+  customer: any;
+  customerId: string;
+  apply: boolean;
+  say: (line: string) => void;
+  facts: OpsFacts;
+}
+
+export interface OpResult { priorValues: PriorValue[]; rollback: string[]; results: { op: string; detail: unknown }[] }
+export const emptyResult = (): OpResult => ({ priorValues: [], rollback: [], results: [] });
+
+export function refuse(why: string): never {
+  throw new Error(`Guard: ${why} Nothing was changed.`);
+}
+
+/** Every new operation starts here. */
+export function requireClient(facts: OpsFacts | null | undefined): OpsFacts {
+  if (!facts) refuse("the client's records were not supplied, so this operation cannot be checked.");
+  if (facts.clientStatus == null) refuse("the client's status could not be read.");
+  if (facts.clientStatus === "churned") refuse("this client has churned.");
+  return facts;
+}
+
+export const gaqlString = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+/** The resource name must be of this kind, on this account. */
+export function checkRn(rn: unknown, customerId: string, collection: "adGroupCriteria" | "adGroupAds" | "adGroups" | "campaigns"): string {
+  const s = String(rn ?? "");
+  const tail = collection === "adGroups" || collection === "campaigns" ? "\\d+" : "\\d+~\\d+";
+  if (!new RegExp(`^customers/${customerId}/${collection}/${tail}$`).test(s)) refuse(`"${s}" is not a ${collection} resource on this account.`);
+  return s;
+}
+
+export function items<T>(body: unknown, max: number, what: string): T[] {
+  if (!Array.isArray(body) || !body.length) refuse(`the ${what} payload is empty.`);
+  if (body.length > max) refuse(`${body.length} ${what} items is more than the ${max} allowed in one change.`);
+  return body as T[];
+}
+
+// ── Permission ──────────────────────────────────────────────────────────────
+/** An increase (or loosening) of this much or more needs the marker. */
+export const PERMISSION_RATIO = 0.2;
+export const PERMISSION_MAX_AGE_MS = 14 * 86_400_000;
+
+/** Set by the app when a person gives permission. The worker never writes it. */
+export interface Permission { grantedBy: string; grantedAt: string; upTo: number }
+
+export function permitted(p: Permission | null | undefined, value: number, now: Date, direction: "up" | "down" = "up"): boolean {
+  if (!p || typeof p.grantedBy !== "string" || !p.grantedBy.trim() || p.grantedBy.startsWith("automation:")) return false;
+  const age = now.getTime() - Date.parse(p.grantedAt);
+  if (!(age >= -300_000 && age <= PERMISSION_MAX_AGE_MS)) return false;
+  if (!Number.isFinite(p.upTo)) return false;
+  return direction === "up" ? value <= p.upTo : value >= p.upTo;
+}
+
+// ── Change history ──────────────────────────────────────────────────────────
+/** change_event holds 30 days; one day inside that edge. */
+export const HISTORY_DAYS = 29;
+
+/** Oldest first. Null = unread, or a day came back full. */
+export async function recentChanges(customer: any, now: Date): Promise<CapturedChange[] | null> {
+  const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  try {
+    const { rows, capped } = await readChangeWindow(
+      (from, to) => customer.query(changeGaql(from, to)),
+      ymd(now.getTime() - HISTORY_DAYS * 86_400_000), ymd(now.getTime()), CHANGE_ROW_LIMIT,
+    );
+    if (capped.length) return null;
+    return rows.map(normalizeChangeEvent).filter((e): e is CapturedChange => e != null)
+      .sort((a, b) => a.changedAt.localeCompare(b.changedAt));
+  } catch {
+    return null;
+  }
+}
+
+export function fieldOf(json: string | null, path: string): unknown {
+  let o: any;
+  try { o = JSON.parse(json ?? "null"); } catch { return undefined; }
+  for (const k of path.split(".")) o = o?.[k] ?? o?.[k.replace(/_(\w)/g, (_, c) => c.toUpperCase())];
+  return o;
+}
+
+/** Events on one resource that touched one field. */
+export function changesTo(events: readonly CapturedChange[], resourceName: string, field: string): CapturedChange[] {
+  const flat = (s: string) => s.replace(/_/g, "").toLowerCase();
+  return events.filter((e) => e.changeResourceName === resourceName
+    && (e.changedFields == null || e.changedFields.split(",").some((f) => flat(f).endsWith(flat(field)))));
+}
+
+/** An automated change never writes over what a person did in the window. */
+export function guardPersonChange(facts: OpsFacts, events: readonly CapturedChange[] | null, resourceName: string, field: string, label: string): void {
+  if (!facts.automation) return;
+  if (events == null) refuse(`the change history could not be read, so whether a person set ${label} is unknown.`);
+  if (changesTo(events, resourceName, field).some((e) => e.actorKind !== "api")) {
+    refuse(`a person changed ${label} in the last ${HISTORY_DAYS} days.`);
+  }
+}

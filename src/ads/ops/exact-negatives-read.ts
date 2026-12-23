@@ -123,6 +123,17 @@ export async function readLeads(c: pg.Client, clientId: string, slug: string, ac
   ];
 }
 
+/** `readLeads`, refused where the click record does not cover the window. THROWS. `since` may be a day count. */
+export async function readFreshLeads(c: pg.Client, clientId: string, slug: string, accountId: string, since: string | number, now: Date): Promise<Lead[]> {
+  const today = day(now);
+  const from = typeof since === "number" ? addDays(today, -since) : since;
+  const scan = (await c.query(`SELECT covered_from, covered_to, ok FROM ads_click_scans WHERE platform = 'google_ads' AND account_id = $1`, [accountId])).rows[0] as any;
+  if (!scan?.ok || scan.covered_from > addDays(from, MAX_STALE_DAYS) || scan.covered_to < addDays(today, -MAX_STALE_DAYS - 1)) {
+    throw new Error("click record unread, short or stale");
+  }
+  return readLeads(c, clientId, slug, accountId, from);
+}
+
 export function toFinding(c: ExactNegCandidate, windowStart: string, windowEnd: string, economics: AuditInput["economics"]): DerivedFinding {
   const campaign = c.payload.body[0]!.campaign;
   const usd = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
@@ -179,13 +190,7 @@ export async function gatherExactNegatives(args: {
 
   const terms = await readTerms(customer, windowStart, windowEnd);
   const keywords = p.existingKeywords ?? null;
-  const leads = await orNull(async () => {
-    const scan = (await c.query(`SELECT covered_from, covered_to, ok FROM ads_click_scans WHERE platform = 'google_ads' AND account_id = $1`, [accountId])).rows[0] as any;
-    if (!scan?.ok || scan.covered_from > addDays(windowStart, MAX_STALE_DAYS) || scan.covered_to < addDays(today, -MAX_STALE_DAYS - 1)) {
-      throw new Error("click record unread, short or stale");
-    }
-    return readLeads(c, clientId, slug, accountId, windowStart);
-  });
+  const leads = await orNull(() => readFreshLeads(c, clientId, slug, accountId, windowStart, now));
   const changes = await orNull(async (): Promise<HumanChangeEvent[]> => {
     const scan = (await c.query(`SELECT covered_to, ok FROM ads_change_scans WHERE platform = 'google_ads' AND account_id = $1`, [accountId])).rows[0] as any;
     if (!scan?.ok || scan.covered_to < addDays(today, -MAX_STALE_DAYS)) throw new Error("change history unread or stale");

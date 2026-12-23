@@ -9,6 +9,8 @@ import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsen
 import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
+import { isAutomationApproval } from "./ads/autonomy/recheck.js";
+import { gatherOpsFacts } from "./ads/ops/facts.js";
 import { matchedWindows } from "./ads/matched-windows.js";
 import { readApplyBaseline } from "./ads/apply-baseline.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
@@ -225,8 +227,15 @@ async function main() {
       console.log(`\n▶ ${r.title}`);
       console.log(`   approved by ${r.approved_by ?? "?"} · ${r.platform} [${accountId}] · op ${payload.op}`);
 
+      // The added operations are checked against the client's own records.
+      const facts = r.platform === "google_ads"
+        ? await gatherOpsFacts(c, { clientId: r.client_id, accountId, automation: isAutomationApproval(r.approved_by) })
+        : null;
+
       // 1. Re-validate against the live account.
-      const v = await adapter.validate(payload.op, payload.body);
+      const v = r.platform === "google_ads"
+        ? await google.validate(payload.op, payload.body, [], facts)
+        : await adapter.validate(payload.op, payload.body);
       if (!v.ok) {
         tally.failed++;
         console.log(`   ✖ validation failed: ${v.message.slice(0, 400)}`);
@@ -288,7 +297,7 @@ async function main() {
       }
 
       const out = r.platform === "google_ads"
-        ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns)
+        ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns, facts)
         : await adapter.apply(payload.op, payload.body);
 
       if (!out.ok || !out.priorValues) {
