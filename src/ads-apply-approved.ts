@@ -148,7 +148,7 @@ async function main() {
     // Refusals that look across the whole batch, before anything is touched.
     const parse = (t: string | null | undefined) => { try { return t ? JSON.parse(t) : null; } catch { return null; } };
     const guards = guardApprovedBatch(approved.map((r) => ({
-      id: r.id, findingType: r.finding_type ?? "",
+      id: r.id, findingType: r.finding_type ?? "", accountKey: `${r.platform}:${r.account_id}`,
       payload: parse(r.change_payload_json),
       evidenceMetrics: parse(r.evidence_json)?.metrics ?? null,
     })));

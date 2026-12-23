@@ -38,6 +38,8 @@ export interface OpCtx {
   apply: boolean;
   say: (line: string) => void;
   facts: OpsFacts;
+  /** URLs known to be failing policy review. */
+  brokenUrls?: readonly string[];
 }
 
 export interface OpResult { priorValues: PriorValue[]; rollback: string[]; results: { op: string; detail: unknown }[] }

@@ -16,6 +16,8 @@ export interface ApprovedFinding {
   findingType: string;
   payload: { op: string; body: unknown } | null;
   evidenceMetrics: Record<string, number> | null;
+  /** Platform and account, for the per-run cap on new keywords. */
+  accountKey?: string;
 }
 
 export interface BudgetMove { key: string; dir: "up" | "down" | "flat" }
@@ -38,9 +40,11 @@ export function budgetMoves(payload: { op: string; body: unknown } | null): Budg
 export function touched(payload: { op: string; body: unknown } | null): string[] {
   if (!payload || !Array.isArray(payload.body) || payload.op === "budgets" || payload.op === "campaignNegatives") return [];
   return (payload.body as Array<Record<string, unknown>>)
-    .map((b) => b?.resourceName ?? b?.adGroupResourceName)
+    .map((b) => payload.op === "addKeywords" ? `${b?.campaignId}|${String(b?.term ?? "").toLowerCase()}` : b?.resourceName ?? b?.campaignResourceName ?? b?.adGroupResourceName ?? (b?.phrase ? `${b.campaignId}|${b.phrase}` : null))
     .filter((k): k is string => typeof k === "string" && !!k);
 }
+
+export const MAX_NEW_KEYWORDS_PER_RUN = 5;
 
 export interface GuardResult {
   /** finding id -> reason, for findings that must NOT be applied this run */
@@ -70,12 +74,22 @@ export function guardApprovedBatch(batch: ApprovedFinding[]): GuardResult {
     }
   }
   const held = new Set<string>();
+  const newKeywords = new Map<string, number>();
   for (const f of batch) {
     if (refused.has(f.id)) continue;
     const keys = touched(f.payload);
     if (keys.some((k) => held.has(k))) {
       refused.set(f.id, { kind: "stacked", reason: "Waiting: another approved change to the same item goes first in this run." });
       continue;
+    }
+    if (f.payload?.op === "addKeywords" && keys.length) {
+      const account = f.accountKey ?? "";
+      const total = (newKeywords.get(account) ?? 0) + keys.length;
+      if (total > MAX_NEW_KEYWORDS_PER_RUN) {
+        refused.set(f.id, { kind: "stacked", reason: `Waiting: at most ${MAX_NEW_KEYWORDS_PER_RUN} new keywords are added to an account in one run.` });
+        continue;
+      }
+      newKeywords.set(account, total);
     }
     for (const k of keys) held.add(k);
   }

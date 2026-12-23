@@ -6,6 +6,7 @@ import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
 import { applyKeywordBids, undoKeywordBid, type KeywordBidItem } from "./ads/ops/keyword-bids.js";
 import { applyEntityStatus, undoEntityStatus, type EntityKind, type EntityStatusItem } from "./ads/ops/entity-status.js";
+import { applyAddKeywords, undoAddKeywords, type AddKeywordItem } from "./ads/ops/add-keywords.js";
 import type { OpCtx, OpResult, OpsFacts } from "./ads/ops/common.js";
 
 /**
@@ -75,6 +76,7 @@ export interface ChangeSet {
   removeAssets?: { assetId: string; label: string; reason: string }[];
   keywordBids?: KeywordBidItem[];
   entityStatus?: EntityStatusItem[];
+  addKeywords?: AddKeywordItem[];
   /**
    * Tell Smart Bidding to ignore conversion data over a stated date range.
    *
@@ -120,13 +122,15 @@ export type PriorValue =
   | { kind: "asset_detached"; assetId: string; label: string; level: string; resourceName: string }
   | { kind: "data_exclusion_created"; name: string; startDateTime: string; endDateTime: string; resourceNames: string[] }
   | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; newCpcMicros: number }
-  | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" };
+  | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" }
+  | { kind: "keywords_added"; resourceNames: string[]; terms: string[] };
 
 /** The operations in src/ads/ops/. Each needs the client's records (`facts`) and
  *  refuses without them, so the hand-run CLI cannot use them. */
 const ADDED_OPS: [keyof ChangeSet, (ctx: OpCtx, body: unknown) => Promise<OpResult>][] = [
   ["keywordBids", applyKeywordBids],
   ["entityStatus", applyEntityStatus],
+  ["addKeywords", applyAddKeywords],
 ];
 
 export interface ApplyOutcome {
@@ -561,7 +565,7 @@ export async function applyChangeSet(
   if (added.length) {
     if (added.length > 1 || priorValues.length) throw new Error("Guard: one added operation per change set, on its own. Nothing more was changed.");
     const [key, run] = added[0]!;
-    const out = await run({ customer, customerId, apply, say, facts: opts.facts as OpsFacts }, cs[key]);
+    const out = await run({ customer, customerId, apply, say, facts: opts.facts as OpsFacts, brokenUrls: cs.brokenUrls }, cs[key]);
     priorValues.push(...out.priorValues);
     rollback.push(...out.rollback);
     results.push(...out.results);
@@ -645,6 +649,9 @@ export async function rollbackChangeSet(
         break;
       case "entity_status":
         undone(await undoEntityStatus(ctx, pv), `${pv.entity} "${pv.label}" back to ${pv.from}`);
+        break;
+      case "keywords_added":
+        undone(await undoAddKeywords(ctx, pv), `removed new keyword(s) ${pv.terms.join(", ")}`);
         break;
       case "asset_detached": {
         say(`  ⚠ asset "${pv.label}" (${pv.assetId}) was detached at ${pv.level} level — re-linking needs the original field type, so this one is manual.`);

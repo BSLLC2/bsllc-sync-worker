@@ -1,0 +1,163 @@
+/**
+ * OP `addKeywords`: a new EXACT keyword in an existing ad group. Three sources:
+ * a search that already converted, stored keyword research, or a stored organic
+ * search from Search Console. No bid is ever set, so it starts at the ad
+ * group's own bid, and no budget is touched.
+ */
+import { ENTITY_STATUS, enumName, readNegativeRules } from "../google-ads-adapter.js";
+import { PROMOTE_MIN_CONVERSIONS } from "../query-promotion.js";
+import { serviceBlockVerdict, type ConfirmedService } from "../service-relevance.js";
+import { firstBlockingNegative, negativeBlocks, rulesForCampaign, shapeCampaignNegativeRules, type NegativeMatchType, type NegativeRule } from "../negative-match.js";
+import { norm, usableAsKeyword } from "./exact-negatives.js";
+import { fittingAdGroup, type FitKeyword } from "./ad-group-fit.js";
+import {
+  emptyResult, gaqlString, items, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts,
+} from "./common.js";
+import type { PriorValue } from "../../apply-ads-changes.js";
+
+export const MAX_NEW_KEYWORDS = 5;
+/** Stored research or organic data older than this backs no new keyword. */
+export const MAX_RESEARCH_AGE_DAYS = 30;
+export type KeywordIdeaSource = "search_term" | "keyword_gap" | "search_console";
+
+export interface AddKeywordItem {
+  campaignId: string;
+  term: string;
+  source: KeywordIdeaSource;
+  /** Required for keyword_gap and search_console; a converted search names its own. */
+  adGroupResourceName?: string;
+  /** YYYY-MM-DD the research or organic data was read. Same two sources. */
+  dataDate?: string;
+  reason: string;
+}
+
+const MATCH: Record<string, NegativeMatchType> = { "2": "EXACT", "3": "PHRASE", "4": "BROAD", EXACT: "EXACT", PHRASE: "PHRASE", BROAD: "BROAD" };
+const matchOf = (v: unknown): NegativeMatchType => MATCH[String(v ?? "")] ?? "UNKNOWN";
+
+/** Why this text may not be a keyword for this client, or null. Shared with the
+ *  findings run, so a finding and its apply judge a term the same way. */
+export function termRefusal(term: string, facts: Pick<OpsFacts, "protectedPatterns" | "services" | "seoTargets" | "competitorNames">): string | null {
+  const t = norm(term);
+  if (!usableAsKeyword(term) || !t) return "it cannot be used as a keyword";
+  if (facts.protectedPatterns == null) return "the protected and brand terms could not be read";
+  const low = term.toLowerCase();
+  if (facts.protectedPatterns.some((p) => p && low.includes(p.toLowerCase()))) return "it carries a protected or brand term";
+  if (facts.competitorNames?.some((p) => p && low.includes(p.toLowerCase()))) return "it carries a competitor's name";
+  const chosen = facts.seoTargets?.some((s) => norm(s) === t);
+  if (chosen) return null;
+  if (facts.services == null) return "the confirmed services could not be read, or none is confirmed";
+  if (!serviceBlockVerdict(term, facts.services as ConfirmedService[])) return "no confirmed service or chosen SEO keyword covers it";
+  return null;
+}
+
+interface Held { criterionResourceName: string; text: string; matchType: string; adGroupRn: string; campaignId: string; live: boolean }
+
+export async function readKeywords(customer: any): Promise<Held[]> {
+  const rows = await customer.query(`
+    SELECT ad_group_criterion.resource_name, ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type,
+           ad_group_criterion.status, ad_group.resource_name, ad_group.status, campaign.id, campaign.status
+      FROM ad_group_criterion
+     WHERE ad_group_criterion.type = 'KEYWORD' AND ad_group_criterion.negative = FALSE
+       AND ad_group_criterion.status != 'REMOVED'`);
+  return rows.map((r: any) => ({
+    criterionResourceName: String(r.ad_group_criterion?.resource_name ?? ""),
+    text: String(r.ad_group_criterion?.keyword?.text ?? ""), matchType: matchOf(r.ad_group_criterion?.keyword?.match_type),
+    adGroupRn: String(r.ad_group?.resource_name ?? ""), campaignId: String(r.campaign?.id ?? ""),
+    live: [r.ad_group_criterion?.status, r.ad_group?.status, r.campaign?.status].every((s) => enumName(ENTITY_STATUS, s) === "ENABLED"),
+  }));
+}
+
+/** The ad group a converted search converted in most. */
+async function provenAdGroup(customer: any, campaignId: string, term: string, now: Date): Promise<string> {
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const rows = await customer.query(`
+    SELECT search_term_view.search_term, ad_group.resource_name, campaign.id, metrics.conversions
+      FROM search_term_view
+     WHERE segments.date BETWEEN '${day(now.getTime() - 90 * 86_400_000)}' AND '${day(now.getTime())}'
+       AND campaign.id = ${campaignId} AND metrics.conversions > 0`);
+  const by = new Map<string, number>();
+  for (const r of rows) {
+    if (norm(String(r.search_term_view?.search_term ?? "")) !== norm(term)) continue;
+    const g = String(r.ad_group?.resource_name ?? "");
+    by.set(g, (by.get(g) ?? 0) + Number(r.metrics?.conversions ?? 0));
+  }
+  const total = Array.from(by.values()).reduce((a, b) => a + b, 0);
+  if (total < PROMOTE_MIN_CONVERSIONS) refuse(`"${term}" has not converted ${PROMOTE_MIN_CONVERSIONS} times in this campaign in 90 days.`);
+  return Array.from(by).sort((a, b) => b[1] - a[1])[0]![0];
+}
+
+export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpResult> {
+  const facts = requireClient(ctx.facts);
+  const list = items<AddKeywordItem>(body, MAX_NEW_KEYWORDS, "new keyword");
+  const held = await readKeywords(ctx.customer);
+  const negRows = await ctx.customer.query(`
+    SELECT campaign.id, campaign_criterion.resource_name, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type
+      FROM campaign_criterion
+     WHERE campaign_criterion.negative = TRUE AND campaign_criterion.type = 'KEYWORD'`);
+  const negatives = await readNegativeRules(ctx.customer, shapeCampaignNegativeRules(negRows, matchOf), ctx.say);
+  if (negatives.unread.length || !negatives.byCampaign) refuse("the account's negative keywords could not all be read.");
+
+  const payload: { ad_group: string; status: "ENABLED"; keyword: { text: string; match_type: "EXACT" } }[] = [];
+  const added = new Set<string>();
+  for (const i of list) {
+    const why = termRefusal(i.term, facts);
+    if (why) refuse(`"${i.term}" is not added: ${why}.`);
+    if (!/^\d+$/.test(String(i.campaignId))) refuse(`"${i.term}" names no campaign.`);
+    const t = norm(i.term);
+    if (added.has(t) || held.some((k) => norm(k.text) === t)) refuse(`"${i.term}" is already a keyword.`);
+    added.add(t);
+
+    let group: string;
+    if (i.source === "search_term") {
+      group = await provenAdGroup(ctx.customer, i.campaignId, i.term, facts.now);
+    } else if (i.source === "keyword_gap" || i.source === "search_console") {
+      const age = (facts.now.getTime() - Date.parse(`${i.dataDate}T00:00:00Z`)) / 86_400_000;
+      if (!(age >= -1 && age <= MAX_RESEARCH_AGE_DAYS)) refuse(`the data behind "${i.term}" is undated or older than ${MAX_RESEARCH_AGE_DAYS} days.`);
+      // Nothing bought this search yet, so a keyword already matching it covers it.
+      if (held.some((k) => k.live && k.matchType !== "EXACT" && negativeBlocks(i.term, { text: k.text, matchType: k.matchType as NegativeMatchType, source: "campaign" }))) {
+        refuse(`a live keyword already covers "${i.term}".`);
+      }
+      const fit = fittingAdGroup(i.term, held.filter((k) => k.live && k.campaignId === i.campaignId).map((k): FitKeyword => ({ text: k.text, adGroupKey: k.adGroupRn })));
+      if (!fit || fit !== i.adGroupResourceName) refuse(`no existing ad group clearly fits "${i.term}" as the finding had it.`);
+      group = fit!;
+    } else refuse(`"${i.term}" has no known source.`);
+
+    const g = await ctx.customer.query(`
+      SELECT ad_group.resource_name, ad_group.status, campaign.status, campaign.id
+        FROM ad_group WHERE ad_group.resource_name = ${gaqlString(group!)}`);
+    if (!g.length || [g[0].ad_group?.status, g[0].campaign?.status].some((s) => enumName(ENTITY_STATUS, s) !== "ENABLED") || String(g[0].campaign?.id) !== i.campaignId) {
+      refuse(`the ad group for "${i.term}" is not live.`);
+    }
+    const groupNegatives: NegativeRule[] = (await ctx.customer.query(`
+      SELECT ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type, ad_group.resource_name
+        FROM ad_group_criterion
+       WHERE ad_group_criterion.type = 'KEYWORD' AND ad_group_criterion.negative = TRUE
+         AND ad_group.resource_name = ${gaqlString(group!)}`))
+      .map((r: any) => ({ text: String(r.ad_group_criterion?.keyword?.text ?? ""), matchType: matchOf(r.ad_group_criterion?.keyword?.match_type), source: "campaign" as const }));
+    if (firstBlockingNegative(i.term, [...rulesForCampaign(negatives, i.campaignId)!, ...groupNegatives])) refuse(`a negative keyword blocks "${i.term}".`);
+    payload.push({ ad_group: group!, status: "ENABLED", keyword: { text: i.term.trim(), match_type: "EXACT" } });
+  }
+
+  await ctx.customer.adGroupCriteria.create(payload, { validate_only: true });
+  for (const p of payload) ctx.say(`  ✅ new exact keyword [${p.keyword.text}] — validated`);
+  const out = emptyResult();
+  if (!ctx.apply) return out;
+  const res: any = await ctx.customer.adGroupCriteria.create(payload);
+  const names: string[] = (res?.results ?? []).map((r: any) => r.resource_name).filter(Boolean);
+  if (names.length) {
+    out.priorValues = [{ kind: "keywords_added", resourceNames: names, terms: payload.map((p) => p.keyword.text) }];
+    out.rollback = names.map((n) => `new keyword: remove ${n}`);
+    out.results = [{ op: "addKeywords", detail: res }];
+    const after = await readKeywords(ctx.customer).catch(() => []);
+    const missing = payload.filter((p) => !after.some((k) => k.adGroupRn === p.ad_group && norm(k.text) === norm(p.keyword.text)));
+    ctx.say(missing.length ? `     APPLIED, but the read-back did not find ${missing.map((m) => m.keyword.text).join(", ")}` : `     APPLIED and read back`);
+  }
+  return out;
+}
+
+/** Removes only the criteria this created, by their recorded names. */
+export async function undoAddKeywords(ctx: OpCtx, pv: Extract<PriorValue, { kind: "keywords_added" }>): Promise<string | null> {
+  await ctx.customer.adGroupCriteria.remove(pv.resourceNames, { validate_only: true });
+  if (ctx.apply) await ctx.customer.adGroupCriteria.remove(pv.resourceNames);
+  return null;
+}

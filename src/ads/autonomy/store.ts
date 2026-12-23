@@ -22,6 +22,7 @@ export interface ChangeToCheck {
 export const ADDED_OPERATION_KEYS: Record<string, string> = {
   keywordBids: "keyword_bid",
   entityStatus: "entity_status",
+  addKeywords: "add_keyword",
 };
 
 /** Which registered operation a change is. Anything not plainly one of them is
