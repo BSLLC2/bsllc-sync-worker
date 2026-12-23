@@ -2,6 +2,7 @@ import "dotenv/config";
 import { judgeIdeas, type IdeaJudgement } from "./ads/idea-relevance.js";
 import { isNational, placeLabel, UNITED_STATES } from "./research-location.js";
 import { containAndCap, containsAllWords, judgingInputs, perSeedLimit, providerSeeds } from "./ads/idea-seeds.js";
+import { mapLimit } from "./map-limit.js";
 
 /**
  * Thin DataForSEO API client. Two surfaces we use:
@@ -155,19 +156,6 @@ function domainMatches(target: string, itemDomain?: string, itemUrl?: string): b
 }
 
 /** Run `fn` over `items` with at most `limit` in flight at once. */
-async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  async function worker() {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i] as T);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
-
 /**
  * A failure worth asking again: the provider's own server trouble (5xxxx), its rate limit (40202, 429) or a dropped connection.
  * A rejected place, a bad login and a balance problem are not: asking again changes nothing and spends units.
@@ -196,7 +184,7 @@ export async function serpRanks(
   tasks: SerpTask[],
 ): Promise<SerpResult[]> {
   if (!tasks.length) return [];
-  return mapWithConcurrency(tasks, 8, async (t): Promise<SerpResult> => {
+  return mapLimit(tasks, 8, async (t): Promise<SerpResult> => {
     try {
       let resp: any = null;
       let rt: any = null;
@@ -1015,7 +1003,7 @@ export async function keywordDiscovery(
     }
   };
   if (national) {
-    const settled = await mapWithConcurrency(searches, 4, async (search) => {
+    const settled = await mapLimit(searches, 4, async (search) => {
       try {
         const r = await keywordSuggestions(creds, search, locationName, languageName, perSeed);
         return { search, ok: true as const, ...r };
