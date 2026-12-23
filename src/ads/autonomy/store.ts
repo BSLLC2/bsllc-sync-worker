@@ -22,6 +22,7 @@ export interface ChangeToCheck {
 export const ADDED_OPERATION_KEYS: Record<string, string> = {
   keywordBids: "keyword_bid",
   entityStatus: "entity_status",
+  bidTargets: "bid_target",
   createRsa: "create_rsa",
   phraseNegatives: "phrase_negative",
   addKeywords: "add_keyword",
