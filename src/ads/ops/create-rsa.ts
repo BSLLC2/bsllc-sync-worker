@@ -146,6 +146,17 @@ export async function undoCreateRsa(ctx: OpCtx, pv: Extract<PriorValue, { kind: 
       left.push(`${n} was edited after it was added, so it was left running.`);
     } else pause.push(n);
   });
+  // With no history to check against, the ad group is never left with nothing serving.
+  if (!events) {
+    for (const n of [...pause]) {
+      const live = ads.find((a) => a.resourceName === n)!;
+      const serving = (a: LiveAd) => a.status === "ENABLED" && a.approved;
+      if (serving(live) && !ads.some((a) => a.adGroupRn === live.adGroupRn && !pause.includes(a.resourceName) && serving(a))) {
+        pause.splice(pause.indexOf(n), 1);
+        left.push(`${n} is the last serving ad in its ad group and the change history could not be read, so it was left running.`);
+      }
+    }
+  }
   if (pause.length) {
     const payload = pause.map((resource_name) => ({ resource_name, status: "PAUSED" }));
     await ctx.customer.adGroupAds.update(payload, { validate_only: true });

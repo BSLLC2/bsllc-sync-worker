@@ -1,5 +1,6 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
+import { gaqlString } from "./ads/ops/common.js";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { GoogleAdsApi } from "google-ads-api";
@@ -640,11 +641,21 @@ export async function rollbackChangeSet(
         break;
       }
       case "keyword_final_urls": {
-        const payload = [{ resource_name: pv.resourceName, final_urls: pv.finalUrls }];
-        await customer.adGroupCriteria.update(payload, { validate_only: true });
+        // The raw mutate with its mask: the typed update drops an empty list, leaving the URL in place.
+        const ops: any[] = [{ entity: "ad_group_criterion", operation: "update", resource: { resource_name: pv.resourceName, final_urls: pv.finalUrls } }];
+        await customer.mutateResources(ops, { validate_only: true });
         say(`  ✅ restore final URLs for "${pv.keyword}" → ${pv.finalUrls.length ? pv.finalUrls.join(", ") : "(inherits ad)"} — validated`);
-        if (opts.apply) { await customer.adGroupCriteria.update(payload); say(`     RESTORED`); }
-        restored.push(`final URLs for "${pv.keyword}"`);
+        let left: string | null = null;
+        if (opts.apply) {
+          await customer.mutateResources(ops);
+          const rows = await customer.query(`
+            SELECT ad_group_criterion.resource_name, ad_group_criterion.final_urls
+              FROM ad_group_criterion
+             WHERE ad_group_criterion.resource_name = ${gaqlString(pv.resourceName)}`);
+          const now: string[] | null = rows[0] ? rows[0].ad_group_criterion?.final_urls ?? [] : null;
+          if (!now || JSON.stringify(now) !== JSON.stringify(pv.finalUrls)) left = `"${pv.keyword}": the final URL undo was sent but the read-back did not confirm it. Check it in the account.`;
+        }
+        undone(left, `final URLs for "${pv.keyword}"`);
         break;
       }
       case "data_exclusion_created": {

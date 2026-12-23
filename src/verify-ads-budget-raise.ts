@@ -8,9 +8,9 @@ function ok(name: string, cond: boolean, detail = "") {
 }
 
 /** Approved $3,000, so 20% over is $3,600. One budget at $100/day. */
-function world(o: { client?: object | null; approved?: number | null; scan?: object; pending?: unknown[]; spentMicros?: number; live?: number } = {}) {
+function world(o: { client?: object | null; approved?: number | null; scan?: object; pending?: unknown[]; spentMicros?: number; live?: number; months?: number[] } = {}) {
   const c = { query: async (q: string) => ({ rows:
-    /client_targets/.test(q) ? (o.approved === null ? [] : [{ ad_budget_cents: o.approved ?? 300_000 }])
+    /client_targets/.test(q) ? (o.months ? o.months.filter((v) => !/ad_budget_cents > 0/.test(q) || v > 0).slice(0, 1).map((v) => ({ ad_budget_cents: v })) : o.approved === null ? [] : [{ ad_budget_cents: o.approved ?? 300_000 }])
     : /ads_daily_scans/.test(q) ? [o.scan ?? { covered_from: "2026-10-01", covered_to: "2026-12-22" }]
     : /ads_daily_metrics/.test(q) ? [{ account_id: "1", micros: o.spentMicros ?? 1_000_000_000 }]
     : /FROM ads_findings/.test(q) ? (o.pending ?? []).map((p) => ({ change_payload_json: JSON.stringify(p) }))
@@ -42,6 +42,10 @@ async function main() {
   ok("unread live budgets refuse", /could not read the live budgets/.test((await run(dark, move(100_000_000, 110_000_000))) ?? ""));
   ok("an unread client row refuses", /could not be read/.test((await run(world({ client: null }), move(100_000_000, 110_000_000))) ?? ""));
   ok("the first of the month refuses", /could not read/.test((await run(world(), move(100_000_000, 110_000_000), "2026-12-01T12:00:00Z")) ?? ""));
+  ok("a newer zero budget is not skipped for an older one", /no approved monthly budget/.test((await run(world({ months: [0, 300_000] }), move(100_000_000, 110_000_000))) ?? ""));
+  const mixed = [...move(100_000_000, AT), ...move(50_000_000, 20_000_000)];
+  ok("a cut in the same finding does not hide a raise", /permission/.test((await run(world(), mixed)) ?? ""));
+  ok("nor in a pending one", /permission/.test((await run(world({ pending: [{ op: "budgets", body: [...move(100_000_000, 112_000_000), ...move(50_000_000, 20_000_000)] }] }), move(100_000_000, 112_000_000))) ?? ""));
   ok("a reduction is never refused", (await run(world({ approved: null }), move(100_000_000, 80_000_000))) === null);
 
   // Two raises in one run, +$12/day each on $100: one fits, both do not.

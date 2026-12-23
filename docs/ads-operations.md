@@ -28,6 +28,9 @@ Against the tightest of today, 29 days ago, and the value before the first autom
 ## Budget raises at apply (R214)
 Google Ads: a raise applies while the month (spend so far plus committed, and the full-month run rate, both) stays under 120% of the approved monthly budget; 120% or more needs the client's automatic-raise consent on. Client maximum, withdrawn consent and anything unreadable refuse; the first of the month refuses (no finished day). Restated from the dashboard's `permission.ts`, not copied; the automatic-raise conditions are checked by the dashboard only. Other platforms keep the earlier consent check.
 
+## Undo and counting
+Only applied, verifying, won and lost findings count as already raised; one with no approver counts as automated. The newest budget row decides, and zero or empty refuses. Toward 120% only raises count, never netted against cuts. With unread change history, undo leaves added keywords, and any new ad that is the last one serving, to a person.
+
 ## Guards
 - keywordBids: MANUAL_CPC or ENHANCED_CPC only; live bid must equal `fromBidMicros`; max 2x, 20 items. 20% or more needs the marker, measured against the lower of today's bid and the bid 29 days ago (change history). No history, no raise. Automation refuses a keyword or ad group bid a person changed in 29 days.
 - entityStatus: keyword pause refuses any lifetime conversion or tied lead; ad pause refuses the last enabled, approved ad; ad group pause refuses conversions or leads; only ad groups are enabled, and only where we recorded the pause AND change history shows the last status change was that API pause. So a pause older than 29 days is never reversed automatically.

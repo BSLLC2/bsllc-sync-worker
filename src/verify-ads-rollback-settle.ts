@@ -26,6 +26,12 @@ async function main() {
   ok("applied raises are read back from our records", f.applied?.[0]?.before === 800_000 && f.applied[0].after === 900_000 && f.applied[0].automation === true);
   d = db((q) => (/rollback_json/.test(q) ? [{ approved_by: "a", applied_at: "2026-10-01", rollback_json: "{broken" }] : []));
   ok("unreadable records are null", (await gatherOpsFacts(d.c, { clientId: "c", accountId: "1", automation: true })).applied === null);
+  const row = (status: string, by: string | null) => ({ status, approved_by: by, applied_at: "2026-10-01", rollback_json: JSON.stringify([{ kind: "keyword_bid", resourceName: status, priorEffectiveMicros: 1_000_000, newCpcMicros: 1_150_000 }]) });
+  const all = [row("applied", null), row("proposed", null), row("approved", "a person"), row("dismissed", "a person")];
+  d = db((q) => (/rollback_json, approved_by/.test(q) ? all.filter((r) => (/status IN \('applied','verifying','won','lost'\)/.test(q) ? r.status === "applied" : r.status !== "reverted")) : []));
+  const counted = (await gatherOpsFacts(d.c, { clientId: "c", accountId: "1", automation: true })).applied;
+  ok("an undone change re-raised does not count as applied", counted?.length === 1 && counted[0]!.resourceName === "applied", JSON.stringify(counted?.map((r) => r.resourceName)));
+  ok("a cleared approver never reads as a person", counted?.find((r) => r.resourceName === "applied")?.automation === true);
   finish("rollback and record");
 }
 main().catch((e) => { console.error(e); process.exit(1); });

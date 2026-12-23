@@ -176,7 +176,9 @@ export async function undoAddKeywords(ctx: OpCtx, pv: Extract<PriorValue, { kind
   const left: string[] = [];
   const remove: string[] = [];
   for (const k of await liveCriteria(ctx.customer, pv.resourceNames)) {
-    if (k.status !== "ENABLED" || k.bid > 0 || k.urls > 0 || (events && personEdited(events, k.resourceName))) {
+    if (!events) {
+      left.push(`${k.resourceName}: the change history could not be read, so a person may have edited it. It was left; remove it by hand if nobody has.`);
+    } else if (k.status !== "ENABLED" || k.bid > 0 || k.urls > 0 || personEdited(events, k.resourceName)) {
       left.push(`${k.resourceName} was changed after it was added, so it was left as it is.`);
     } else remove.push(k.resourceName);
   }

@@ -22,8 +22,10 @@ export async function gatherOpsFacts(
   const targets = await seoTargetsFor(c, args.clientId);
   const applied = await orNull(async () => recordsFrom((await c.query(
     `SELECT rollback_json, approved_by, applied_at FROM ads_findings
-      WHERE client_id = $1 AND account_id = $2 AND rollback_json IS NOT NULL AND status <> 'reverted'`,
-    [args.clientId, args.accountId])).rows as any[], isAutomationApproval));
+      WHERE client_id = $1 AND account_id = $2 AND rollback_json IS NOT NULL AND status IN ('applied','verifying','won','lost')`,
+    [args.clientId, args.accountId])).rows as any[],
+    // No approver on record is never read as a person: a cleared one must not restart the 20% count.
+    (by) => !by || isAutomationApproval(by)));
   // A person's edits from the stored change history, which goes back further than the platform's.
   // Unread = none known, which only makes the measure stricter.
   const personSets = await orNull(async () => (await c.query(

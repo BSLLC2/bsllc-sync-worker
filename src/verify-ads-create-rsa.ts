@@ -36,6 +36,14 @@ async function main() {
   f.customer.adGroupAds.update = async () => ({});
   ok("an undo the read-back does not confirm is manual", (await undo(f, made.priorValues)).manual.length === 1);
 
+  const blind = (x: Fake) => { const q = x.customer.query; x.customer.query = async (s: string) => { if (/change_/.test(s)) throw new Error("down"); return q(s); }; return x; };
+  f = account();
+  made = await run(f, [item()]);
+  Object.assign(f.tables.ad_group_ad![1].ad_group_ad, { policy_summary: { approval_status: 4 } });
+  f.tables.ad_group_ad![0].ad_group_ad.status = "PAUSED";
+  const r = await undo(blind(f), made.priorValues);
+  ok("unread history never pauses the last serving ad", f.tables.ad_group_ad![1].ad_group_ad.status === "ENABLED" && /last serving ad/.test(r.manual.join(" ")), r.manual.join(" "));
+
   const pinned = account();
   pinned.tables.ad_group_ad![0].ad_group_ad.ad.responsive_search_ad.headlines[0].pinned_field = 2;
   await refused("a group that pins headlines", pinned, () => run(pinned, [item()]), /pins/);

@@ -10,6 +10,8 @@ const DAYS_PER_MONTH = 30.4;
 const MICROS_PER_CENT = 10_000;
 
 interface Move { from: number; to: number }
+/** Raises only: a cut in the same finding never makes room for one. */
+const raisedBy = (moves: readonly Move[]) => moves.reduce((s, m) => s + Math.max(0, m.to - m.from), 0);
 /** Null = an item does not say what it moves from and to. */
 function movesOf(body: unknown): Move[] | null {
   if (!Array.isArray(body) || !body.length) return null;
@@ -43,9 +45,10 @@ export async function googleRaiseRefusal(c: pg.Client, a: RaiseRead): Promise<st
     const daysLeft = new Date(Date.UTC(a.now.getUTCFullYear(), a.now.getUTCMonth() + 1, 0)).getUTCDate() - day + 1;
 
     const target = (await c.query(
-      `SELECT ad_budget_cents FROM client_targets WHERE client_id = $1 AND month <= $2 AND ad_budget_cents > 0 ORDER BY month DESC LIMIT 1`,
+      `SELECT ad_budget_cents FROM client_targets WHERE client_id = $1 AND month <= $2 ORDER BY month DESC LIMIT 1`,
       [a.clientId, month])).rows[0];
-    const approved = target ? Number(target.ad_budget_cents) : null;
+    // The newest row is the answer, even when it says zero or nothing: an older figure is not approval.
+    const approved = Number(target?.ad_budget_cents) || null;
 
     what = "this month's spend";
     if (day === 1) return unread(`${what} (the first of the month has no finished day yet)`);
@@ -84,9 +87,9 @@ export async function googleRaiseRefusal(c: pg.Client, a: RaiseRead): Promise<st
       if (payload?.op !== "budgets") continue;
       const theirs = movesOf(payload.body);
       if (!theirs) return unread("a pending budget change");
-      const daily = theirs.reduce((s, m) => s + m.to - m.from, 0);
-      pendingCents += Math.max(0, (daily * daysLeft) / MICROS_PER_CENT);
-      pendingDaily += Math.max(0, daily);
+      const daily = raisedBy(theirs);
+      pendingCents += (daily * daysLeft) / MICROS_PER_CENT;
+      pendingDaily += daily;
     }
 
     what = "what the client agreed to";
@@ -98,7 +101,7 @@ export async function googleRaiseRefusal(c: pg.Client, a: RaiseRead): Promise<st
       clientCeilingCents: ceiling > 0 ? ceiling : null,
     } : null;
 
-    const delta = moves.reduce((s, m) => s + m.to - m.from, 0);
+    const delta = raisedBy(moves);
     const committed = Math.round(monthToDateCents + (dailyNow * daysLeft) / MICROS_PER_CENT + pendingCents + (delta * daysLeft) / MICROS_PER_CENT);
     const runRate = Math.round(((dailyNow + pendingDaily + delta) * DAYS_PER_MONTH) / MICROS_PER_CENT);
     return raiseRefusal(Math.max(committed, runRate), approved, consent);

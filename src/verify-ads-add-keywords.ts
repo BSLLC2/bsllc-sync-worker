@@ -51,6 +51,25 @@ async function main() {
   f.customer.adGroupCriteria.remove = async () => ({});
   ok("an undo the read-back does not confirm is manual", (await undo(f, out.priorValues)).manual.length === 1);
 
+  f = scoped(account());
+  out = await run(f, [term()]);
+  const read = f.customer.query;
+  f.customer.query = async (q: string) => { if (/change_/.test(q)) throw new Error("down"); return read(q); };
+  const blind = await undo(f, out.priorValues);
+  ok("unread history leaves added keywords, and says so", count(f) === 2 && /change history could not be read/.test(blind.manual.join(" ")));
+
+  const urls = (x: Fake) => x.tables.ad_group_criterion![0].ad_group_criterion.final_urls;
+  const pv = [{ kind: "keyword_final_urls" as const, keyword: "roof repair", resourceName: rn("adGroupCriteria", "55~1"), finalUrls: [] }];
+  f = scoped(account());
+  f.tables.ad_group_criterion![0].ad_group_criterion.final_urls = ["https://example.com/a"];
+  const cleared = await undo(f, pv);
+  ok("undo really clears a keyword's own URL", urls(f).length === 0 && cleared.restored.length === 1, JSON.stringify(urls(f)));
+  f.tables.ad_group_criterion![0].ad_group_criterion.final_urls = ["https://example.com/a"];
+  f.customer.mutateResources = async () => ({});
+  f.customer.adGroupCriteria.update = async () => ({});
+  const stuck = await undo(f, pv);
+  ok("an unconfirmed URL undo is not reported restored", stuck.restored.length === 0 && stuck.manual.length === 1);
+
   for (const source of ["keyword_gap", "search_console"]) {
     f = scoped(account());
     await run(f, [gap({ source })]);
