@@ -13,7 +13,7 @@ import { GAP_MIN_TERM_VOLUME } from "../keyword-gap.js";
 import { negativeBlocks, rulesForCampaign, type NegativeMatchType } from "../negative-match.js";
 import { keywordCanServe } from "../query-promotion.js";
 import { rankImpact } from "../impact-rank.js";
-import { norm, CUT_VALUE_SHARE } from "./exact-negatives.js";
+import { norm, cutValueCents, NAMED_CUT_VALUE_SHARE } from "./exact-negatives.js";
 import { fitKeywords, fittingAdGroup } from "./ad-group-fit.js";
 import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, termRefusal, type AddKeywordItem } from "./add-keywords.js";
 import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
@@ -22,7 +22,7 @@ import { liveTarget } from "./bid-targets.js";
 import { factsWriter, validateAdCopy, type AdCopyWriter } from "./ad-copy.js";
 import { readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
-import { gaqlString, type OpsFacts } from "./common.js";
+import type { OpsFacts } from "./common.js";
 
 export const PHRASE_FINDING_TYPE = "phrase_negative_term";
 export const BID_STEP = 0.15;
@@ -266,7 +266,9 @@ export async function phraseFindings(a: DetectArgs): Promise<DerivedFinding[]> {
     for (const c of a.input.campaigns) {
       const hits = a.input.searchTerms.filter((t) => t.campaignId === c.id && negativeBlocks(t.term, { text: phrase, matchType: "PHRASE", source: "campaign" }));
       const cost = hits.reduce((s, t) => s + t.costMicros, 0);
-      const floor = value?.customerValueCents && value.closeRatePct ? value.customerValueCents * value.closeRatePct * 100 * CUT_VALUE_SHARE * 0.4 : 25_000_000;
+      // The same share of one lead's value the exact negative uses for a named business; $25 where unrecorded.
+      const lead = value && cutValueCents({ customerValueCents: value.customerValueCents, closeRatePct: value.closeRatePct });
+      const floor = lead ? lead * 10_000 * NAMED_CUT_VALUE_SHARE : 25_000_000;
       if (cost < floor || rulesForCampaign(a.input.negativeRules, c.id)?.some((r) => negativeBlocks(phrase, r)) !== false) continue;
       if (phraseRefusal(phrase, { campaignName: c.name, ...reads, facts: a.facts })) continue;
       const usd = `$${(cost / 1e6).toFixed(2)}`;
@@ -298,7 +300,7 @@ export async function organicQueries(c: pg.Client, clientId: string, now: Date):
         ORDER BY query, month DESC`, [clientId, since]);
     return (rows as any[]).map((r) => ({ query: String(r.query), clicks: Number(r.clicks ?? 0), impressions: Number(r.impressions ?? 0),
       position: r.position == null ? null : Number(r.position), readOn: String(r.read_on) }))
-      .sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions || gaqlString(a.query).localeCompare(gaqlString(b.query)));
+      .sort((a, b) => b.clicks - a.clicks || b.impressions - a.impressions || a.query.localeCompare(b.query));
   } catch {
     return null;
   }

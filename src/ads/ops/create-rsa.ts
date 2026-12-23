@@ -25,15 +25,20 @@ const isRsa = (t: unknown) => t === "RESPONSIVE_SEARCH_AD" || String(t) === "15"
 const APPROVED = new Set(["4", "5", "APPROVED", "APPROVED_LIMITED"]);
 const texts = (a: any) => (Array.isArray(a) ? a.map((x: any) => String(x?.text ?? "")).filter(Boolean) : []);
 
+export interface LiveAd {
+  adGroupRn: string; resourceName: string; status: string | null; rsa: boolean; approved: boolean;
+  finalUrls: string[]; headlines: string[]; descriptions: string[];
+}
+
 /** Every ad on the account that is not removed. */
-export async function readAds(customer: any) {
+export async function readAds(customer: any): Promise<LiveAd[]> {
   const rows = await customer.query(`
     SELECT ad_group.resource_name, ad_group_ad.resource_name, ad_group_ad.status, ad_group_ad.ad.type,
            ad_group_ad.ad.final_urls, ad_group_ad.policy_summary.approval_status,
            ad_group_ad.ad.responsive_search_ad.headlines, ad_group_ad.ad.responsive_search_ad.descriptions
       FROM ad_group_ad
      WHERE ad_group_ad.status != 'REMOVED'`);
-  return rows.map((r: any) => ({
+  return rows.map((r: any): LiveAd => ({
     adGroupRn: String(r.ad_group?.resource_name ?? ""),
     resourceName: String(r.ad_group_ad?.resource_name ?? ""),
     status: enumName(ENTITY_STATUS, r.ad_group_ad?.status),
@@ -44,7 +49,6 @@ export async function readAds(customer: any) {
     descriptions: texts(r.ad_group_ad?.ad?.responsive_search_ad?.descriptions),
   }));
 }
-export type LiveAd = Awaited<ReturnType<typeof readAds>>[number];
 
 /** Lines that are running and approved. A paused or disapproved ad proves nothing. */
 export const runningTexts = (ads: readonly LiveAd[]) =>
