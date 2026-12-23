@@ -185,3 +185,8 @@ export function rowCells(l: Lead): Record<LeadField, string> {
 }
 
 export const mask4 = (l: Lead): string => (l.phones[0] ? `...${l.phones[0].slice(-4)}` : "(no phone)");
+
+/** The last row worth reading before a write to rows first..last of a tab that has rowCount rows. Null when every target row is still to be added. */
+export function lastRowToCheck(first: number, last: number, rowCount: number): number | null {
+  return first > rowCount ? null : Math.min(last, rowCount);
+}

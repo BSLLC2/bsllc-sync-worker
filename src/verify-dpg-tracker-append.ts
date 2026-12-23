@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 /** Guard for the DPG lead append (pure half). Invented people only. No network, no database. */
-import { contactKey, countable, groupLeads, mapHeaders, planAppend, readSheetFacts, rowCells, safeText, type InquiryRow } from "./dpg-tracker-append.js";
+import { contactKey, countable, groupLeads, lastRowToCheck, mapHeaders, planAppend, readSheetFacts, rowCells, safeText, type InquiryRow } from "./dpg-tracker-append.js";
 import { parseSheetDate } from "./lead-keys.js";
 
 let bad = 0;
@@ -43,5 +43,8 @@ const plan = planAppend(leads, facts, "2026-11-01");
 check("lead already in the sheet by phone is skipped; the other is added", plan.alreadyThere === 1 && plan.add.length === 1 && plan.add[0]!.key === "e:bob@example.com", plan);
 check("from cuts earlier leads", planAppend(leads, { phones: new Set(), emails: new Set() }, "2026-11-25").add.length === 1);
 check("a second run adds nothing", planAppend(leads, { phones: new Set(["5550100100"]), emails: new Set(["bob@example.com"]) }, "2026-11-01").add.length === 0);
+check("rows past the end of the tab are not read (Google answers 400)", lastRowToCheck(101, 120, 100) === null);
+check("a write that runs off the end reads only the rows there", lastRowToCheck(95, 120, 100) === 100);
+check("a write inside the tab reads every target row", lastRowToCheck(50, 60, 100) === 60);
 if (bad) { console.error(`${bad} failed`); process.exit(1); }
 console.log("all passed");
