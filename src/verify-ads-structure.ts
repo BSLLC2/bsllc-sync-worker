@@ -297,7 +297,7 @@ hr("9. Over target, and no target set");
 const campaign = (over: Partial<CampaignRow>): CampaignRow => ({
   id: "100", name: "Treatment Centre Search", channelType: "SEARCH",
   dailyBudgetMicros: 60_000_000, budgetResourceName: null,
-  costMicros: 1_200_000_000, clicks: 400, impressions: 20_000, conversions: 12,
+  costMicros: 1_800_000_000, clicks: 400, impressions: 20_000, conversions: 18,
   impressionShare: 0.5, budgetLostShare: 0.02, rankLostShare: 0.1,
   bidStrategyType: "MAXIMIZE_CONVERSIONS", hasBidTarget: false, bidTargetRead: true,
   ...over,
@@ -315,7 +315,7 @@ const input = (c: CampaignRow): AuditInput => ({
 });
 
 {
-  // $1,200 over 12 conversions is $100 a conversion against a $46 ceiling.
+  // $1,800 over 18 conversions is $100 a conversion against a $46 ceiling.
   const a = evaluate(input(campaign({})));
   const sharper = a.find((f) => f.findingType === "bid_target_absent");
   const weaker = a.find((f) => f.findingType === "cpa_above_target");

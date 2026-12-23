@@ -11,6 +11,7 @@ import {
   PERMISSION_RATIO, changesTo, checkRn, emptyResult, fieldOf, gaqlString, guardPersonChange, items, permitted,
   recentChanges, refuse, requireClient, type OpCtx, type OpResult, type Permission,
 } from "./common.js";
+import { anchorValue } from "./applied-record.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
 export const MANUAL_BID_STRATEGIES = new Set(["MANUAL_CPC", "ENHANCED_CPC"]);
@@ -42,16 +43,18 @@ export async function liveKeyword(customer: any, rn: string): Promise<any> {
 const own = (r: any) => Number(r.ad_group_criterion?.cpc_bid_micros ?? 0);
 const group = (r: any) => Number(r.ad_group?.cpc_bid_micros ?? 0);
 
-/** The bid 29 days ago, or the oldest the history shows. Null = cannot be known. */
+/** The bid 29 days ago, or the oldest the history shows. Null = cannot be known:
+ *  a change whose old figure is missing is never filled in from somewhere else. */
 export function baselineBid(events: readonly CapturedChange[], rn: string, adGroupRn: string, ownNow: number, groupNow: number): number | null {
-  const oldestGroup = changesTo(events, adGroupRn, "cpc_bid_micros").find((e) => e.operation === "UPDATE");
-  const groupBase = oldestGroup ? Number(fieldOf(oldestGroup.oldResourceJson, "ad_group.cpc_bid_micros") ?? 0) : groupNow;
   const first = changesTo(events, rn, "cpc_bid_micros").find((e) => e.operation === "UPDATE" || e.operation === "CREATE");
-  if (!first) return (ownNow > 0 ? ownNow : groupBase) || null;
-  const was = first.operation === "CREATE"
-    ? Number(fieldOf(first.newResourceJson, "ad_group_criterion.cpc_bid_micros") ?? 0)
-    : Number(fieldOf(first.oldResourceJson, "ad_group_criterion.cpc_bid_micros") ?? 0);
-  return (was > 0 ? was : groupBase) || null;
+  if (first) {
+    return Number((first.operation === "CREATE"
+      ? fieldOf(first.newResourceJson, "ad_group_criterion.cpc_bid_micros")
+      : fieldOf(first.oldResourceJson, "ad_group_criterion.cpc_bid_micros")) ?? 0) || null;
+  }
+  if (ownNow > 0) return ownNow;
+  const group = changesTo(events, adGroupRn, "cpc_bid_micros").find((e) => e.operation === "UPDATE");
+  return (group ? Number(fieldOf(group.oldResourceJson, "ad_group.cpc_bid_micros") ?? 0) : groupNow) || null;
 }
 
 export async function applyKeywordBids(ctx: OpCtx, body: unknown): Promise<OpResult> {
@@ -79,18 +82,26 @@ export async function applyKeywordBids(ctx: OpCtx, body: unknown): Promise<OpRes
     if (!cur) refuse(`the live bid for "${b.keyword}" could not be read.`);
     if (!(from > 0) || Math.abs(cur - from) > TOL) refuse(`the bid for "${b.keyword}" is no longer the one this was worked out from.`);
     if (next === cur) refuse(`"${b.keyword}" already bids that.`);
+    const adGroupRn = String(r.ad_group?.resource_name ?? "");
     guardPersonChange(facts, events, rn, "cpc_bid_micros", `the bid on "${b.keyword}"`);
+    guardPersonChange(facts, events, adGroupRn, "cpc_bid_micros", `the ad group bid behind "${b.keyword}"`);
+    let permissionUsed = false;
     if (next > cur) {
       if (next > cur * MAX_BID_FACTOR) refuse(`more than ${MAX_BID_FACTOR}x the bid on "${b.keyword}".`);
-      const base = events && baselineBid(events, rn, String(r.ad_group?.resource_name ?? ""), own(r), group(r));
+      const base = events && baselineBid(events, rn, adGroupRn, own(r), group(r));
       if (!base) refuse(`the earlier bid for "${b.keyword}" could not be established, so it cannot be raised.`);
-      const floor = Math.min(base, cur);
-      if (next >= floor * (1 + PERMISSION_RATIO) - 0.5 && !permitted(b.increasePermission, next, facts.now)) {
-        refuse(`raising "${b.keyword}" to $${(next / 1e6).toFixed(2)} is 20% or more over $${(floor / 1e6).toFixed(2)} and needs permission.`);
+      if (facts.applied == null) refuse(`the changes already applied could not be read, so "${b.keyword}" cannot be raised.`);
+      const anchor = anchorValue(facts.applied!, facts.personSets, rn, "cpc_bid_micros", (was, to) => to > was);
+      const floor = Math.min(base, cur, anchor ?? cur);
+      if (next >= floor * (1 + PERMISSION_RATIO) - 0.5) {
+        if (!permitted(b.increasePermission, next, facts.now)) {
+          refuse(`raising "${b.keyword}" to $${(next / 1e6).toFixed(2)} is 20% or more over $${(floor / 1e6).toFixed(2)} and needs permission.`);
+        }
+        permissionUsed = true;
       }
     }
     payload.push({ resource_name: rn, cpc_bid_micros: next });
-    prior.push({ kind: "keyword_bid", keyword: b.keyword, resourceName: rn, priorCpcMicros: own(r), newCpcMicros: next });
+    prior.push({ kind: "keyword_bid", keyword: b.keyword, resourceName: rn, priorCpcMicros: own(r), priorEffectiveMicros: cur, newCpcMicros: next, permissionUsed });
   }
 
   await ctx.customer.adGroupCriteria.update(payload, { validate_only: true });
@@ -110,11 +121,14 @@ export async function applyKeywordBids(ctx: OpCtx, body: unknown): Promise<OpRes
 
 export async function undoKeywordBid(ctx: OpCtx, pv: Extract<PriorValue, { kind: "keyword_bid" }>): Promise<string | null> {
   const r = await liveKeyword(ctx.customer, pv.resourceName);
+  if (r && own(r) === pv.priorCpcMicros) return null;
   if (!r || own(r) !== pv.newCpcMicros) return `"${pv.keyword}": the bid has changed since, so it was left alone.`;
-  const payload = [{ resource_name: pv.resourceName, cpc_bid_micros: pv.priorCpcMicros || null }];
-  await ctx.customer.adGroupCriteria.update(payload, { validate_only: true });
+  // The raw mutate builds its mask from the resource as given. The typed update
+  // drops a null, which would leave the raised bid in place.
+  const ops = [{ entity: "ad_group_criterion", operation: "update", resource: { resource_name: pv.resourceName, cpc_bid_micros: pv.priorCpcMicros || null } }];
+  await ctx.customer.mutateResources(ops, { validate_only: true });
   if (!ctx.apply) return null;
-  await ctx.customer.adGroupCriteria.update(payload);
+  await ctx.customer.mutateResources(ops);
   const after = await liveKeyword(ctx.customer, pv.resourceName);
   return after && own(after) === pv.priorCpcMicros ? null : `"${pv.keyword}": the undo was sent but the read-back did not confirm it. Check the bid in the account.`;
 }

@@ -41,6 +41,27 @@ async function main() {
   const kept = await undo(f, moved.priorValues);
   ok("undo leaves a bid somebody changed since", live(f) === 1_500_000 && kept.manual.length === 1);
 
+  f = account({ changes: [bidChange(0, 1_000_000)] });
+  await refused("an earlier bid the history cannot give", f, () => run(f, [item(1_100_000)]), /could not be established/);
+  const lowered = changeRow(AG, "2026-12-20 10:00:00", ["cpc_bid_micros"], { ad_group: { cpc_bid_micros: 1_000_000 } }, { ad_group: { cpc_bid_micros: 800_000 } }, "2");
+  f = account({ own: 0, changes: [lowered] });
+  await refused("automation over a bid a person lowered on the ad group", f, () => run(f, [item(900_000, { fromBidMicros: 800_000 })], { automation: true }), /a person changed/);
+
+  const rec = (before: number, after: number, at: string, automation = true) => ({ resourceName: KW, field: "cpc_bid_micros" as const, before, after, automation, at });
+  f = account();
+  await refused("monthly raises that add up to 20%", f, () => run(f, [item(1_150_000)], { applied: [rec(870_000, 1_000_000, "2026-10-01T00:00:00Z")] }), /needs permission/);
+  await refused("unread applied changes", f, () => run(f, [item(1_100_000)], { applied: null }), /could not be read/);
+  await run(f, [item(1_150_000)], { applied: [rec(870_000, 950_000, "2026-09-01T00:00:00Z"), rec(950_000, 1_000_000, "2026-10-01T00:00:00Z", false)] });
+  ok("a person's approval starts the count again", live(f) === 1_150_000);
+  f = account();
+  await run(f, [item(1_150_000)], { applied: [rec(870_000, 1_000_000, "2026-09-01T00:00:00Z")], personSets: [{ resourceName: KW, field: "cpc_bid_micros", at: "2026-10-05T00:00:00Z" }] });
+  ok("so does a person setting the bid", live(f) === 1_150_000);
+  f = account();
+  const marked = await run(f, [item(1_100_000)]);
+  ok("the record keeps the effective bid before", (marked.priorValues[0] as any).priorEffectiveMicros === 1_000_000);
+  await undo(f, marked.priorValues);
+  ok("an undo run twice reports restored, not left alone", (await undo(f, marked.priorValues)).manual.length === 0);
+
   f = account();
   await refused("20% up without permission", f, () => run(f, [item(1_200_000)]), /needs permission/);
   await refused("an approver's own permission", f, () => run(f, [item(1_300_000, { increasePermission: grant(1_300_000, { grantedBy: "automation:bot" }) })]), /needs permission/);

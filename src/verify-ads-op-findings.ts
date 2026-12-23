@@ -65,6 +65,9 @@ async function main() {
   a = args({ findings: [finding({ findingType: "thin_ad_group", entityId: "x" })], healthcare: true });
   await detectOps(a);
   ok("healthcare gets no ad copy", a.findings[0]!.changePayload === null && /written by a person/.test(notes(a.findings[0]!)));
+  const dark = await detectOps(args({ findings: [], organic: null }));
+  ok("a failed Search Console read keeps keyword gap rows from being closed", dark.unreadTypes.has("keyword_gap"));
+  ok("a read that worked holds nothing back", !(await detectOps(args({ findings: [] }))).unreadTypes.has("keyword_gap"));
   ok("no payload ever carries a permission marker", !JSON.stringify(args().findings).includes("Permission"));
   finish("op findings");
 }

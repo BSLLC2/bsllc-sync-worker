@@ -4,6 +4,7 @@
  * and the resource names or ids it names; mutates change the held rows, so
  * read-back and undo are tested against what was actually written.
  */
+import { getFieldMask } from "google-ads-api/build/src/utils.js";
 import type { OpsFacts } from "./ads/ops/common.js";
 
 export const CID = "1234567890";
@@ -13,7 +14,8 @@ export const NOW = new Date("2026-12-22T12:00:00Z");
 export function facts(over: Partial<OpsFacts> = {}): OpsFacts {
   return {
     clientStatus: "active", healthcare: false, protectedPatterns: ["northgate"], brandPatterns: ["northgate"], competitorNames: ["kinetic"],
-    services: [{ name: "roof repair", note: null }, { name: "gutter cleaning", note: null }], seoTargets: [], leads: [], pausedByUs: [],
+    services: [{ name: "roof repair", note: null }, { name: "gutter cleaning", note: null }], seoTargets: [], leads: [], pausedByUs: [], applied: [], personSets: [],
+    pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20" }],
     automation: false, now: NOW, ...over,
   };
 }
@@ -57,7 +59,7 @@ export function fakeCustomer(tables: Record<string, any[]>, unreadable: string[]
         for (const p of payload) {
           for (const row of list.filter((r) => r[table]?.resource_name === p.resource_name)) {
             for (const [k, v] of Object.entries(p)) {
-              if (k === "resource_name") continue;
+              if (k === "resource_name" || v == null || (Array.isArray(v) && !v.length)) continue;
               if (v && typeof v === "object" && !Array.isArray(v)) row[table][k] = { ...row[table][k], ...v };
               else row[table][k] = v;
             }
@@ -82,7 +84,18 @@ export function fakeCustomer(tables: Record<string, any[]>, unreadable: string[]
     };
     return { update: run("update"), create: run("create"), remove: run("remove") };
   };
-  f.customer = { query, ...Object.fromEntries(Object.keys(SERVICE_TABLE).map((n) => [n, service(n)])) };
+  /** The raw mutate: the mask is built from the resource as given, so a null clears. */
+  const mutateResources = async (ops: any[], o?: { validate_only?: boolean }) => {
+    if (o?.validate_only) { f.validated++; return {}; }
+    for (const op of ops) {
+      f.writes.push({ service: op.entity, method: op.operation, payload: [op.resource] });
+      for (const row of (tables[op.entity] ?? []).filter((r) => r[op.entity]?.resource_name === op.resource.resource_name)) {
+        for (const path of getFieldMask(op.resource).paths) if (path !== "resource_name") row[op.entity][path] = op.resource[path] ?? undefined;
+      }
+    }
+    return {};
+  };
+  f.customer = { query, mutateResources, ...Object.fromEntries(Object.keys(SERVICE_TABLE).map((n) => [n, service(n)])) };
   return f;
 }
 

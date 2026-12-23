@@ -26,6 +26,23 @@ async function main() {
   ok("an ad is added alongside and reads back", f.tables.ad_group_ad!.length === 2 && JSON.stringify(f.tables.ad_group_ad![0]) === before && out.log.some((l) => l.includes("read back")));
   await rollbackChangeSet(f.customer, out.priorValues, { apply: true, onLog: () => {} });
   ok("undo pauses the new ad only", f.tables.ad_group_ad![1].ad_group_ad.status === "PAUSED" && JSON.stringify(f.tables.ad_group_ad![0]) === before);
+  const undo = (x: Fake, pv: any) => rollbackChangeSet(x.customer, pv, { apply: true, onLog: () => {} });
+  f = account();
+  let made = await run(f, [item()]);
+  f.tables.ad_group_ad![1].ad_group_ad.ad.responsive_search_ad.headlines[0] = { text: "A person's own line" };
+  ok("undo leaves an ad somebody edited, and says so", (await undo(f, made.priorValues)).manual.length === 1 && f.tables.ad_group_ad![1].ad_group_ad.status === "ENABLED");
+  f = account();
+  made = await run(f, [item()]);
+  f.customer.adGroupAds.update = async () => ({});
+  ok("an undo the read-back does not confirm is manual", (await undo(f, made.priorValues)).manual.length === 1);
+
+  const pinned = account();
+  pinned.tables.ad_group_ad![0].ad_group_ad.ad.responsive_search_ad.headlines[0].pinned_field = 2;
+  await refused("a group that pins headlines", pinned, () => run(pinned, [item()]), /pins/);
+  f = account();
+  await refused("a page never read", f, () => run(f, [item()], { pages: [] }), /not been read as working/);
+  await refused("unread page health", f, () => run(f, [item()], { pages: null }), /could not be read/);
+  await refused("a page read as broken", f, () => run(f, [item()], { pages: [{ url: URL_, ok: false, readAt: "2026-12-20" }] }), /not been read as working/);
 
   f = account();
   await refused("healthcare", f, () => run(f, [item()], { healthcare: true }), /LegitScript/);

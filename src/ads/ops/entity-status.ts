@@ -6,6 +6,7 @@
  * system did not itself pause, or that a person paused after us.
  */
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
+import { isApproved } from "./create-rsa.js";
 import { norm } from "./exact-negatives.js";
 import {
   HISTORY_DAYS, changesTo, checkRn, emptyResult, fieldOf, gaqlString, guardPersonChange, items, recentChanges, refuse,
@@ -67,9 +68,8 @@ async function servingAds(customer: any, adGroupRn: string): Promise<string[]> {
     SELECT ad_group_ad.resource_name, ad_group_ad.status, ad_group_ad.policy_summary.approval_status
       FROM ad_group_ad
      WHERE ad_group.resource_name = ${gaqlString(adGroupRn)}`);
-  const APPROVED = new Set(["4", "5", "APPROVED", "APPROVED_LIMITED"]);
   return rows.filter((r: any) => enumName(ENTITY_STATUS, r.ad_group_ad?.status) === "ENABLED"
-    && APPROVED.has(String(r.ad_group_ad?.policy_summary?.approval_status)))
+    && isApproved(r.ad_group_ad?.policy_summary?.approval_status))
     .map((r: any) => String(r.ad_group_ad.resource_name));
 }
 
@@ -143,6 +143,7 @@ export async function applyEntityStatus(ctx: OpCtx, body: unknown): Promise<OpRe
 
 export async function undoEntityStatus(ctx: OpCtx, pv: Extract<PriorValue, { kind: "entity_status" }>): Promise<string | null> {
   const now = await statusOf(ctx.customer, pv.entity, pv.resourceName);
+  if (now.status === pv.from) return null;
   if (now.status !== pv.to) return `"${pv.label}" is ${now.status ?? "unreadable"}, not what was set here, so it was left alone.`;
   const service = ctx.customer[KINDS[pv.entity].service];
   const payload = [{ resource_name: pv.resourceName, status: pv.from }];

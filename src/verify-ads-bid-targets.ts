@@ -38,10 +38,19 @@ async function main() {
     await refused(name, x, () => run(x, [item(to)]), want);
   };
   await no("learning", { system: 4 }, 45_000_000, /learning period/);
-  await no("learning state unread", { system: undefined }, 45_000_000, /could not be read/);
+  await no("learning state unread", { system: undefined }, 45_000_000, /state is unread/);
   await no("a shared strategy", { portfolio: rn("biddingStrategies", "1") }, 45_000_000, /shared strategy/);
   await no("manual bidding", { type: 3 }, 45_000_000, /no targetCpaMicros/);
   await no("loosening with unread history", { unreadable: ["change_event"] }, 55_000_000, /could not be established/);
+  const MULTI = [["several strategies learning", 23], ["several statuses", 26], ["a status nobody knows", 99]] as const;
+  for (const [name, system] of MULTI) await no(name, { system }, 45_000_000, /learning|bidding state/);
+  const switched = changeRow(C, "2026-12-05 10:00:00", ["target_cpa.target_cpa_micros", "bidding_strategy_type"], { campaign: {} }, {});
+  await no("an earlier target the history cannot give", { changes: [switched] }, 59_000_000, /could not be established/);
+  const rec = (before: number, after: number) => [{ resourceName: C, field: "target_cpa_micros" as const, before, after, automation: true, at: "2026-10-01T00:00:00Z" }];
+  f = account();
+  await refused("monthly loosening that adds up to 20%", f, () => run(f, [item(55_000_000)], { applied: rec(45_000_000, 50_000_000) }), /needs permission/);
+  await refused("unread applied changes", f, () => run(f, [item(55_000_000)], { applied: null }), /could not be read/);
+
   f = account();
   await refused("a stale starting target", f, () => run(f, [item(45_000_000, { from: 40_000_000 })]), /no longer the one/);
   finish("bid target");

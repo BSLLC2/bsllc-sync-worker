@@ -1,6 +1,8 @@
 /** The database half of the added operations' guards. Reads only. */
 import type pg from "pg";
-import { brandPatternsFor, clientServicesFor } from "../store.js";
+import { brandPatternsFor, clientServicesFor, seoTargetsFor } from "../store.js";
+import { isAutomationApproval } from "../autonomy/recheck.js";
+import { recordsFrom, type PersonSet } from "./applied-record.js";
 import { readFreshLeads } from "./exact-negatives-read.js";
 import type { OpsFacts } from "./common.js";
 
@@ -17,8 +19,27 @@ export async function gatherOpsFacts(
   const services = await clientServicesFor(c, args.clientId);
   const slug = String(row?.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const leads = row ? await orNull(() => readFreshLeads(c, args.clientId, slug, args.accountId, 90, now)) : null;
-  const seoTargets = await orNull(async () => (await c.query(
-    `SELECT keyword FROM seo_targets WHERE client_id = $1`, [args.clientId])).rows.map((r: any) => String(r.keyword)));
+  const targets = await seoTargetsFor(c, args.clientId);
+  const applied = await orNull(async () => recordsFrom((await c.query(
+    `SELECT rollback_json, approved_by, applied_at FROM ads_findings
+      WHERE client_id = $1 AND account_id = $2 AND rollback_json IS NOT NULL AND status <> 'reverted'`,
+    [args.clientId, args.accountId])).rows as any[], isAutomationApproval));
+  // A person's edits from the stored change history, which goes back further than the platform's.
+  // Unread = none known, which only makes the measure stricter.
+  const personSets = await orNull(async () => (await c.query(
+    `SELECT change_resource_name, changed_fields, changed_at FROM ads_change_events
+      WHERE platform = 'google_ads' AND account_id = $1 AND actor_kind = 'person' AND change_resource_name IS NOT NULL`,
+    [args.accountId])).rows.flatMap((r: any): PersonSet[] => {
+    const fields = String(r.changed_fields ?? "");
+    return (["cpc_bid_micros", "target_cpa_micros", "target_roas"] as const).filter((f) => fields.includes(f))
+      .map((field) => ({ resourceName: String(r.change_resource_name), field, at: new Date(r.changed_at).toISOString() }));
+  }));
+  // Pages the page reader has fetched, for where a new ad may land.
+  const pages = await orNull(async () => (await c.query(
+    `SELECT url, final_url, state, status_code, to_char(fetched_at, 'YYYY-MM-DD') AS on_day FROM seo_page_facts WHERE client_id = $1`,
+    [args.clientId])).rows.flatMap((r: any) => [r.url, r.final_url].filter(Boolean).map((url: string) => ({
+    url: String(url), ok: r.state === "read" && !(Number(r.status_code) >= 400), readAt: String(r.on_day),
+  }))));
   const pausedByUs = await orNull(async () => {
     const { rows } = await c.query(
       `SELECT rollback_json FROM ads_findings WHERE client_id = $1 AND account_id = $2 AND status IN ('applied','verifying','won','lost') AND rollback_json IS NOT NULL`,
@@ -33,7 +54,10 @@ export async function gatherOpsFacts(
     brandPatterns: brand,
     competitorNames: row ? list(row.ads_competitor_terms) : null,
     services: services.services,
-    seoTargets,
+    seoTargets: targets && targets.map((t) => t.keyword),
+    applied,
+    personSets: personSets ?? [],
+    pages,
     leads,
     pausedByUs,
     automation: args.automation,

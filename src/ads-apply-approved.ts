@@ -6,11 +6,13 @@ import { loadConfig, digitsOnly } from "./config.js";
 import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
 import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentFor } from "./ads/store.js";
+import { googleRaiseRefusal } from "./ads/budget-position.js";
 import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
 import { isAutomationApproval } from "./ads/autonomy/recheck.js";
 import { gatherOpsFacts } from "./ads/ops/facts.js";
+import { settleRollback, UNDO_NEEDS_PERSON } from "./ads/ops/rollback-settle.js";
 import { matchedWindows } from "./ads/matched-windows.js";
 import { readApplyBaseline } from "./ads/apply-baseline.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
@@ -64,10 +66,16 @@ interface Pending {
 }
 
 /** Null = fine to apply. Otherwise the recorded reason. */
-async function budgetConsentRefusal(c: pg.Client, r: Pending): Promise<string | null> {
-  let op: string | undefined;
-  try { op = (JSON.parse(r.change_payload_json ?? "null") as { op?: string } | null)?.op; } catch { return null; }
-  if (op !== "budgets") return null;
+async function budgetConsentRefusal(c: pg.Client, r: Pending, google: GoogleAdsAdapter): Promise<string | null> {
+  let payload: { op?: string; body?: unknown } | null;
+  try { payload = JSON.parse(r.change_payload_json ?? "null"); } catch { return null; }
+  if (payload?.op !== "budgets") return null;
+  if (r.platform === "google_ads") {
+    return googleRaiseRefusal(c, {
+      findingId: r.id, clientId: r.client_id, accountId: digitsOnly(r.account_id), body: payload.body,
+      customerFor: (id) => google.handle(id), now: new Date(),
+    });
+  }
   let m: Record<string, number> | undefined;
   try { m = (JSON.parse(r.evidence_json ?? "null") as { metrics?: Record<string, number> } | null)?.metrics; } catch { return null; }
   const after = m?.accountMonthlyAfterCents;
@@ -103,7 +111,9 @@ async function main() {
             SELECT 1 FROM ads_finding_events e
              WHERE e.finding_id = f.id AND e.action = 'rollback_requested'
                AND e.at > COALESCE((SELECT max(e2.at) FROM ads_finding_events e2
-                                     WHERE e2.finding_id = f.id AND e2.action = 'rolled_back'), 'epoch'::timestamptz))`,
+                                     WHERE e2.finding_id = f.id AND (e2.action = 'rolled_back'
+                                       OR (e2.action = 'apply_failed' AND starts_with(e2.note, $1))), 'epoch'::timestamptz))`,
+      [UNDO_NEEDS_PERSON],
     );
     for (const r of rollbacks) {
       const adapter = adapterFor(r.platform);
@@ -112,20 +122,10 @@ async function main() {
       console.log(`↩ rollback: ${r.title}`);
       if (dryRun) { console.log(`   (dry run — skipped)`); continue; }
       const out = await adapter.rollback(JSON.parse(r.rollback_json ?? "[]"));
-      if (!out.ok) {
-        console.log(`   ✖ failed: ${out.message.slice(0, 300)}`);
-        await logEvent(c, r.id, "apply_failed", ACTOR, `Rollback failed: ${out.message.slice(0, 500)}`, null);
-        continue;
-      }
-      await c.query(
-        `UPDATE ads_findings SET status = 'reverted', reverted_by = $2, reverted_at = now() WHERE id = $1`,
-        [r.id, ACTOR],
-      );
-      await logEvent(c, r.id, "rolled_back", ACTOR, "Prior values restored.", JSON.stringify(out.result));
-      console.log(`   ✅ restored`);
-      if (out.rollbackPlan.length) {
-        console.log(`   ⚠ needs a person: ${out.rollbackPlan.join(" · ")}`);
-      }
+      const settled = await settleRollback(c, r.id, ACTOR, out);
+      if (settled === "failed") console.log(`   ✖ failed: ${out.message.slice(0, 300)}`);
+      else if (settled === "manual") console.log(`   ⚠ not finished, needs a person: ${out.rollbackPlan.join(" · ")}`);
+      else console.log(`   ✅ restored`);
     }
 
     // ── 2. Approved changes ─────────────────────────────────────────────────
@@ -206,7 +206,7 @@ async function main() {
       // ── 0b. R207: a raise that takes the month above the approved budget
       // needs standing consent that is still 'on', and must stay inside
       // approved + cap. Re-checked here, not trusted from approval time.
-      const budgetRefusal = await budgetConsentRefusal(c, r);
+      const budgetRefusal = await budgetConsentRefusal(c, r, google);
       if (budgetRefusal) {
         tally.blocked++;
         console.log(`\n⛔ ${r.title}\n   ${budgetRefusal}`);

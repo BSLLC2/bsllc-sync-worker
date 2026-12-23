@@ -127,11 +127,11 @@ export type PriorValue =
   | { kind: "keyword_final_urls"; keyword: string; resourceName: string; finalUrls: string[] }
   | { kind: "asset_detached"; assetId: string; label: string; level: string; resourceName: string }
   | { kind: "data_exclusion_created"; name: string; startDateTime: string; endDateTime: string; resourceNames: string[] }
-  | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; newCpcMicros: number }
+  | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; priorEffectiveMicros: number; newCpcMicros: number; permissionUsed: boolean }
   | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" }
   | { kind: "keywords_added"; resourceNames: string[]; terms: string[] }
-  | { kind: "ads_created"; resourceNames: string[] }
-  | { kind: "bid_target"; campaign: string; resourceName: string; holder: string; leaf: string; prior: number; next: number };
+  | { kind: "ads_created"; resourceNames: string[]; created: { headlines: string[]; descriptions: string[]; finalUrl: string }[] }
+  | { kind: "bid_target"; campaign: string; resourceName: string; holder: string; leaf: string; prior: number; next: number; permissionUsed: boolean };
 
 /** The operations in src/ads/ops/. Each needs the client's records (`facts`) and
  *  refuses without them, so the hand-run CLI cannot use them. */

@@ -48,8 +48,14 @@ async function main() {
   ok("and comes back", status(f, "ad_group_ad", 0) === "ENABLED");
   f = account();
   await refused("both serving ads at once", f, () => run(f, [item("ad", AD1), item("ad", AD2)]), /no serving ad/);
-  f = account({ ads: [ad(AD1), ad(AD2, 2, 3)] });
+  f = account({ ads: [ad(AD1), ad(AD2, 2, 2)] });
   await refused("the only approved ad", f, () => run(f, [item("ad", AD1)]), /no serving ad/);
+
+  f = account({ ads: [ad(AD1), ad(AD2, 2, 3)] });
+  await run(f, [item("ad", AD1)]);
+  ok("approved with limits (3) is serving", status(f, "ad_group_ad", 0) === "PAUSED");
+  f = account({ ads: [ad(AD1), ad(AD2, 2, 5)] });
+  await refused("area-of-interest only (5) is not", f, () => run(f, [item("ad", AD1)]), /no serving ad/);
 
   f = account();
   await run(f, [item("adGroup", AG)]);

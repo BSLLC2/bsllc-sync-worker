@@ -5,12 +5,14 @@
  * 29 days ago. Refused while the strategy is learning, on a shared strategy, or
  * where either cannot be read. It never sets a first target.
  */
+import { enums } from "google-ads-api";
 import { BIDDING_STRATEGY_TYPE, ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
 import type { CapturedChange } from "../change-history.js";
 import {
   PERMISSION_RATIO, changesTo, checkRn, emptyResult, fieldOf, gaqlString, guardPersonChange, items, permitted,
   recentChanges, refuse, requireClient, type OpCtx, type OpResult, type Permission,
 } from "./common.js";
+import { anchorValue, type RecordedField } from "./applied-record.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
 export const MAX_TARGET_ITEMS = 5;
@@ -26,8 +28,13 @@ export interface BidTargetItem {
   loosenPermission?: Permission | null;
 }
 
-const STATUS = ["UNSPECIFIED", "UNKNOWN", "ENABLED", "LEARNING_NEW", "LEARNING_SETTING_CHANGE", "LEARNING_BUDGET_CHANGE",
-  "LEARNING_COMPOSITION_CHANGE", "LEARNING_CONVERSION_TYPE_CHANGE", "LEARNING_CONVERSION_SETTING_CHANGE"];
+/** The library's own names, so a status added later is not read as a safe one. */
+const statusName = (v: unknown): string => {
+  const name = /^\d+$/.test(String(v ?? "")) ? (enums.BiddingStrategySystemStatus as unknown as Record<number, string>)[Number(v)] : String(v ?? "");
+  return name ?? "";
+};
+/** Settled states. MULTIPLE, MISCONFIGURED and anything unknown are not. */
+const SETTLED = (s: string) => s === "ENABLED" || s === "MULTIPLE_LIMITED" || s.startsWith("LIMITED_");
 
 export async function liveTarget(customer: any, rn: string) {
   const rows = await customer.query(`
@@ -43,10 +50,9 @@ export async function liveTarget(customer: any, rn: string) {
   const field: TargetField | null = holder === "target_cpa" || holder === "maximize_conversions" ? "targetCpaMicros" : holder ? "targetRoas" : null;
   const leaf = field === "targetCpaMicros" ? "target_cpa_micros" : "target_roas";
   const value = holder ? Number(c[holder]?.[leaf] ?? 0) : 0;
-  const raw = String(c.bidding_strategy_system_status ?? "");
   return {
     status: enumName(ENTITY_STATUS, c.status), portfolio: !!c.bidding_strategy, strategy, holder, leaf, field,
-    value: value > 0 ? value : null, system: /^\d+$/.test(raw) ? STATUS[Number(raw)] ?? "LIMITED" : raw,
+    value: value > 0 ? value : null, system: statusName(c.bidding_strategy_system_status),
   };
 }
 
@@ -67,26 +73,32 @@ export async function applyBidTargets(ctx: OpCtx, body: unknown): Promise<OpResu
     const l = live!;
     if (l.portfolio) refuse(`${name} bids through a shared strategy.`);
     if (!l.holder || l.field !== i.field) refuse(`${name} has no ${i.field} to change (${l.strategy ?? "strategy unread"}).`);
-    if (!l.system || l.system === "UNSPECIFIED" || l.system === "UNKNOWN") refuse(`${name}: whether bidding is still learning could not be read.`);
-    if (l.system.startsWith("LEARNING")) refuse(`${name} is in its learning period.`);
+    if (l.system.includes("LEARNING")) refuse(`${name} is in its learning period.`);
+    if (!SETTLED(l.system)) refuse(`${name}: the bidding state is ${l.system || "unread"}, so it cannot be told that learning is over.`);
     if (l.value == null) refuse(`${name} has no target set.`);
     const cur = l.value!;
     if (Math.abs(cur - i.from) > (i.field === "targetRoas" ? 0.005 : 10_000)) refuse(`${name}: the target is no longer the one this was worked out from.`);
     if (!(i.to > 0) || !Number.isFinite(i.to) || i.to === cur) refuse(`${name}: the new target is not a change to a positive figure.`);
     if (i.field === "targetCpaMicros" && !Number.isInteger(i.to / 10_000)) refuse(`${name}: the new target is not a whole number of cents.`);
     const path = `campaign.${l.holder}.${l.leaf}`;
+    let permissionUsed = false;
     guardPersonChange(facts, events, rn, l.leaf, `the target on ${name}`);
     const up = i.field === "targetCpaMicros";
     if (up ? i.to > cur : i.to < cur) {
       if (i.to > cur * 2 || i.to < cur / 2) refuse(`${name}: more than 2x in one step.`);
       if (events == null) refuse(`${name}: the earlier target could not be established, so it cannot be loosened.`);
-      const base = baselineTarget(events!, rn, l.leaf, path) ?? cur;
-      const tight = up ? Math.min(base, cur) : Math.max(base, cur);
-      const big = up ? i.to >= tight * (1 + PERMISSION_RATIO) - 1e-9 : i.to <= tight * (1 - PERMISSION_RATIO) + 1e-9;
-      if (big && !permitted(i.loosenPermission, i.to, facts.now, up ? "up" : "down")) refuse(`${name}: loosening the target by 20% or more needs permission.`);
+      const base = baselineTarget(events!, rn, l.leaf, path, cur);
+      if (base == null) refuse(`${name}: the earlier target could not be established, so it cannot be loosened.`);
+      if (facts.applied == null) refuse(`${name}: the changes already applied could not be read, so it cannot be loosened.`);
+      const anchor = anchorValue(facts.applied!, facts.personSets, rn, l.leaf as RecordedField, (was, to) => (up ? to > was : to < was));
+      const tight = (up ? Math.min : Math.max)(base!, cur, anchor ?? cur);
+      if (up ? i.to >= tight * (1 + PERMISSION_RATIO) - 1e-9 : i.to <= tight * (1 - PERMISSION_RATIO) + 1e-9) {
+        if (!permitted(i.loosenPermission, i.to, facts.now, up ? "up" : "down")) refuse(`${name}: loosening the target by 20% or more needs permission.`);
+        permissionUsed = true;
+      }
     }
     payload.push({ resource_name: rn, [l.holder!]: { [l.leaf]: i.to } });
-    prior.push({ kind: "bid_target", campaign: i.campaignName, resourceName: rn, holder: l.holder!, leaf: l.leaf, prior: cur, next: i.to });
+    prior.push({ kind: "bid_target", campaign: i.campaignName, resourceName: rn, holder: l.holder!, leaf: l.leaf, prior: cur, next: i.to, permissionUsed });
   }
 
   await ctx.customer.campaigns.update(payload, { validate_only: true });
@@ -104,13 +116,17 @@ export async function applyBidTargets(ctx: OpCtx, body: unknown): Promise<OpResu
   return out;
 }
 
-function baselineTarget(events: readonly CapturedChange[], rn: string, leaf: string, path: string): number | null {
-  const first = changesTo(events, rn, leaf).find((e) => e.operation === "UPDATE");
-  return first ? Number(fieldOf(first.oldResourceJson, path) ?? 0) || null : null;
+/** The oldest figure the history shows, today's where nothing changed, null where
+ *  a change (a strategy switch among them) does not give the old one. */
+function baselineTarget(events: readonly CapturedChange[], rn: string, leaf: string, path: string, today: number): number | null {
+  const first = changesTo(events, rn, leaf).concat(changesTo(events, rn, "bidding_strategy_type"))
+    .filter((e) => e.operation === "UPDATE").sort((a, b) => a.changedAt.localeCompare(b.changedAt))[0];
+  return first ? Number(fieldOf(first.oldResourceJson, path) ?? 0) || null : today;
 }
 
 export async function undoBidTarget(ctx: OpCtx, pv: Extract<PriorValue, { kind: "bid_target" }>): Promise<string | null> {
   const live = await liveTarget(ctx.customer, pv.resourceName);
+  if (live && live.value === pv.prior) return null;
   if (!live || live.value !== pv.next) return `"${pv.campaign}": the target has changed since, so it was left alone.`;
   const payload = [{ resource_name: pv.resourceName, [pv.holder]: { [pv.leaf]: pv.prior } }];
   await ctx.customer.campaigns.update(payload, { validate_only: true });

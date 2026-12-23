@@ -4,9 +4,10 @@
  * running ads and the confirmed services, read just before the write; healthcare
  * is always refused. Undo pauses the ad created.
  */
+import { enums } from "google-ads-api";
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
 import { validateAdCopy, type CopyFacts } from "./ad-copy.js";
-import { checkRn, emptyResult, gaqlString, items, refuse, requireClient, type OpCtx, type OpResult } from "./common.js";
+import { checkRn, emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
 export const MAX_RSA_ITEMS = 3;
@@ -22,12 +23,30 @@ export interface RsaItem {
 }
 
 const isRsa = (t: unknown) => t === "RESPONSIVE_SEARCH_AD" || String(t) === "15";
-const APPROVED = new Set(["4", "5", "APPROVED", "APPROVED_LIMITED"]);
+export function isApproved(v: unknown): boolean {
+  const name = /^\d+$/.test(String(v ?? "")) ? (enums.PolicyApprovalStatus as unknown as Record<number, string>)[Number(v)] : String(v ?? "");
+  return name === "APPROVED" || name === "APPROVED_LIMITED";
+}
+const pinnedAsset = (x: any) => !["", "0", "1", "UNSPECIFIED", "UNKNOWN"].includes(String(x?.pinned_field ?? ""));
 const texts = (a: any) => (Array.isArray(a) ? a.map((x: any) => String(x?.text ?? "")).filter(Boolean) : []);
 
 export interface LiveAd {
   adGroupRn: string; resourceName: string; status: string | null; rsa: boolean; approved: boolean;
+  /** A headline or description is pinned to a position. */
+  pinned: boolean;
   finalUrls: string[]; headlines: string[]; descriptions: string[];
+}
+
+/** How old a page read may be before a new ad is not sent there. */
+export const PAGE_MAX_AGE_DAYS = 35;
+const pageKey = (u: string) => u.trim().toLowerCase().replace(/[?#].*$/, "").replace(/\/+$/, "");
+
+/** Why a new ad may not land here, or null. */
+export function pageRefusal(url: string, pages: readonly { url: string; ok: boolean; readAt: string }[] | null, now: Date): string | null {
+  if (pages == null) return "landing page health could not be read";
+  const good = pages.some((p) => p.ok && pageKey(p.url) === pageKey(url)
+    && (now.getTime() - Date.parse(`${p.readAt}T00:00:00Z`)) / 86_400_000 <= PAGE_MAX_AGE_DAYS);
+  return good ? null : `the landing page has not been read as working in the last ${PAGE_MAX_AGE_DAYS} days`;
 }
 
 /** Every ad on the account that is not removed. */
@@ -43,7 +62,8 @@ export async function readAds(customer: any): Promise<LiveAd[]> {
     resourceName: String(r.ad_group_ad?.resource_name ?? ""),
     status: enumName(ENTITY_STATUS, r.ad_group_ad?.status),
     rsa: isRsa(r.ad_group_ad?.ad?.type),
-    approved: APPROVED.has(String(r.ad_group_ad?.policy_summary?.approval_status)),
+    approved: isApproved(r.ad_group_ad?.policy_summary?.approval_status),
+    pinned: [...(r.ad_group_ad?.ad?.responsive_search_ad?.headlines ?? []), ...(r.ad_group_ad?.ad?.responsive_search_ad?.descriptions ?? [])].some(pinnedAsset),
     finalUrls: (r.ad_group_ad?.ad?.final_urls ?? []).map(String) as string[],
     headlines: texts(r.ad_group_ad?.ad?.responsive_search_ad?.headlines),
     descriptions: texts(r.ad_group_ad?.ad?.responsive_search_ad?.descriptions),
@@ -75,9 +95,13 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
         FROM ad_group WHERE ad_group.resource_name = ${gaqlString(group)}`);
     if (!g.length || [g[0].ad_group?.status, g[0].campaign?.status].some((s) => enumName(ENTITY_STATUS, s) !== "ENABLED")) refuse("the ad group is not live.");
     const own = ads.filter((a: LiveAd) => a.adGroupRn === group);
+    // A new ad carries no pins, so a group that pins would get its lines in any order.
+    if (own.some((a: LiveAd) => a.status === "ENABLED" && a.pinned)) refuse("the ad group pins headlines or descriptions to positions, so a person writes its next ad.");
     if (own.filter((a: LiveAd) => a.rsa && a.status === "ENABLED").length >= MAX_RSAS_PER_GROUP) refuse(`the ad group already runs ${MAX_RSAS_PER_GROUP} responsive search ads.`);
     if (!own.some((a: LiveAd) => a.finalUrls.includes(i.finalUrl))) refuse("the final URL is not one this ad group already uses.");
     if (ctx.brokenUrls?.some((b) => i.finalUrl.startsWith(b))) refuse("the final URL is on the broken-URL list.");
+    const page = pageRefusal(i.finalUrl, facts.pages, facts.now);
+    if (page) refuse(`${page}.`);
     const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
     if (own.some((a: LiveAd) => same(a.headlines, i.headlines) && same(a.descriptions, i.descriptions))) refuse("the ad group already has this exact ad.");
     payload.push({
@@ -96,7 +120,8 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
   const res: any = await ctx.customer.adGroupAds.create(payload);
   const names: string[] = (res?.results ?? []).map((r: any) => r.resource_name).filter(Boolean);
   if (names.length) {
-    out.priorValues = [{ kind: "ads_created", resourceNames: names }];
+    out.priorValues = [{ kind: "ads_created", resourceNames: names,
+      created: list.map((i) => ({ headlines: i.headlines, descriptions: i.descriptions, finalUrl: i.finalUrl })) }];
     out.rollback = names.map((n) => `new ad: pause ${n}`);
     out.results = [{ op: "createRsa", detail: res }];
     const after = await readAds(ctx.customer).catch(() => [] as LiveAd[]);
@@ -105,9 +130,30 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
   return out;
 }
 
+/** Pauses the ads this created, leaving any a person has since edited. */
 export async function undoCreateRsa(ctx: OpCtx, pv: Extract<PriorValue, { kind: "ads_created" }>): Promise<string | null> {
-  const payload = pv.resourceNames.map((resource_name) => ({ resource_name, status: "PAUSED" }));
-  await ctx.customer.adGroupAds.update(payload, { validate_only: true });
-  if (ctx.apply) await ctx.customer.adGroupAds.update(payload);
-  return null;
+  const events = await recentChanges(ctx.customer, new Date());
+  const ads = await readAds(ctx.customer);
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+  const left: string[] = [];
+  const pause: string[] = [];
+  pv.resourceNames.forEach((n, i) => {
+    const live = ads.find((a) => a.resourceName === n);
+    const made = pv.created?.[i];
+    if (!live || live.status === "PAUSED") return;
+    if (!made || live.pinned || !same(live.headlines, made.headlines) || !same(live.descriptions, made.descriptions)
+      || !live.finalUrls.includes(made.finalUrl) || (events && personEdited(events, n))) {
+      left.push(`${n} was edited after it was added, so it was left running.`);
+    } else pause.push(n);
+  });
+  if (pause.length) {
+    const payload = pause.map((resource_name) => ({ resource_name, status: "PAUSED" }));
+    await ctx.customer.adGroupAds.update(payload, { validate_only: true });
+    if (ctx.apply) {
+      await ctx.customer.adGroupAds.update(payload);
+      const after = await readAds(ctx.customer);
+      for (const n of pause) if (after.find((a) => a.resourceName === n)?.status === "ENABLED") left.push(`${n}: the pause was sent but the read-back did not confirm it.`);
+    }
+  }
+  return left.length ? left.join(" ") : null;
 }

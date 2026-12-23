@@ -20,7 +20,7 @@ import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
 import { factsWriter, validateAdCopy, type AdCopyWriter } from "./ad-copy.js";
-import { readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
+import { pageRefusal, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
 import type { OpsFacts } from "./common.js";
 
@@ -239,12 +239,13 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
       if (done.has(group)) continue;
       done.add(group);
       const own = ads.filter((x) => x.adGroupRn === group);
+      if (own.some((x) => x.status === "ENABLED" && x.pinned)) continue;
       if (own.filter((x) => x.rsa && x.status === "ENABLED").length >= MAX_RSAS_PER_GROUP) continue;
       const running = own.filter((x) => x.status === "ENABLED" && x.approved);
       const finalUrl = running[0]?.finalUrls[0];
       const copy = finalUrl && await writer.write({ adGroupName: row.adGroupName, services,
         ownHeadlines: running.flatMap((x) => x.headlines), ownDescriptions: running.flatMap((x) => x.descriptions) });
-      if (!finalUrl || !copy) continue;
+      if (!finalUrl || !copy || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
       if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: runningTexts(ads), services, competitorNames: a.facts.competitorNames }).length) continue;
       list.push({ adGroupResourceName: group, ...copy, finalUrl, reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
     }
@@ -306,9 +307,10 @@ export async function organicQueries(c: pg.Client, clientId: string, now: Date):
   }
 }
 
-export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[]; unread: string | null; log: string[] }> {
+/** `unreadTypes`: finding types this run could not judge, so none is closed as cleared. */
+export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[]; unreadTypes: Map<string, string>; log: string[] }> {
   if (a.facts.clientStatus == null || a.facts.clientStatus === "churned") {
-    return { added: [], unread: "the client is churned or could not be read", log: ["ads operations: no payloads (churned or unread client)."] };
+    return { added: [], unreadTypes: new Map([[PHRASE_FINDING_TYPE, "the client is churned or could not be read"]]), log: ["ads operations: no payloads (churned or unread client)."] };
   }
   const added: DerivedFinding[] = [];
   const failed: string[] = [];
@@ -321,8 +323,14 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
   await step("new ads", () => rsaPayloads(a));
   await step("phrase negatives", async () => { added.push(...await phraseFindings(a)); });
   const withPayload = [...a.findings, ...added].filter((f) => f.changePayload && f.changePayload.op !== "budgets" && f.changePayload.op !== "campaignNegatives").length;
+  const unreadTypes = new Map<string, string>();
+  if (failed.length || a.facts.leads == null) unreadTypes.set(PHRASE_FINDING_TYPE, `could not read: ${failed.join("; ") || "leads and clicks"}`);
+  // The organic-search row is a keyword_gap row: a read it depends on failing is not the gap closing.
+  if (a.organic == null || a.facts.brandPatterns == null || a.input.existingKeywords == null || a.input.negativeRules?.byCampaign == null || failed.some((f) => f.startsWith("new keywords"))) {
+    unreadTypes.set("keyword_gap", "could not read what the organic searches are judged against");
+  }
   return {
-    added, unread: failed.length || a.facts.leads == null ? `could not read: ${failed.join("; ") || "leads and clicks"}` : null,
+    added, unreadTypes,
     log: [`ads operations: ${withPayload} finding(s) carry a payload${a.organic == null ? " · organic searches not read" : ""}${failed.length ? ` · ${failed.join("; ")}` : ""}`],
   };
 }

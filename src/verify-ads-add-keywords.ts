@@ -38,6 +38,19 @@ async function main() {
   await rollbackChangeSet(f.customer, out.priorValues, { apply: true, onLog: () => {} });
   ok("undo removes only what it created", count(f) === 1 && f.tables.ad_group_criterion![0].ad_group_criterion.keyword.text === "roof repair");
 
+  const undo = (x: Fake, pv: any) => rollbackChangeSet(x.customer, pv, { apply: true, onLog: () => {} });
+  for (const [name, edit] of [["paused", { status: 3 }], ["given a bid", { cpc_bid_micros: 500_000 }]] as const) {
+    f = scoped(account());
+    out = await run(f, [term()]);
+    Object.assign(f.tables.ad_group_criterion![1].ad_group_criterion, edit);
+    const r = await undo(f, out.priorValues);
+    ok(`undo leaves a keyword somebody ${name}, and says so`, count(f) === 2 && r.manual.length === 1);
+  }
+  f = scoped(account());
+  out = await run(f, [term()]);
+  f.customer.adGroupCriteria.remove = async () => ({});
+  ok("an undo the read-back does not confirm is manual", (await undo(f, out.priorValues)).manual.length === 1);
+
   for (const source of ["keyword_gap", "search_console"]) {
     f = scoped(account());
     await run(f, [gap({ source })]);

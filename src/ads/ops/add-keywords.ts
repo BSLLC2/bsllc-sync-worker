@@ -11,7 +11,7 @@ import { firstBlockingNegative, negativeBlocks, rulesForCampaign, shapeCampaignN
 import { norm, usableAsKeyword } from "./exact-negatives.js";
 import { fittingAdGroup, type FitKeyword } from "./ad-group-fit.js";
 import {
-  emptyResult, gaqlString, items, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts,
+  emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts,
 } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
@@ -155,9 +155,37 @@ export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpRes
   return out;
 }
 
-/** Removes only the criteria this created, by their recorded names. */
+/** The named criteria that are still there, as they stand now. */
+async function liveCriteria(customer: any, names: readonly string[]) {
+  const found: { resourceName: string; status: string | null; bid: number; urls: number }[] = [];
+  for (const rn of names) {
+    const rows = await customer.query(`
+      SELECT ad_group_criterion.resource_name, ad_group_criterion.status, ad_group_criterion.cpc_bid_micros, ad_group_criterion.final_urls
+        FROM ad_group_criterion
+       WHERE ad_group_criterion.resource_name = ${gaqlString(rn)}`);
+    const k = rows[0]?.ad_group_criterion;
+    const status = k ? enumName(ENTITY_STATUS, k.status) : null;
+    if (k && status !== "REMOVED") found.push({ resourceName: rn, status, bid: Number(k.cpc_bid_micros ?? 0), urls: (k.final_urls ?? []).length });
+  }
+  return found;
+}
+
+/** Removes only the criteria this created, and none a person has since changed. */
 export async function undoAddKeywords(ctx: OpCtx, pv: Extract<PriorValue, { kind: "keywords_added" }>): Promise<string | null> {
-  await ctx.customer.adGroupCriteria.remove(pv.resourceNames, { validate_only: true });
-  if (ctx.apply) await ctx.customer.adGroupCriteria.remove(pv.resourceNames);
-  return null;
+  const events = await recentChanges(ctx.customer, new Date());
+  const left: string[] = [];
+  const remove: string[] = [];
+  for (const k of await liveCriteria(ctx.customer, pv.resourceNames)) {
+    if (k.status !== "ENABLED" || k.bid > 0 || k.urls > 0 || (events && personEdited(events, k.resourceName))) {
+      left.push(`${k.resourceName} was changed after it was added, so it was left as it is.`);
+    } else remove.push(k.resourceName);
+  }
+  if (remove.length) {
+    await ctx.customer.adGroupCriteria.remove(remove, { validate_only: true });
+    if (ctx.apply) {
+      await ctx.customer.adGroupCriteria.remove(remove);
+      for (const k of await liveCriteria(ctx.customer, remove)) left.push(`${k.resourceName}: the removal was sent but the read-back did not confirm it.`);
+    }
+  }
+  return left.length ? left.join(" ") : null;
 }

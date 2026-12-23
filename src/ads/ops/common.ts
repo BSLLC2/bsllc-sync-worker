@@ -9,6 +9,7 @@
 import { CHANGE_ROW_LIMIT, changeGaql, normalizeChangeEvent, readChangeWindow, type CapturedChange } from "../change-history.js";
 import type { ConfirmedService } from "../service-relevance.js";
 import type { Lead } from "./exact-negatives-read.js";
+import type { AppliedRecord, PersonSet } from "./applied-record.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
 /** Gathered by facts.ts just before the write. Null = could not be read, and a
@@ -25,6 +26,12 @@ export interface OpsFacts {
   /** The client's own SEO target keywords. */
   seoTargets: readonly string[] | null;
   leads: readonly Lead[] | null;
+  /** Bids and targets this system has applied. Null = unread, so no increase. */
+  applied: readonly AppliedRecord[] | null;
+  /** When a person last edited a bid or target, from the stored history. */
+  personSets: readonly PersonSet[];
+  /** Fetched pages and whether each answered. Null = unread. */
+  pages: readonly { url: string; ok: boolean; readAt: string }[] | null;
   /** Resource names this system paused and has not undone. */
   pausedByUs: readonly string[] | null;
   /** True where no person pressed Approve. */
@@ -122,6 +129,10 @@ export function changesTo(events: readonly CapturedChange[], resourceName: strin
   return events.filter((e) => e.changeResourceName === resourceName
     && (e.changedFields == null || e.changedFields.split(",").some((f) => flat(f).endsWith(flat(field)))));
 }
+
+/** Edits a person made to one resource that the platform still shows. */
+export const personEdited = (events: readonly CapturedChange[], resourceName: string) =>
+  events.some((e) => e.changeResourceName === resourceName && e.actorKind !== "api");
 
 /** An automated change never writes over what a person did in the window. */
 export function guardPersonChange(facts: OpsFacts, events: readonly CapturedChange[] | null, resourceName: string, field: string, label: string): void {

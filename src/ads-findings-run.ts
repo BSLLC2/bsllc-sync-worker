@@ -258,7 +258,7 @@ async function auditOne(
   }
   // The findings that carry a payload for the added operations (docs/ads-operations.md).
   let opFindings: DerivedFinding[] = [];
-  let opUnread: string | null = null;
+  let opUnread = new Map<string, string>();
   if (platform === "google_ads" && platformInput.campaigns.length > 0) {
     try {
       const ops = await attachOpFindings({
@@ -266,11 +266,12 @@ async function auditOne(
         input, findings: refined.findings, accounting,
       });
       opFindings = ops.added;
-      opUnread = ops.unread;
+      opUnread = ops.unreadTypes;
       for (const l of ops.log) console.log(`  ${l}`);
     } catch (e) {
-      opUnread = `could not read: ${e instanceof Error ? e.message : e}`;
-      console.log(`  ads operations: ${opUnread}`);
+      const why = `could not read: ${e instanceof Error ? e.message : e}`;
+      opUnread = new Map([[PHRASE_FINDING_TYPE, why], ["keyword_gap", why]]);
+      console.log(`  ads operations: ${why}`);
     }
   }
   const findings = [...refined.findings, ...exactFindings, ...opFindings];
@@ -332,7 +333,7 @@ async function auditOne(
       searchTermsTruncated: platformInput.searchTermsTruncated,
     });
     if (exactUnread) unrecheckable.set(EXACT_NEGATIVE_TYPE, exactUnread);
-    if (opUnread) unrecheckable.set(PHRASE_FINDING_TYPE, opUnread);
+    for (const [type, why] of opUnread) unrecheckable.set(type, why);
     const swept = await sweepResolved(c, clientId, platform, accountId, present, ACTOR, { currentRuleset: ADS_RULESET_VERSION, unrecheckable });
     closed.push(...swept.closed);
     notRechecked = swept.notRechecked;
