@@ -6,7 +6,7 @@ import { readKey } from "./dpg-tracker-read.js";
 import { DPG_CLIENT_SLUG, dpgSheetId, dpgTabGid, pickTrackerTab, ROW_LIMIT, rowsCapped } from "./dpg-tracker.js";
 import { parseSheetDate } from "./lead-keys.js";
 import {
-  countable, groupLeads, LEAD_HEADERS, mapHeaders, mask4, planAppend, readSheetFacts, rowCells, siteHost, etDay,
+  countable, groupLeads, LEAD_HEADERS, mapHeaders, mask4, planAppend, readSheetFacts, rowCells, siteHost, etDay, lastRowToCheck,
   type InquiryRow, type LeadField,
 } from "./dpg-tracker-append.js";
 
@@ -111,9 +111,13 @@ async function main() {
   // Write below the last used row, one range per mapped column. Refuse if the target cells are not empty.
   const first = facts.lastRow + 1, last = facts.lastRow + plan.add.length;
   const fields = (Object.keys(LEAD_HEADERS) as LeadField[]).filter((f) => map.cols[f] >= 0);
-  const occupied = await call(token, "GET", `${sheetsBase()}/${sheetId}/values:batchGet?${fields.map((f) => `ranges=${encodeURIComponent(A1(tab.title, `${colLetter(map.cols[f])}${first}:${colLetter(map.cols[f])}${last}`))}`).join("&")}`);
-  if (occupied.status !== 200) stop("source_unavailable", `Google answered ${occupied.status} checking the rows to write.`);
-  if ((occupied.body?.valueRanges ?? []).some((v: any) => (v.values ?? []).some((r: string[]) => r.some((x) => String(x).trim())))) stop("rows_not_empty", `Rows ${first} to ${last} already hold data in a lead column. Nothing was written.`);
+  // Google answers 400 for a range past the end of the tab, and rows that do not exist yet hold nothing, so only the rows already there are read.
+  const checkTo = lastRowToCheck(first, last, tab.rowCount);
+  if (checkTo !== null) {
+    const occupied = await call(token, "GET", `${sheetsBase()}/${sheetId}/values:batchGet?${fields.map((f) => `ranges=${encodeURIComponent(A1(tab.title, `${colLetter(map.cols[f])}${first}:${colLetter(map.cols[f])}${checkTo}`))}`).join("&")}`);
+    if (occupied.status !== 200) stop("source_unavailable", `Google answered ${occupied.status} checking the rows to write.`);
+    if ((occupied.body?.valueRanges ?? []).some((v: any) => (v.values ?? []).some((r: string[]) => r.some((x) => String(x).trim())))) stop("rows_not_empty", `Rows ${first} to ${checkTo} already hold data in a lead column. Nothing was written.`);
+  }
   if (tab.rowCount < last) {
     const g = await call(token, "POST", `${sheetsBase()}/${sheetId}:batchUpdate`, { requests: [{ appendDimension: { sheetId: tab.gid, dimension: "ROWS", length: last - tab.rowCount } }] });
     if (g.status !== 200) stop("grow_failed", `Google answered ${g.status} adding rows to the tab.`);
