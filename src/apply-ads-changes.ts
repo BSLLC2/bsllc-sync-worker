@@ -7,6 +7,7 @@ import { loadConfig, digitsOnly } from "./config.js";
 import { applyKeywordBids, undoKeywordBid, type KeywordBidItem } from "./ads/ops/keyword-bids.js";
 import { applyEntityStatus, undoEntityStatus, type EntityKind, type EntityStatusItem } from "./ads/ops/entity-status.js";
 import { applyAddKeywords, undoAddKeywords, type AddKeywordItem } from "./ads/ops/add-keywords.js";
+import { applyPhraseNegatives, type PhraseNegativeItem } from "./ads/ops/phrase-negatives.js";
 import type { OpCtx, OpResult, OpsFacts } from "./ads/ops/common.js";
 
 /**
@@ -76,6 +77,7 @@ export interface ChangeSet {
   removeAssets?: { assetId: string; label: string; reason: string }[];
   keywordBids?: KeywordBidItem[];
   entityStatus?: EntityStatusItem[];
+  phraseNegatives?: PhraseNegativeItem[];
   addKeywords?: AddKeywordItem[];
   /**
    * Tell Smart Bidding to ignore conversion data over a stated date range.
@@ -130,6 +132,7 @@ export type PriorValue =
 const ADDED_OPS: [keyof ChangeSet, (ctx: OpCtx, body: unknown) => Promise<OpResult>][] = [
   ["keywordBids", applyKeywordBids],
   ["entityStatus", applyEntityStatus],
+  ["phraseNegatives", applyPhraseNegatives],
   ["addKeywords", applyAddKeywords],
 ];
 
