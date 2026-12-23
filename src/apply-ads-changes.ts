@@ -8,6 +8,7 @@ import { applyKeywordBids, undoKeywordBid, type KeywordBidItem } from "./ads/ops
 import { applyEntityStatus, undoEntityStatus, type EntityKind, type EntityStatusItem } from "./ads/ops/entity-status.js";
 import { applyAddKeywords, undoAddKeywords, type AddKeywordItem } from "./ads/ops/add-keywords.js";
 import { applyPhraseNegatives, type PhraseNegativeItem } from "./ads/ops/phrase-negatives.js";
+import { applyCreateRsa, undoCreateRsa, type RsaItem } from "./ads/ops/create-rsa.js";
 import type { OpCtx, OpResult, OpsFacts } from "./ads/ops/common.js";
 
 /**
@@ -77,6 +78,7 @@ export interface ChangeSet {
   removeAssets?: { assetId: string; label: string; reason: string }[];
   keywordBids?: KeywordBidItem[];
   entityStatus?: EntityStatusItem[];
+  createRsa?: RsaItem[];
   phraseNegatives?: PhraseNegativeItem[];
   addKeywords?: AddKeywordItem[];
   /**
@@ -125,13 +127,15 @@ export type PriorValue =
   | { kind: "data_exclusion_created"; name: string; startDateTime: string; endDateTime: string; resourceNames: string[] }
   | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; newCpcMicros: number }
   | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" }
-  | { kind: "keywords_added"; resourceNames: string[]; terms: string[] };
+  | { kind: "keywords_added"; resourceNames: string[]; terms: string[] }
+  | { kind: "ads_created"; resourceNames: string[] };
 
 /** The operations in src/ads/ops/. Each needs the client's records (`facts`) and
  *  refuses without them, so the hand-run CLI cannot use them. */
 const ADDED_OPS: [keyof ChangeSet, (ctx: OpCtx, body: unknown) => Promise<OpResult>][] = [
   ["keywordBids", applyKeywordBids],
   ["entityStatus", applyEntityStatus],
+  ["createRsa", applyCreateRsa],
   ["phraseNegatives", applyPhraseNegatives],
   ["addKeywords", applyAddKeywords],
 ];
@@ -655,6 +659,9 @@ export async function rollbackChangeSet(
         break;
       case "keywords_added":
         undone(await undoAddKeywords(ctx, pv), `removed new keyword(s) ${pv.terms.join(", ")}`);
+        break;
+      case "ads_created":
+        undone(await undoCreateRsa(ctx, pv), "paused the new ad(s)");
         break;
       case "asset_detached": {
         say(`  ⚠ asset "${pv.label}" (${pv.assetId}) was detached at ${pv.level} level — re-linking needs the original field type, so this one is manual.`);

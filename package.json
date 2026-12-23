@@ -237,6 +237,7 @@
     "verify-exact-negatives": "tsx src/verify-exact-negatives.ts",
     "verify-ads-keyword-bids": "tsx src/verify-ads-keyword-bids.ts",
     "verify-ads-entity-status": "tsx src/verify-ads-entity-status.ts",
+    "verify-ads-create-rsa": "tsx src/verify-ads-create-rsa.ts",
     "verify-ads-phrase-negatives": "tsx src/verify-ads-phrase-negatives.ts",
     "verify-ads-add-keywords": "tsx src/verify-ads-add-keywords.ts",
     "verify-ads-evidence-strength": "tsx src/verify-ads-evidence-strength.ts",
