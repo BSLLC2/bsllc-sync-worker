@@ -5,6 +5,7 @@ import pg from "pg";
 import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
 import { applyKeywordBids, undoKeywordBid, type KeywordBidItem } from "./ads/ops/keyword-bids.js";
+import { applyEntityStatus, undoEntityStatus, type EntityKind, type EntityStatusItem } from "./ads/ops/entity-status.js";
 import type { OpCtx, OpResult, OpsFacts } from "./ads/ops/common.js";
 
 /**
@@ -73,6 +74,7 @@ export interface ChangeSet {
   keywordFinalUrls?: { reason: string; map: { keyword: string; url: string }[] }[];
   removeAssets?: { assetId: string; label: string; reason: string }[];
   keywordBids?: KeywordBidItem[];
+  entityStatus?: EntityStatusItem[];
   /**
    * Tell Smart Bidding to ignore conversion data over a stated date range.
    *
@@ -117,12 +119,14 @@ export type PriorValue =
   | { kind: "keyword_final_urls"; keyword: string; resourceName: string; finalUrls: string[] }
   | { kind: "asset_detached"; assetId: string; label: string; level: string; resourceName: string }
   | { kind: "data_exclusion_created"; name: string; startDateTime: string; endDateTime: string; resourceNames: string[] }
-  | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; newCpcMicros: number };
+  | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; newCpcMicros: number }
+  | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" };
 
 /** The operations in src/ads/ops/. Each needs the client's records (`facts`) and
  *  refuses without them, so the hand-run CLI cannot use them. */
 const ADDED_OPS: [keyof ChangeSet, (ctx: OpCtx, body: unknown) => Promise<OpResult>][] = [
   ["keywordBids", applyKeywordBids],
+  ["entityStatus", applyEntityStatus],
 ];
 
 export interface ApplyOutcome {
@@ -638,6 +642,9 @@ export async function rollbackChangeSet(
       }
       case "keyword_bid":
         undone(await undoKeywordBid(ctx, pv), `bid on "${pv.keyword}"`);
+        break;
+      case "entity_status":
+        undone(await undoEntityStatus(ctx, pv), `${pv.entity} "${pv.label}" back to ${pv.from}`);
         break;
       case "asset_detached": {
         say(`  ⚠ asset "${pv.label}" (${pv.assetId}) was detached at ${pv.level} level — re-linking needs the original field type, so this one is manual.`);
