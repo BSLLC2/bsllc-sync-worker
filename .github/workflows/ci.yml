@@ -40,6 +40,24 @@ jobs:
         run: npm run verify-exact-negatives
       - name: R210 ads autonomy recheck
         run: npm run verify:ads-autonomy
+      - name: R214 ads operations - keyword bids
+        run: npm run verify-ads-keyword-bids
+      - name: R214 ads operations - pause and enable
+        run: npm run verify-ads-entity-status
+      - name: R214 ads operations - new keywords
+        run: npm run verify-ads-add-keywords
+      - name: R214 ads operations - phrase negatives
+        run: npm run verify-ads-phrase-negatives
+      - name: R214 ads operations - new responsive ads
+        run: npm run verify-ads-create-rsa
+      - name: R214 ads operations - bid targets
+        run: npm run verify-ads-bid-targets
+      - name: R214 ads operations - budget raises
+        run: npm run verify-ads-budget-raise
+      - name: R214 ads operations - findings that feed the operations
+        run: npm run verify-ads-op-findings
+      - name: R214 ads operations - undo settles
+        run: npm run verify-ads-rollback-settle
       - name: Ads evidence-strength guard
         run: npm run verify-ads-evidence-strength
       - name: Ads findings reflect what was done in the account
