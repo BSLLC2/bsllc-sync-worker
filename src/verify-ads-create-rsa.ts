@@ -5,8 +5,8 @@ import { aiRecords } from "./ads/ops/facts.js";
 import { validateAdCopy, unsupported, factsWriter, HEADLINES, type CopyFacts } from "./ads/ops/ad-copy.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { aiCopyRefusals, aiCopyClient, healthRefusal, lineRefusal, pickCopy, splitAds, AD_COPY_PARAMS, AI_COPY_CLIENTS, setRefusals } from "./ads/ops/ad-copy-rules.js";
-import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, OFFERS, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
+import { aiCopyRefusals, aiCopyClient, healthRefusal, lineRefusal, pickCopy, AD_COPY_PARAMS, AI_COPY_CLIENTS, setRefusals } from "./ads/ops/ad-copy-rules.js";
+import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, NOW_REFUSED, REVIEW5, ALLOWED5, CROSSED, TWO_PLACES, DRAFTED_ADS, listed, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
 import { CID, rn, facts, fakeCustomer, ok, refused, finish, type Fake } from "./verify-ads-ops-fake.js";
 import type { OpsFacts } from "./ads/ops/common.js";
 
@@ -25,7 +25,7 @@ const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true)
   applyChangeSet(f.customer, CID, { client: "t", createRsa: body as any }, { apply, onLog: () => {}, facts: facts(over) });
 
 /** The app's tests pin the same hash: change both copies and both pins together. */
-const RULES_SHA = "9ad016424bbbc5255449e51bdf313673c82525abc6f80853039cbebc56b61f99";
+const RULES_SHA = "7d1269b5caa9ef3923c3e6bc9539cb5a384b307b688b6d2ecdaf87063dd7b25f";
 
 async function written_by_ai() {
   const sha = createHash("sha256").update(readFileSync(new URL("./ads/ops/ad-copy-rules.ts", import.meta.url))).digest("hex");
@@ -33,20 +33,22 @@ async function written_by_ai() {
   ok("the parameters are the agreed ones", AD_COPY_PARAMS.headlines.join() === "8,15" && AD_COPY_PARAMS.descriptions.join() === "3,4" && HEADLINES.join() === "3,15");
   for (const word of HEALTH_WORDS) ok(`the word list backs the allowlist up on ${word}`, healthRefusal(grounded({ services: [word] })) != null);
   for (const word of NOT_HEALTH_WORDS) ok(`a listed client is not blocked on ${word}`, healthRefusal(grounded({ adTexts: [word], industry: [word] })) == null);
-  for (const [a, b] of LIMITED_ADS) ok(`nothing is quoted from an ad with ${a} / ${b}`, splitAds([[a!, b!]]).quotable.length === 0);
+  for (const [a, b] of LIMITED_ADS) ok(`nothing is taken from a running ad with ${a} / ${b}`, [a!, b!].every((l) => lineRefusal(l, "headline", base({ services: ["roof repair"], adTexts: [a!, b!] })) != null));
   ok("three clients are listed, none with selling points", AI_COPY_CLIENTS.length === 3 && AI_COPY_CLIENTS.every((c) => !c.sellingPoints.length) && aiCopyClient("lbl-law") === null);
   ok("each client has its own frozen list", new Set(AI_COPY_CLIENTS.map((c) => c.sellingPoints)).size === 3 && AI_COPY_CLIENTS.every((c) => Object.isFrozen(c.sellingPoints)));
-  const filled = AI_COPY_CLIENTS.map((c, n) => (n === 0 ? { ...c, sellingPoints: [...c.sellingPoints, "A line"] } : c));
+  const filled = AI_COPY_CLIENTS.map((c, n) => (n === 0 ? { ...c, sellingPoints: [...c.sellingPoints, { text: "A line", scope: "business" }] } : c));
   ok("filling one does not change the others", filled.slice(1).every((c) => !c.sellingPoints.length));
-  for (const o of OFFERS) ok(`no other service beside ${o.why}`, /offer/.test(setRefusals({ headlines: o.lines, descriptions: [] }, null, base(o.with)).join()));
-  for (const [line, f] of [...ALLOWED3, ...ALLOWED4]) ok(`allowed: ${line}`, lineRefusal(line, "headline", base(f)) == null, lineRefusal(line, "headline", base(f)) ?? "");
-  for (const [list, make] of [[REVIEW, base], [REVIEW2, base], [REVIEW3, base], [REVIEW4, base], [BAD, grounded]] as const) {
+  for (const [what, lines, f] of CROSSED) ok(`a point for one service is kept from ${what}`, /approved for one service/.test(setRefusals({ headlines: lines, descriptions: [] }, null, base(f)).join()));
+  for (const [lines, f] of TWO_PLACES) ok(`one place per ad: ${lines.join(" / ")}`, /more than one place/.test(setRefusals({ headlines: lines, descriptions: [] }, null, base(f)).join()));
+  for (const b of DRAFTED_ADS.slice(0, 3)) ok(`drafted points fill an ad: ${b.name} ${b.theme[0]}`, pickCopy(b.draft, b.theme, b.facts).copy != null);
+  ok("no ad without approved points", pickCopy(GOOD, THEME, grounded({ listed: listed() })).copy == null);
+  for (const [line, f] of [...ALLOWED3, ...ALLOWED4, ...ALLOWED5]) ok(`allowed: ${line}`, lineRefusal(line, "headline", base(f)) == null, lineRefusal(line, "headline", base(f)) ?? "");
+  for (const [list, make] of [[REVIEW, base], [REVIEW2, base], [REVIEW3, base], [REVIEW4, base], [REVIEW5, base], [NOW_REFUSED, base], [BAD, grounded]] as const) {
     for (const x of list) ok(`AI line refused: ${x.line}`, lineRefusal(x.line, x.kind ?? "headline", make(x.with)) != null);
   }
   for (const b of OTHERS) ok(`a composed draft makes an ad: ${b.facts.brandNames[0]}`, pickCopy(b.draft, b.theme, b.facts).copy != null);
   const picked = pickCopy(GOOD, THEME, grounded()).copy!;
   ok("a composed draft makes an ad", !!picked && aiCopyRefusals(picked, grounded(), THEME).length === 0);
-  ok("a qualified line is never quoted", splitAds([["Free Roof Inspection", "With any full replacement."]]).quotable.length === 0);
 
   const live = (id: string, lines: string[]) => ({ ad_group: { resource_name: AG }, ad_group_ad: { resource_name: rn("adGroupAds", `55~${id}`), status: 2, policy_summary: { approval_status: 4 },
     ad: { type: 15, final_urls: [URL_], responsive_search_ad: { headlines: lines.map((text) => ({ text })), descriptions: [] } } } });
@@ -62,13 +64,14 @@ async function written_by_ai() {
   ok("an AI-written ad is added and marked as such", f.tables.ad_group_ad!.length === 2 && JSON.stringify(out.priorValues).includes('"copySource":"ai_written"'));
   await refused("the same wording without the AI mark is held to the reuse rule", acct(), () => run(acct(), [{ ...ai, copySource: "reused" }], over), /not supported/);
   for (const [name, change, why] of [
+    ["approved points since removed", { aiClient: listed() }, /not supported/],
     ["a service since removed", { services: [{ name: "roof repair", note: null }] }, /not supported/],
     ["no competitor names left", { recordedCompetitors: [] }, /no competitor names/],
     ["a record that reads like healthcare", { industry: ["Addiction treatment center"] }, /LegitScript/],
     ["competitors no longer recorded", { recordedCompetitors: null }, /no competitor names/],
     ["a competitor since recorded", { recordedCompetitors: ["northgate"] }, /competitor/],
     ["the page now limits the area", { pages: [{ url: URL_, ok: true, readAt: "2026-12-20", texts: ["We serve Dallas only"] }] }, /not supported/],
-    ["the list of our own ads unread", { aiAdNames: null }, /not supported/],
+    ["the list of our own ads unread", { aiAdNames: null }, /could not be read/],
     ["a paused client", { clientStatus: "paused" }, /paused/],
     ["healthcare", { healthcare: true }, /LegitScript/],
     ["a client not on the list", { aiClient: null }, /not on the list/],
@@ -96,7 +99,7 @@ async function written_by_ai() {
   // Only the ad group's own lines are quoted: another group's offer never travels.
   const other = { ad_group: { resource_name: rn("adGroups", "66") }, ad_group_ad: { ...live("8", ["Starting at $99"]).ad_group_ad, resource_name: rn("adGroupAds", "66~8") } };
   const two = acct([other]);
-  await refused("another ad group's line", two, () => run(two, [{ ...ai, headlines: [...ai.headlines.slice(0, -1), "Starting at $99"] }], over), /not part of a whole/);
+  await refused("another ad group's line", two, () => run(two, [{ ...ai, headlines: [...ai.headlines.slice(0, -1), "Starting at $99"] }], over), /not an approved selling point|not part of a whole/);
   // What a model composed is recorded, and is not proof wherever it turns up again.
   const made = (out.priorValues[0] as any).created[0];
   ok("the composed lines are recorded", made.composed.includes("Roof Repair in Austin") && !made.composed.includes("Same Week Visits"));
@@ -108,10 +111,11 @@ async function written_by_ai() {
   // Lines only a model-written ad carries are not proof for reused copy either.
   const mine = account([live("1", [...HEAD]), live("9", ["Family Owned Since 1990", ...HEAD])]);
   await refused("reused copy drawn from an AI-written ad", mine, () => run(mine, [item({ headlines: ["Roof Repair", "Family Owned Since 1990", "Serving Austin Homes"] })], { aiAdNames: [rn("adGroupAds", "55~9")] }), /not supported/);
-  const gone = account([live("1", ["Northgate Roofing"])]);
-  await refused("the running ads it was built from are gone", gone, () => run(gone, [ai], over), /not supported/);
-  const only = account([live("1", ["Northgate Roofing"]), live("9", [...g.adTexts])]);
-  await refused("an ad a model wrote proves nothing for the next", only, () => run(only, [ai], { ...over, aiAdNames: [rn("adGroupAds", "55~9")] }), /not supported/);
+  // Running lines are never a source, so what the account runs today changes nothing about AI wording.
+  const bare = account([live("1", ["Northgate Roofing"])]);
+  ok("an AI ad stands on services and approved points, not on running ads", (await run(bare, [ai], over)).priorValues.length === 1);
+  const quoting = account([live("1", [...g.adTexts, "Family Owned Since 1990"])]);
+  await refused("a running line in AI wording", quoting, () => run(quoting, [{ ...ai, headlines: [...ai.headlines.slice(0, -1), "Family Owned Since 1990"] }], over), /not supported/);
 }
 
 async function main() {

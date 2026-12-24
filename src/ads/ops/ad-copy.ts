@@ -84,15 +84,14 @@ export interface AdCopyRequest {
  *  The app writes; `createRsa` checks again against live facts, so nothing here is trusted later. */
 export interface AdCopyRequests {
   paramsVersion: number;
-  /** Never ads or lines a model wrote as anything to quote. */
-  /** Every running line, for what limits an area or reads like healthcare. Never quoted from here. */
+  /** Every running line, for what limits an area or reads like healthcare. Never a source for AI wording. */
   accountTexts: string[];
   services: string[];
   locations: string[];
   brandNames: string[];
   groups: {
     adGroupResourceName: string; adGroupName: string; keywords: string[]; finalUrl: string;
-    /** This ad group's running lines that may be quoted alone. */
+    /** This ad group's running lines. Never a source for AI wording. */
     adTexts: string[]; pageTexts: string[]; why: "thin" | "weak";
   }[];
 }

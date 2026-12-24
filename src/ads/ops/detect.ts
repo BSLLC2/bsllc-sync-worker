@@ -20,7 +20,7 @@ import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
 import { factsWriter, validateAdCopy, type AdCopyRequests, type AdCopyWriter } from "./ad-copy.js";
-import { AD_COPY_PARAMS, healthRefusal, splitAds } from "./ad-copy-rules.js";
+import { AD_COPY_PARAMS, healthRefusal } from "./ad-copy-rules.js";
 import { pageRefusal, mayHoldAi, notOurs, pageTextsFor, provableAds, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
 import type { OpsFacts } from "./common.js";
@@ -261,7 +261,7 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
       const ownDescriptions = notOurs(mine.flatMap((x) => x.descriptions), a.facts);
       if (!noAi && a.facts.aiAdNames != null && asked.length < MAX_COPY_REQUESTS) {
         asked.push({ adGroupResourceName: group, adGroupName: row.adGroupName, finalUrl,
-          adTexts: notOurs(splitAds(mine.map((x) => [...x.headlines, ...x.descriptions])).quotable, a.facts).slice(0, 100),
+          adTexts: notOurs(mine.flatMap((x) => [...x.headlines, ...x.descriptions]), a.facts).slice(0, 100),
           pageTexts: pageTextsFor(finalUrl, a.facts.pages).slice(0, 40), why: thin ? "thin" : "weak",
           keywords: Array.from(new Set((a.input.existingKeywords ?? []).filter((k) => k.criterionResourceName?.includes(`/adGroupCriteria/${row.adGroupId}~`)).map((k) => k.text))).slice(0, 30) });
       }

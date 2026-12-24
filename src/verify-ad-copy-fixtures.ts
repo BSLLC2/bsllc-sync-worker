@@ -1,10 +1,10 @@
 /** Made-up businesses for the ad-copy tests: facts, drafts a model might return, and lines that must be refused. */
 import type { AiCopyClient, GroundedFacts, LineKind } from "./ads/ops/ad-copy-rules.js";
 
-/** A made-up row of the allowlist. The real one holds no selling points until a person approves them. */
-export const listed = (...sellingPoints: string[]): AiCopyClient => ({ id: "test", name: "test", basis: "made up for tests", recordedBy: "tests", date: "2026-12-24", sellingPoints: sellingPoints.map((text) => ({ text })) });
-/** The same, each marked true of the whole business. */
-export const wide = (...sellingPoints: string[]): AiCopyClient => ({ ...listed(), sellingPoints: sellingPoints.map((text) => ({ text, scope: "business" as const })) });
+/** A made-up row of the allowlist, its points true of the whole business. The real one holds none until the owner approves them. */
+export const listed = (...sellingPoints: string[]): AiCopyClient => ({ id: "test", name: "test", basis: "made up for tests", recordedBy: "tests", date: "2026-12-24", sellingPoints: sellingPoints.map((text) => ({ text, scope: "business" })) });
+/** The same, with each point's scope given. */
+export const scoped = (...points: [string, string?][]): AiCopyClient => ({ ...listed(), sellingPoints: points.map(([text, scope]) => ({ text, scope: scope as string })) });
 
 export const base = (over: Partial<GroundedFacts> = {}): GroundedFacts => ({
   healthcare: false, listed: listed(), adTexts: [], services: [], locations: ["Austin, TX"], brandNames: ["Hill Roofing"], industry: ["Roofing"], otherTexts: [],
@@ -16,8 +16,10 @@ export const ADS = [
   "Roof repair for Austin homes. Call today.", "Free estimates on every roof. No obligation.",
   "Clear written quotes before any work starts.", "Roof repair for homes, explained in plain words.", "Clear Written Quotes",
 ];
+export const POINTS = ["Roof Repair Experts", "Same Week Visits", "Serving Austin Homes", "Clear Written Quotes", "Clear written quotes before any work starts."];
 export const facts = (over: Partial<GroundedFacts> = {}): GroundedFacts => base({
   adTexts: ADS,
+  listed: listed(...POINTS),
   services: ["roof repair", "gutter cleaning", "roof inspection", "storm damage repair"],
   locations: ["Austin, TX", "Round Rock, TX"],
   brandNames: ["Northgate Roofing"],
@@ -125,19 +127,63 @@ export const REVIEW4: Bad[] = [
   service("Tile Roofing in Austin", "tile roofing", "Dallas roofing"),
 ];
 export const ALLOWED4: [string, Partial<GroundedFacts>][] = [
-  ["Striping for Homes", { services: ["striping"], adTexts: ["We do striping for homes."] }],
-  ["Office Work for Businesses", { services: ["office work"] }],
-  ["Residential Striping for Homes", { services: ["residential striping"] }],
+  ["Striping for Homes", { services: ["striping for homes"] }],
+  ["Catering for Businesses", { services: ["catering"], listed: listed("Corporate catering for businesses") }],
   ["Tile Roofing in Austin", { services: ["tile roofing", "Dallas gutters"] }],
 ];
-/** An offer in the ad: only the ad group's own service may be named. */
 const two = ["drain cleaning", "water heater install"];
-export const OFFERS: { why: string; lines: string[]; with: Partial<GroundedFacts> }[] = [
-  ...["Starting at $99", "Save 20% on Drains", "Free Camera Check", "Two Year Warranty", "Same Day Visits", "Money Back Guarantee"].map((offer) => (
-    { why: offer, lines: [offer, "Water Heater Install"], with: { services: two, adTexts: ["Drain Cleaning", offer] } })),
-  { why: "an unmarked selling point", lines: ["Starting at $99", "Water Heater Install"], with: { services: two, adTexts: ["Drain Cleaning"], listed: listed("Starting at $99") } },
-  { why: "no own service", lines: ["Starting at $99"], with: { services: two, adTexts: ["Starting at $99"] } },
-  { why: "two own services", lines: ["Starting at $99"], with: { services: two, adTexts: ["Drain Cleaning", "Water Heater Install", "Starting at $99"] } },
+/** Allowed until the fifth review, on the strength of a running line or a word inside a service name. */
+export const NOW_REFUSED: Bad[] = [
+  { line: "Striping for Homes", with: { services: ["striping"], adTexts: ["We do striping for homes."] } },
+  service("Office Work for Businesses", "office work"),
+  service("Residential Striping for Homes", "residential striping"),
+  ...["Built on Our Own Bench", "Tested Before It Ships", "6.7L Cummins Injectors", "Diesel injectors rebuilt and tested in our shop.", "Free Tasting", "Menus Built Around You", "Corporate catering cooked in our kitchen."]
+    .map((line): Bad => ({ line, kind: line.length > 30 ? "description" : "headline", with: { services: ["diesel injectors", "corporate catering"], adTexts: [line] } })),
+  ...["Starting at $99", "Save 20% on Drains", "Free Camera Check", "Two Year Warranty", "Same Day Visits", "Money Back Guarantee"].map((offer): Bad => ({ line: offer, with: { services: two, adTexts: ["Drain Cleaning", offer] } })),
+];
+/** Fifth review's lines that stand: the place or the words are recorded. Two places in one ad are caught as a set. */
+export const ALLOWED5: [string, Partial<GroundedFacts>][] = [
+  ...["Dallas roof repair", "Roof work in Dallas"].map((s): [string, Partial<GroundedFacts>] => ["Tile Roofing in Austin", { services: ["Tile roofing", s] }]),
+  ["Tile Roofing in Austin", { services: ["Tile roofing"], adTexts: ["Tile roofing in Dallas"] }],
+  ["Tile Roofing in Austin", { services: ["Tile roofing"], otherTexts: ["Tile roofing at our Dallas location"] }],
+  ["Roofers in Austin", { services: ["Roofers", "Dallas roofing"] }],
+  ["$50 Off Your First Visit", { listed: listed("$50 Off Your First Visit") }],
+  ["$50 Off Drain Cleaning", { listed: listed("$50 Off Drain Cleaning") }],
+];
+/** Fifth review: nothing a running ad or a page says is a source, whatever it says. */
+export const REVIEW5: Bad[] = [
+  ...["Fifteen Percent Off", "Ninety Dollar Drains", "Zero Down", "No Money Down", "Zero Interest", "No Interest", "Money Back If Unhappy", "Lifetime Workmanship",
+    "Buy More, Pay Less", "Third Visit on Us", "On the House", "Certified Technicians", "Lowest in Town", "Open Late", "Same-Visit Service", "Half Off", "Pay Later",
+    "Waived Trip Fee", "Tidy Crews, Clear Drains", "New Tanks, Fitted Right", "Ask us about drain cleaning while we are there.", "For members", "Members Get This Offer",
+    "Spend $200 or more", "Spend $200, Get It Free", "Spend $200 First", "Spend $5 First", "Spend over $200", "Purchases of $200+", "On $200 Orders", "With Membership",
+    "Use Code DRAIN", "Seniors and Veterans", "Weekdays Before Noon", "Terms Apply"].map((line): Bad => ({ line, kind: line.length > 30 ? "description" : "headline", with: { services: two, adTexts: [line] } })),
+  ...["We serve homes within 25 miles of Dallas", "We serve homes within 5 miles of Dallas", "Spend $200 for travel to Austin"].map((t) => ({ line: "Drain Cleaning in Austin", with: { services: two, otherTexts: [t] } })),
+  service("Engine Repair in Austin", "engine repair", "Dallas trailer repair"),
+  service("Tile Roofing in Austin", "tile roofing", "Roofing in Dallas"),
+  ...["We stopped catering for homes in May", "Unlike catering for homes, events need staff", "Looking for catering for homes?", "Corporate catering for homes associations"]
+    .map((t): Bad => ({ line: "Catering for Homes", with: { services: ["catering"], adTexts: [t] } })),
+  { line: "Catering for Businesses", with: { services: ["catering"], listed: listed("A family catering company") } },
+  service("Home Page Design for Homes", "home page design"),
+  service("Home Cleaning for Homes", "home cleaning"),
+  { line: "Parts for Businesses", with: { services: ["parts"], adTexts: ["We ship diesel parts for businesses"] } },
+  { line: "$50 Off Your Visit", with: { services: two, listed: scoped(["$50 Off Your Visit"]) } },
+  { line: "$50 Off Your Visit", with: { services: two, listed: scoped(["$50 Off Your Visit", "Business"]) } },
+  { line: "$50 Off Your Visit", with: { services: two, listed: scoped(["$50 Off Your Visit", "drain"]) } },
+  { line: "$50 Off", with: { services: two, listed: listed("$50 Off Your First Visit") } },
+  { line: "$50 off your first visit", with: { services: two, listed: listed("$50 Off Your First Visit") } },
+];
+/** An ad that names another service beside a point approved for one. */
+export const CROSSED: [string, string[], Partial<GroundedFacts>][] = [
+  ["a composed line", ["$99 Drain Visit", "Water Heater Install"], { services: two, listed: scoped(["$99 Drain Visit", "drain cleaning"]) }],
+  ["a second scoped point", ["$99 Drain Visit", "New Tank Fitted"], { services: two, listed: scoped(["$99 Drain Visit", "drain cleaning"], ["New Tank Fitted", "water heater install"]) }],
+  ["a business point naming it", ["$99 Drain Visit", "We Fit Water Heater Installs"], { services: two, listed: scoped(["$99 Drain Visit", "drain cleaning"], ["We Fit Water Heater Installs", "business"]) }],
+  ["a longer service name", ["$99 Roof Visit", "Commercial Roof Repair"], { services: ["roof repair", "commercial roof repair"], listed: scoped(["$99 Roof Visit", "roof repair"]) }],
+];
+/** Two places in one ad. */
+export const TWO_PLACES: [string[], Partial<GroundedFacts>][] = [
+  [["Roof Repair in Austin", "Gutters in Round Rock"], { services: ["roof repair", "gutters"], locations: ["Austin, TX", "Round Rock, TX"] }],
+  [["Dallas Roof Repair", "Gutters in Austin"], { services: ["Dallas roof repair", "gutters"] }],
+  [["Founded in Cincinnati", "Gutters in Austin"], { services: ["gutters"], listed: listed("Founded in Cincinnati") }],
 ];
 
 /** Words that mean a person writes, list or no list. */
@@ -155,7 +201,7 @@ export const LIMITED_ADS = [
 function business(name: string, city: string, industry: string, services: string[], sellingPoints: string[]) {
   const [a, b, c, d] = services.map((s) => s.replace(/(^| )\w/g, (x) => x.toUpperCase()));
   return {
-    facts: base({ brandNames: [name], locations: [`${city}, TX`], industry: [industry], services, listed: wide(...sellingPoints), competitorNames: ["kinetic"] }),
+    facts: base({ brandNames: [name], locations: [`${city}, TX`], industry: [industry], services, listed: listed(...sellingPoints), competitorNames: ["kinetic"] }),
     theme: [services[0]!],
     draft: {
       headlines: [...sellingPoints.filter((s) => s.length <= 30), `${a} in ${city}`, `Ask About ${a}`, `Our ${a}`, b!, c!, d!, name, `Serving ${city}`, `Plan Your ${b}`, "Talk With Our Team"],
@@ -177,4 +223,73 @@ export const OTHERS = [
     ["You Own Your Ad Account", "Monthly Plain English Report", "Search ads for Plano businesses, with a report you can read in five minutes."]),
   business("Cedar Plumbing", "Bryan", "Plumbing", ["drain cleaning", "water heater installation", "leak detection", "sewer line repair"],
     ["Photos of Every Job", "Price Agreed Before We Start", "Drain cleaning for Bryan homes, with photos of the pipe before we leave."]),
+];
+
+/** Drafted 2026-12-24 for the owner to approve (none is approved), here to test against only. Scopes and service names are guesses made for the test. */
+export const DRAFTED: Record<"bs" | "diesel" | "tablespoon", [string, string][]> = {
+  bs: [
+    ["Founded in Cincinnati in 2014", "business"],
+    ["Over a decade and hundreds of companies served.", "business"],
+    ["Retained, milestone or hourly", "business"],
+    ["Retained, milestone-based or hourly, depending on what the work requires.", "business"],
+    ["Ongoing programs are retained monthly. Rebrands and websites are scoped and fixed.", "business"],
+    ["Every project is scoped to a fixed range before it begins, built on a $250 hourly rate.", "business"],
+    ["A rebrand with one clear decision-maker: $35,000 to $75,000.", "branding"],
+    ["Certified HubSpot Partner", "business"],
+    ["Certified HubSpot Partner Agency in Cincinnati.", "business"],
+    ["BBB Accredited Business A+", "business"],
+  ],
+  diesel: [
+    ["Stock engines ship in 1 business day. Otherwise 7 to 10 days.", "remanufactured engines"],
+    ["2 hours under load on our dyno", "remanufactured engines"],
+    ["Each engine runs for 2 hours under load on our in-house dyno.", "remanufactured engines"],
+    ["Oil pressure, water temperature, blow-by and turbo output are checked before it ships.", "remanufactured engines"],
+    ["Ships with dyno report sheets", "remanufactured engines"],
+    ["Engines ship with certified dyno report sheets.", "remanufactured engines"],
+    ["We don't farm out work", "business"],
+    ["From the hot tank to the dyno cell, our mechanics handle every process in-house.", "business"],
+    ["65,000 sq ft manufacturing facility in Pierceton, Indiana.", "business"],
+    ["BBB accredited since 1989", "business"],
+    ["AERA member #22733", "business"],
+    ["Quotes within 1 business day", "business"],
+    ["Pricing, core terms and freight estimates within one business day.", "business"],
+    ["Shipped nationwide or pickup", "remanufactured engines"],
+    ["Reman engines shipped nationwide or ready for pickup in Pierceton, Indiana.", "remanufactured engines"],
+  ],
+  tablespoon: [
+    ["Party Style cooking event: 10-35 guests, 2.5 hours, from $1,950.", "private cooking events"],
+    ["Team cooking competition: 10-25 guests, 2.5 hours, from $1,950.", "private cooking events"],
+    ["Lunch workshop: 6-16 guests, 1.5 hours, from $975. Wed-Fri at lunchtime.", "private cooking events"],
+    ["Cook a complete meal in pairs: 6-16 guests, 2.5 hours, from $1,950.", "private cooking events"],
+    ["Private access for your group", "private cooking events"],
+    ["Your group gets private access to our fully equipped space.", "private cooking events"],
+    ["We handle setup and cleanup", "private cooking events"],
+    ["We handle every detail: setup, cleanup, and everything in between.", "private cooking events"],
+    ["Our chefs guide each step", "private cooking events"],
+    ["Our chefs guide you through each step, sharing techniques, pro tips and skills.", "private cooking events"],
+    ["From small startups to global brands, we've hosted companies of all kinds.", "business"],
+    ["Steps from Findlay Market", "private cooking events"],
+    ["Our space is steps from Findlay Market and downtown.", "private cooking events"],
+    ["10 years teaching thousands of guests, in hands-on classes led by professional chefs.", "private cooking events"],
+    ["Sandwich and salad catering for your special event or work meeting.", "catering"],
+  ],
+};
+/** One draft per scope a model might return for each client. */
+function drafted(name: string, city: string, industry: string, services: string[], service: string, points: [string, string][], keywords: string[] = []) {
+  const title = (s: string) => s.replace(/(^| )\w/g, (x) => x.toUpperCase());
+  const a = title(service);
+  return {
+    name, theme: [service, ...keywords],
+    facts: base({ brandNames: [name], locations: [city], industry: [industry], services, listed: scoped(...points) }),
+    draft: {
+      headlines: [...points.map(([t]) => t).filter((t) => t.length <= 30), a, `${a} in ${city.split(",")[0]}`, `Ask About ${a}`, `Plan Your ${a}`, `Our ${a}`, `Explore ${a}`, name, `Serving ${city.split(",")[0]}`, "Contact Us Today"],
+      descriptions: [...points.map(([t]) => t).filter((t) => t.length > 30), `Ask about ${service}. Call today.`, `Talk with our team about ${service}. Get in touch.`, `Plan your ${service}. Contact us today.`],
+    },
+  };
+}
+export const DRAFTED_ADS = [
+  drafted("BS LLC", "Cincinnati, OH", "Marketing agency", ["branding", "web design", "search ads"], "branding", DRAFTED.bs),
+  drafted("Diesel Power Group", "Pierceton, IN", "Diesel engine parts", ["remanufactured engines", "in-frame overhauls"], "remanufactured engines", DRAFTED.diesel, ["dyno tested diesel engine", "diesel engines shipped nationwide"]),
+  drafted("Tablespoon", "Cincinnati, OH", "Catering", ["private cooking events", "catering"], "private cooking events", DRAFTED.tablespoon),
+  drafted("Tablespoon", "Cincinnati, OH", "Catering", ["private cooking events", "catering"], "catering", DRAFTED.tablespoon),
 ];

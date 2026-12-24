@@ -7,7 +7,7 @@
 import { enums } from "google-ads-api";
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
 import { validateAdCopy, type CopyFacts } from "./ad-copy.js";
-import { aiCopyRefusals, quoted, readLine, splitAds, type GroundedFacts } from "./ad-copy-rules.js";
+import { aiCopyRefusals, quoted, readLine, type GroundedFacts } from "./ad-copy-rules.js";
 import { checkRn, emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
@@ -70,13 +70,12 @@ export const notOurs = (lines: readonly string[], facts: OpsFacts) => lines.filt
 
 const running = (ads: readonly LiveAd[]) => ads.filter((a) => a.status === "ENABLED" && a.approved);
 
-/** What AI-written wording for one ad group, and whether this is healthcare, is judged on. Only that group's lines are quoted. */
+/** What AI-written wording for one ad group, and whether this is healthcare, is judged on. Running lines are never a source. */
 export function groundedFacts(facts: OpsFacts, ads: readonly LiveAd[], adGroupRn: string, finalUrl: string): GroundedFacts {
-  const proof = running(provableAds(ads, facts));
-  const quotable = notOurs(splitAds(proof.filter((a) => a.adGroupRn === adGroupRn).map((a) => [...a.headlines, ...a.descriptions])).quotable, facts);
+  const lines = (list: readonly LiveAd[]) => list.flatMap((a) => [...a.headlines, ...a.descriptions]);
   return {
-    healthcare: facts.healthcare, listed: facts.aiClient ?? null, adTexts: quotable,
-    otherTexts: [...running(ads).flatMap((a) => [...a.headlines, ...a.descriptions]).filter((t) => !quotable.includes(t)), ...pageTextsFor(finalUrl, facts.pages)],
+    healthcare: facts.healthcare, listed: facts.aiClient ?? null, adTexts: lines(running(ads).filter((a) => a.adGroupRn === adGroupRn)),
+    otherTexts: [...lines(running(ads).filter((a) => a.adGroupRn !== adGroupRn)), ...pageTextsFor(finalUrl, facts.pages)],
     services: (facts.services ?? []).map((s) => s.name), locations: facts.locations ?? [], brandNames: facts.brandNames ?? [],
     industry: facts.industry ?? [], competitorNames: facts.recordedCompetitors ?? null,
   };
@@ -123,7 +122,7 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     if (seen.has(group)) refuse("one new ad per ad group.");
     seen.add(group);
     const ai = i.copySource === "ai_written";
-    if (!ai && facts.aiAdNames == null && mayHoldAi(facts)) refuse("which ads a model wrote could not be read, so no wording is reused.");
+    if (facts.aiAdNames == null && (ai || mayHoldAi(facts))) refuse("which ads a model wrote could not be read, so no new ad is added.");
     if (ai && !["launch", "active"].includes(String(facts.clientStatus))) refuse("this client is paused or not live, so no written ad is added.");
     const grounded = groundedFacts(facts, ads, group, i.finalUrl);
     const problems = ai ? aiCopyRefusals(i, grounded) : validateAdCopy(i, copyFacts);
