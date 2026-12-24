@@ -1,11 +1,12 @@
+import { gatherOpsFacts } from "./ads/ops/facts.js";
 /** OP createRsa and the copy validator: apply, read back, undo, every refusal. Fake account.   npm run verify-ads-create-rsa */
 import { applyChangeSet, rollbackChangeSet } from "./apply-ads-changes.js";
 import { aiRecords } from "./ads/ops/facts.js";
 import { validateAdCopy, unsupported, factsWriter, HEADLINES, type CopyFacts } from "./ads/ops/ad-copy.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { aiCopyRefusals, aiCopyClient, healthRefusal, lineRefusal, pickCopy, splitAds, AD_COPY_PARAMS, AI_COPY_CLIENTS } from "./ads/ops/ad-copy-rules.js";
-import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
+import { aiCopyRefusals, aiCopyClient, healthRefusal, lineRefusal, pickCopy, splitAds, AD_COPY_PARAMS, AI_COPY_CLIENTS, setRefusals } from "./ads/ops/ad-copy-rules.js";
+import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, OFFERS, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
 import { CID, rn, facts, fakeCustomer, ok, refused, finish, type Fake } from "./verify-ads-ops-fake.js";
 import type { OpsFacts } from "./ads/ops/common.js";
 
@@ -24,7 +25,7 @@ const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true)
   applyChangeSet(f.customer, CID, { client: "t", createRsa: body as any }, { apply, onLog: () => {}, facts: facts(over) });
 
 /** The app's tests pin the same hash: change both copies and both pins together. */
-const RULES_SHA = "9efd757a95b132d1740c570c14aa32cd99a0c33b20888a721e66bb7843e23dd3";
+const RULES_SHA = "9ad016424bbbc5255449e51bdf313673c82525abc6f80853039cbebc56b61f99";
 
 async function written_by_ai() {
   const sha = createHash("sha256").update(readFileSync(new URL("./ads/ops/ad-copy-rules.ts", import.meta.url))).digest("hex");
@@ -37,8 +38,9 @@ async function written_by_ai() {
   ok("each client has its own frozen list", new Set(AI_COPY_CLIENTS.map((c) => c.sellingPoints)).size === 3 && AI_COPY_CLIENTS.every((c) => Object.isFrozen(c.sellingPoints)));
   const filled = AI_COPY_CLIENTS.map((c, n) => (n === 0 ? { ...c, sellingPoints: [...c.sellingPoints, "A line"] } : c));
   ok("filling one does not change the others", filled.slice(1).every((c) => !c.sellingPoints.length));
-  for (const [line, f] of ALLOWED3) ok(`allowed: ${line}`, lineRefusal(line, "headline", base(f)) == null, lineRefusal(line, "headline", base(f)) ?? "");
-  for (const [list, make] of [[REVIEW, base], [REVIEW2, base], [REVIEW3, base], [BAD, grounded]] as const) {
+  for (const o of OFFERS) ok(`no other service beside ${o.why}`, /offer/.test(setRefusals({ headlines: o.lines, descriptions: [] }, null, base(o.with)).join()));
+  for (const [line, f] of [...ALLOWED3, ...ALLOWED4]) ok(`allowed: ${line}`, lineRefusal(line, "headline", base(f)) == null, lineRefusal(line, "headline", base(f)) ?? "");
+  for (const [list, make] of [[REVIEW, base], [REVIEW2, base], [REVIEW3, base], [REVIEW4, base], [BAD, grounded]] as const) {
     for (const x of list) ok(`AI line refused: ${x.line}`, lineRefusal(x.line, x.kind ?? "headline", make(x.with)) != null);
   }
   for (const b of OTHERS) ok(`a composed draft makes an ad: ${b.facts.brandNames[0]}`, pickCopy(b.draft, b.theme, b.facts).copy != null);
@@ -81,6 +83,14 @@ async function written_by_ai() {
       ok(`reused and unmarked wording is added for ${who} as before`, (await run(x, [i], over as Partial<OpsFacts>)).priorValues.length === 1 && x.tables.ad_group_ad!.length === 2);
     }
   }
+  for (const over of [{ aiAdNames: null }, { aiAdNames: null, aiClient: null, aiEver: true }] as const) {
+    const x = account();
+    await refused("reuse with unread AI records for a client ever listed", x, () => run(x, [item()], over as Partial<OpsFacts>), /could not be read/);
+  }
+  const asked: { sql: string; params: unknown[] }[] = [];
+  await gatherOpsFacts({ query: async (sql: string, params: unknown[] = []) => { asked.push({ sql, params }); return { rows: [] }; } } as any, { clientId: "c1", accountId: "111", automation: true });
+  const record = asked.find((q) => q.sql.includes("createdAds"))!;
+  ok("AI records are read by ad account, whichever client holds it", !record.sql.includes("client_id") && JSON.stringify(record.params) === '["111"]');
   const un = acct();
   await refused("AI copy for an unlisted client", un, () => run(un, [ai], { ...over, aiClient: null }), /not on the list/);
   // Only the ad group's own lines are quoted: another group's offer never travels.

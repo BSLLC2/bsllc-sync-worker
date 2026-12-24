@@ -21,7 +21,7 @@ import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
 import { factsWriter, validateAdCopy, type AdCopyRequests, type AdCopyWriter } from "./ad-copy.js";
 import { AD_COPY_PARAMS, healthRefusal, splitAds } from "./ad-copy-rules.js";
-import { pageRefusal, notOurs, pageTextsFor, provableAds, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
+import { pageRefusal, mayHoldAi, notOurs, pageTextsFor, provableAds, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
 import type { OpsFacts } from "./common.js";
 
@@ -266,7 +266,7 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
           keywords: Array.from(new Set((a.input.existingKeywords ?? []).filter((k) => k.criterionResourceName?.includes(`/adGroupCriteria/${row.adGroupId}~`)).map((k) => k.text))).slice(0, 30) });
       }
       const copy = await writer.write({ adGroupName: row.adGroupName, services, ownHeadlines, ownDescriptions });
-      if (!copy) continue;
+      if (!copy || (a.facts.aiAdNames == null && mayHoldAi(a.facts))) continue;
       if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: notOurs(runningTexts(proof), a.facts), services, competitorNames: a.facts.competitorNames }).length) continue;
       list.push({ adGroupResourceName: group, ...copy, finalUrl, copySource: "reused", reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
     }

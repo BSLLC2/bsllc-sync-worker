@@ -20,7 +20,7 @@
  */
 
 export const AD_COPY_PARAMS = {
-  version: 3,
+  version: 4,
   headlineMax: 30,
   descriptionMax: 90,
   /** AI-written ads. */
@@ -38,6 +38,10 @@ export const AD_COPY_PARAMS = {
   reused: { headlines: [3, 15] as const, descriptions: [2, 4] as const },
 };
 
+/** `scope: "business"` = true of the whole business, so a price or promise in it may stand beside any service.
+ *  Unmarked, it is held to the ad group's own service like any other offer. */
+export interface SellingPoint { text: string; scope?: "business" }
+
 export interface AiCopyClient {
   id: string;
   name: string;
@@ -46,11 +50,11 @@ export interface AiCopyClient {
   recordedBy: string;
   date: string;
   /** Whole lines a person approved for use in ads. Never edited, never filled in by an agent without that approval. */
-  sellingPoints: readonly string[];
+  sellingPoints: readonly SellingPoint[];
 }
 const LISTED = { recordedBy: "Owner's growth client list, 2026-12-23", date: "2026-12-24" };
 /** Each client's own list: filling one never fills another. */
-const none = (): readonly string[] => Object.freeze([] as string[]);
+const none = (): readonly SellingPoint[] => Object.freeze([] as SellingPoint[]);
 /** The only clients AI copy is written for. Kept by hand. Other wording is not gated by it. */
 export const AI_COPY_CLIENTS: readonly AiCopyClient[] = [
   { id: "4294a47d-10d5-4a91-b0bc-ad5d6c4e4876", name: "BS LLC (internal)", basis: "marketing agency", ...LISTED, sellingPoints: none() },
@@ -58,6 +62,9 @@ export const AI_COPY_CLIENTS: readonly AiCopyClient[] = [
   { id: "01c61562-a890-492c-88db-d658dce4d466", name: "Tablespoon", basis: "catering", ...LISTED, sellingPoints: none() },
 ];
 export const aiCopyClient = (id: string): AiCopyClient | null => AI_COPY_CLIENTS.find((c) => c.id === id) ?? null;
+/** Every client ever listed: AI ads may be on their accounts. Add here with a new row; never remove. */
+export const AI_COPY_EVER: readonly string[] = ["4294a47d-10d5-4a91-b0bc-ad5d6c4e4876", "acf75ff3-fa2c-42ae-9b05-6f40e8c47a8b", "01c61562-a890-492c-88db-d658dce4d466"];
+export const sellingTexts = (listed: AiCopyClient | null): string[] => (listed?.sellingPoints ?? []).map((p) => p.text);
 
 export interface GroundedFacts {
   /** The client's row on AI_COPY_CLIENTS. Null = not listed, which refuses. */
@@ -113,7 +120,7 @@ const BUSINESSES = ["business", "businesses"];
 const SAYS_HOMES = /\b(homes?|homeowners?|house\w*|residential)\b/i;
 const SAYS_BUSINESS = /\b(business\w*|commercial|office\w*|industrial|fleets?|compan(y|ies))\b/i;
 /** Anything recorded with one of these limits where or what. */
-const LIMITS = /\b(only|exclusively|requires?|required|minimum|new customers?|outside|except|excluding|excludes?|limited|within \d|not (available|offered|serving)|(do|does) not|don['’]t|doesn['’]t|no longer)\b/i;
+const LIMITS = /\b(for members|members only|spend (at least |over )?[$£€]?\d|only|exclusively|requires?|required|minimum|new customers?|outside|except|excluding|excludes?|limited|within \d|not (available|offered|serving)|(do|does) not|don['’]t|doesn['’]t|no longer)\b/i;
 
 /** A backup to the list: judged on everything recorded. */
 const HEALTH = /\b(health\w*|medic\w*|clinic\w*|dental|dentist\w*|orthodont\w*|braces|lasik|oncolog\w*|dialysis|suboxone|opioid\w*|substance abuse|inpatient|outpatient|doctor\w*|physician\w*|surg(ery|ical|eon)\w*|patients?|hospitals?|hospice|pharm\w*|prescription\w*|drugs?|rehab\w*|recovery|detox\w*|addict\w*|sober\w*|sobriety|therap\w*|counsel+(ing|or)\w*|psych\w*|mental|behaviou?ral|wellness|chiropract\w*|optometr\w*|dermatolog\w*|med[ -]?spas?|nursing|(home|senior|memory|urgent|primary) care|assisted living|veterinar\w*|hearing aid\w*|fertility|weight loss|botox|infusion\w*|cbd|supplements?|pediatric\w*|physio\w*|massage\w*|treatment (center|program)s?)\b/i;
@@ -124,14 +131,14 @@ const NOT_HEALTH = /\b(hospitality|healthy|health ?care marketing)\b/gi;
 export function healthRefusal(f: Pick<GroundedFacts, "healthcare" | "listed" | "brandNames" | "industry" | "services" | "adTexts" | "otherTexts">): string | null {
   if (f.healthcare !== false) return f.healthcare ? "this is a healthcare client: ad copy goes to a person (LegitScript)" : "whether this is a healthcare client could not be read";
   if (!f.listed) return "this client is not on the list of clients AI ad copy is written for";
-  const all = [...f.brandNames, ...f.industry, ...f.services, ...f.adTexts, ...f.otherTexts, ...f.listed.sellingPoints].map((t) => t.replace(NOT_HEALTH, " "));
+  const all = [...f.brandNames, ...f.industry, ...f.services, ...f.adTexts, ...f.otherTexts, ...sellingTexts(f.listed)].map((t) => t.replace(NOT_HEALTH, " "));
   const hit = all.map((t) => t.match(HEALTH)?.[0]).find(Boolean);
   return hit ? `what is recorded reads like healthcare ("${hit}"): ad copy goes to a person (LegitScript)` : null;
 }
 
 /** A line that limits an offer: nothing else in its ad is quoted without it. */
 const QUALIFIER_START = /^\s*(with|when|if|after|on (orders|any|select)|for new|some|subject|valid|up to|offer|plus|\*|\()/i;
-const QUALIFIER = /[*†‡]|\b(terms|conditions|restrictions|only|exclusive\w*|requires?|required|minimum|apply|applies|excl\w+|except|limited|limited time|while supplies last|expir\w*|orders? over|qualif(y|ies|ying)|when you|new customers?|first.time|with (any|a|purchase|every))\b|\bends? +(on +|this +)?(\d|today|tonight|tomorrow|soon|midnight|week|month|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
+const QUALIFIER = /[*†‡]|\b(terms|conditions|restrictions|only|exclusive\w*|requires?|required|minimum|apply|applies|excl\w+|except|limited|limited time|for members|members only|spend (at least |over )?[$£€]?\d|or more|while supplies last|expir\w*|orders? over|qualif(y|ies|ying)|when you|new customers?|first.time|with (any|a|purchase|every))\b|\bends? +(on +|this +)?(\d|today|tonight|tomorrow|soon|midnight|week|month|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
 
 /** Each ad is its headlines then its descriptions. The platform mixes them, so one limiting line holds back the whole ad. */
 export function splitAds(ads: readonly (readonly string[])[]): { quotable: string[]; other: string[] } {
@@ -161,13 +168,13 @@ export function factList(f: GroundedFacts): Fact[] {
   const add = (kind: Fact["kind"], list: readonly string[]) => {
     for (const text of Array.from(new Set(list.map((t) => t.trim()).filter(Boolean)))) out.push({ id: `f${out.length + 1}`, kind, text });
   };
-  add("service", f.services); add("place", f.locations); add("name", f.brandNames); add("ad", [...(f.listed?.sellingPoints ?? []), ...f.adTexts]);
+  add("service", f.services); add("place", f.locations); add("name", f.brandNames); add("ad", [...sellingTexts(f.listed), ...f.adTexts]);
   return out;
 }
 
 interface Piece { words: string[]; kind: "service" | "place" | "name" | "phrase" | "joiner" | "home" | "business"; text: string }
 function pieces(f: GroundedFacts): Piece[] {
-  const said = [...f.services, ...f.adTexts, ...(f.listed?.sellingPoints ?? [])].filter((t) => !DENIES.test(t));
+  const said = [...f.services, ...f.adTexts, ...sellingTexts(f.listed)].filter((t) => !DENIES.test(t));
   const make = (kind: Piece["kind"], list: readonly string[]) => list.map((text) => ({ kind, text, words: tokens(text) })).filter((p) => p.words.length);
   return [
     ...make("service", f.services.filter((s) => !NEGATION.test(s))),
@@ -204,6 +211,46 @@ function servicesJoinedPlainly(text: string, used: readonly Piece[]): boolean {
   }
   return true;
 }
+
+const placesIn = (words: readonly string[], f: GroundedFacts) =>
+  [...PLACES, ...f.locations.map((l) => tokens(l.split(",")[0]!))].filter((p) => p.length && holds(words, p));
+/** The last word that is neither a place nor a joiner: "roofing" in "metal roofing in Dallas". */
+const headNoun = (words: readonly string[], f: GroundedFacts) => {
+  const places = placesIn(words, f).flat();
+  return stem(words.filter((w) => !places.includes(w) && !JOINERS.includes(w)).pop() ?? "");
+};
+/** A service of the same kind is recorded only for somewhere else. */
+const siblingElsewhere = (service: Piece, places: readonly Piece[], f: GroundedFacts) => f.services.some((s) => {
+  const words = tokens(s);
+  const theirs = placesIn(words, f);
+  return theirs.length > 0 && !theirs.some((p) => places.some((x) => holds(x.words, p))) && headNoun(words, f) === headNoun(service.words, f);
+});
+
+const FOR_WHOM = {
+  home: { says: SAYS_HOMES, inName: ["home", "residential"], plural: "homes" },
+  business: { says: SAYS_BUSINESS, inName: ["commercial", "office"], plural: "businesses" },
+} as const;
+const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\$]/g, "\\$&");
+/** The exact words "<service> for homes|businesses". */
+const saysFor = (text: string, words: readonly string[], plural: string) =>
+  new RegExp(`(^|[^\\p{L}\\p{N}])${words.map(literal).join(" ")} for ${plural}(?![\\p{L}\\p{N}'’-])`, "u").test(text.toLowerCase().replace(/&/g, " and ").replace(/\s+/g, " "));
+
+/** A price, a number, a promise or a timing: true of one service, not of the next. */
+const OFFER = /\d|[$£€%]|\b(free|discount\w*|sale|deals?|offers?|save[sd]?|savings?|specials?|coupons?|rebates?|half|financ\w*|no (cost|charge|fee|obligation)|complimentary|waived|guarantee\w*|warrant\w*|pric(e[ds]?|ing)|costs?|fees?|rates?|starting|today|tonight|tomorrow|now|same[- ](day|week)|next[- ](day|week)|hour\w*|minutes?|days?|daily|weeks?|weekly|weekend\w*|months?|monthly|years?|yearly|emergency|anytime|overnight|fast\w*|quick\w*|instant\w*|immediate\w*|limited|ends|expir\w*|bonus|gift|included|cheap\w*|affordabl\w*|low|one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|fifty|hundred)\b/i;
+/** "Call today" promises nothing. */
+const CTA_TIME = /\b(call( us)?|contact us|get in touch) (today|now)\b/gi;
+export function carriesOffer(line: string, f: GroundedFacts): boolean {
+  if ((f.listed?.sellingPoints ?? []).some((p) => p.scope === "business" && quoted(p.text) === quoted(line))) return false;
+  return OFFER.test(line.replace(CTA_TIME, " "));
+}
+/** The one confirmed service this ad group's own lines name. None or several = cannot be told. */
+export function ownService(f: GroundedFacts): string | null {
+  const named = f.services.filter((s) => f.adTexts.some((t) => holds(tokens(t), tokens(s))));
+  return named.length === 1 ? named[0]! : null;
+}
+const namesOtherService = (line: string, own: string, f: GroundedFacts) => f.services.some((s) => s !== own && holds(tokens(line), tokens(s)));
+const NO_OWN = "carries an offer, and which service this ad group is about cannot be told";
+const OTHER_SERVICE = "names another service in an ad with an offer";
 
 /** The words cut wholly into pieces, or how far it got. */
 function compose(words: string[], all: readonly Piece[]): { used: Piece[] } | { stuck: string } {
@@ -248,12 +295,12 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   if (shout) return no(`shouts "${shout}"`);
 
   // Quoted whole, or composed: never some of each.
-  const whole = [...(f.listed?.sellingPoints ?? []), ...f.adTexts].find((t) => quoted(t) === quoted(line));
+  const whole = [...sellingTexts(f.listed), ...f.adTexts].find((t) => quoted(t) === quoted(line));
   if (whole != null) return { why: null, uses: [whole], quote: true };
 
   const all = pieces(f);
   const limited = [...f.services, ...f.adTexts, ...f.otherTexts].some((t) => LIMITS.test(t));
-  const facts = [...f.services, ...f.adTexts, ...(f.listed?.sellingPoints ?? [])];
+  const facts = [...f.services, ...f.adTexts, ...sellingTexts(f.listed)];
   const denials = [...facts, ...f.otherTexts].filter((t) => DENIES.test(t));
   const uses = new Set<string>();
   // A headline is read as one statement; a description sentence by sentence.
@@ -273,10 +320,13 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   const places = used.filter((p) => p.kind === "place");
   if (services.length && (places.length || has("home") || has("business")) && limited) return no("something recorded limits an area or a service, so no place, home or business is put beside a service");
   if (places.length && services.some((x) => namesAnotherPlace(x, places, f))) return no("puts a place beside a service that names another place");
-  for (const [k, says] of [["home", SAYS_HOMES], ["business", SAYS_BUSINESS]] as const) {
+  if (places.length && services.some((x) => siblingElsewhere(x, places, f))) return no("a service of the same kind is recorded only for another place");
+  for (const k of ["home", "business"] as const) {
+    const { says, inName, plural } = FOR_WHOM[k];
     // The fact about THAT service has to say so.
     const about = (list: readonly string[], x: Piece) => list.some((t) => holds(tokens(t), x.words) && says.test(t));
-    if (has(k) && (!services.length || !services.every((x) => about(facts.filter((t) => !DENIES.test(t)), x) && !about(denials, x)))) {
+    const backed = (x: Piece) => inName.some((w) => x.words.includes(w)) || facts.some((t) => !DENIES.test(t) && saysFor(t, x.words, plural));
+    if (has(k) && (!services.length || !services.every((x) => backed(x) && !about(denials, x)))) {
       return no(`nothing recorded says that service is for ${k === "home" ? "homes" : "businesses"}`);
     }
   }
@@ -287,7 +337,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
 
 /** A quoted line that says more than what, where and who. A selling point always does. */
 export function givesReason(line: string, f: GroundedFacts): boolean {
-  if ((f.listed?.sellingPoints ?? []).some((t) => quoted(t) === quoted(line))) return true;
+  if (sellingTexts(f.listed).some((t) => quoted(t) === quoted(line))) return true;
   if (!f.adTexts.some((t) => quoted(t) === quoted(line))) return false;
   const all = pieces(f);
   return line.split(/(?<=[.!?])\s+/).some((s) => "stuck" in compose(tokens(s), all));
@@ -341,6 +391,12 @@ export function setRefusals(copy: AiCopy, theme: readonly string[] | null, f: Gr
   if (copy.headlines.filter((l) => givesReason(l, f)).length < P.reasonHeadlines || copy.descriptions.filter((l) => givesReason(l, f)).length < P.reasonDescriptions) {
     out.push("too few lines give a reason to choose the client (selling points or this ad group's own lines)");
   }
+  const lines = [...copy.headlines, ...copy.descriptions];
+  if (lines.some((l) => carriesOffer(l, f))) {
+    const own = ownService(f);
+    if (own == null) out.push(`a line ${NO_OWN}`);
+    else for (const l of lines.filter((x) => namesOtherService(x, own, f))) out.push(`"${l}" ${OTHER_SERVICE}`);
+  }
   if (theme) {
     const words = new Set(theme.flatMap(subjectWords));
     const on = copy.headlines.filter((h) => subjectWords(h).some((w) => words.has(w))).length;
@@ -369,6 +425,8 @@ export function pickCopy(draft: AiCopy, theme: readonly string[], f: GroundedFac
   const refused: Refused[] = [];
   const health = healthRefusal(f);
   const title = titleCaseAccount(f.adTexts);
+  const own = ownService(f);
+  const offering = [...draft.headlines, ...draft.descriptions].some((l) => carriesOffer(l, f) && !lineRefusal(l, l.length > AD_COPY_PARAMS.headlineMax ? "description" : "headline", f));
   const keep = (list: readonly string[], kind: LineKind, max: number) => {
     const out: string[] = [];
     let ctas = 0;
@@ -376,6 +434,8 @@ export function pickCopy(draft: AiCopy, theme: readonly string[], f: GroundedFac
       let why = health ?? lineRefusal(line, kind, f);
       // A quoted line is never edited, so its case is its own.
       if (!why && kind === "headline" && title && !titleLine(line) && !readLine(line, kind, f).quote) why = "is not in the title case the running ads use";
+      if (!why && own == null && carriesOffer(line, f)) why = NO_OWN;
+      if (!why && own != null && offering && namesOtherService(line, own, f)) why = OTHER_SERVICE;
       if (!why && out.some((m) => nearDuplicate(line, m))) why = "repeats another line";
       if (!why && kind === "headline" && isCta(line) && ++ctas > AD_COPY_PARAMS.ctaHeadlines[1]) why = "is one call to action too many";
       if (!why && out.length >= max) why = "is over the number an ad takes";

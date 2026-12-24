@@ -100,12 +100,14 @@ async function main() {
   for (const [who, over, asks] of [
     ["an unlisted client", { aiClient: null }, false], ["an unlisted client that reads like healthcare by its words", { aiClient: null, industry: ["Dental clinic"] }, false],
     ["an unlisted client whose AI records are unread", { aiClient: null, aiAdNames: null }, false], ["a listed client with thin facts", {}, true],
+    ["a listed client whose AI records are unread", { aiAdNames: null }, false], ["a once-listed client whose AI records are unread", { aiClient: null, aiEver: true, aiAdNames: null }, false],
     ["a listed client that reads like healthcare", { industry: ["Dental clinic"] }, false],
   ] as const) {
     const x = reusable(over as Parameters<typeof facts>[0]);
     await detectOps(x);
     const body = (x.findings[0]!.changePayload?.body ?? []) as any[];
-    ok(`${who} gets the reused ad, labelled reused`, body.length === 1 && body[0].copySource === "reused" && !!(x.findings[0]!.evidence as any).copy === asks);
+    const unread = (over as { aiAdNames?: null }).aiAdNames === null && (who.startsWith("a listed") || who.startsWith("a once"));
+    ok(`${who} ${unread ? "gets no reused ad" : "gets the reused ad, labelled reused"}`, unread ? body.length === 0 : body.length === 1 && body[0].copySource === "reused" && !!(x.findings[0]!.evidence as any).copy === asks);
   }
   const dark = await detectOps(args({ findings: [], organic: null }));
   ok("a failed Search Console read keeps keyword gap rows from being closed", dark.unreadTypes.has("keyword_gap"));

@@ -44,6 +44,8 @@ export interface OpsFacts {
   industry?: readonly string[];
   /** Ads a model wrote: never proof for the next one. Null = unread. */
   aiAdNames?: readonly string[] | null;
+  /** On AI_COPY_EVER: unread AI records then refuse reuse. */
+  aiEver?: boolean;
   /** Resource names this system paused and has not undone. */
   pausedByUs: readonly string[] | null;
   /** True where no person pressed Approve. */

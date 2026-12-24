@@ -56,11 +56,13 @@ export function pageRefusal(url: string, pages: readonly { url: string; ok: bool
 export const pageTextsFor = (url: string, pages: OpsFacts["pages"]) =>
   Array.from(new Set((pages ?? []).filter((p) => p.ok && pageKey(p.url) === pageKey(url)).flatMap((p) => p.texts ?? [])));
 
-/** Ads a model wrote are never proof. Where which ones those are could not be read, no ad of a listed client is;
- *  an unlisted client has none written for it, so its ads are read as before. */
+/** True for a client that is or ever was on the list: its account may hold AI ads. */
+export const mayHoldAi = (facts: OpsFacts) => !!(facts.aiClient || facts.aiEver);
+/** Ads a model wrote are never proof. Where which ones those are could not be read, no ad of a client ever listed is;
+ *  any other client has none written for it, so its ads are read as before. */
 export const provableAds = (ads: readonly LiveAd[], facts: OpsFacts): LiveAd[] => {
   const ours = facts.aiAdNames;
-  return ours == null ? (facts.aiClient ? [] : [...ads]) : ads.filter((a) => !ours.includes(a.resourceName));
+  return ours == null ? (mayHoldAi(facts) ? [] : [...ads]) : ads.filter((a) => !ours.includes(a.resourceName));
 };
 
 /** Lines a model composed, wherever they turn up again. */
@@ -121,6 +123,7 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     if (seen.has(group)) refuse("one new ad per ad group.");
     seen.add(group);
     const ai = i.copySource === "ai_written";
+    if (!ai && facts.aiAdNames == null && mayHoldAi(facts)) refuse("which ads a model wrote could not be read, so no wording is reused.");
     if (ai && !["launch", "active"].includes(String(facts.clientStatus))) refuse("this client is paused or not live, so no written ad is added.");
     const grounded = groundedFacts(facts, ads, group, i.finalUrl);
     const problems = ai ? aiCopyRefusals(i, grounded) : validateAdCopy(i, copyFacts);

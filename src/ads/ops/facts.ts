@@ -1,6 +1,6 @@
 /** The database half of the added operations' guards. Reads only. */
 import type pg from "pg";
-import { aiCopyClient, quoted } from "./ad-copy-rules.js";
+import { AI_COPY_EVER, aiCopyClient, quoted } from "./ad-copy-rules.js";
 import { brandPatternsFor, clientServicesFor, seoTargetsFor } from "../store.js";
 import { isAutomationApproval } from "../autonomy/recheck.js";
 import { recordsFrom, type PersonSet } from "./applied-record.js";
@@ -68,11 +68,11 @@ export async function gatherOpsFacts(
   }))));
   // Read from the applied events too: a reopened finding applied again replaces rollback_json.
   const ai = await orNull(async () => aiRecords((await c.query(
-    `SELECT rollback_json AS record FROM ads_findings WHERE client_id = $1 AND account_id = $2 AND rollback_json IS NOT NULL
+    `SELECT rollback_json AS record FROM ads_findings WHERE account_id = $1 AND rollback_json IS NOT NULL
      UNION ALL
      SELECT (e.detail_json::jsonb -> 'createdAds')::text AS record FROM ads_finding_events e JOIN ads_findings f ON f.id = e.finding_id
-      WHERE f.client_id = $1 AND f.account_id = $2 AND e.action = 'applied' AND e.detail_json LIKE '%"createdAds"%'`,
-    [args.clientId, args.accountId])).rows.map((r: any) => String(r.record))));
+      WHERE f.account_id = $1 AND e.action = 'applied' AND e.detail_json LIKE '%"createdAds"%'`,
+    [args.accountId])).rows.map((r: any) => String(r.record))));
   const pausedByUs = await orNull(async () => {
     const { rows } = await c.query(
       `SELECT rollback_json FROM ads_findings WHERE client_id = $1 AND account_id = $2 AND status IN ('applied','verifying','won','lost') AND rollback_json IS NOT NULL`,
@@ -101,6 +101,7 @@ export async function gatherOpsFacts(
     aiAdNames: ai?.names ?? null,
     aiLines: ai?.lines ?? [],
     aiClient: aiCopyClient(args.clientId),
+    aiEver: AI_COPY_EVER.includes(args.clientId),
     leads,
     pausedByUs,
     automation: args.automation,
