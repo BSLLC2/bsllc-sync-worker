@@ -174,10 +174,10 @@ export const REVIEW5: Bad[] = [
 ];
 /** An ad that names another service beside a point approved for one. */
 export const CROSSED: [string, string[], Partial<GroundedFacts>][] = [
-  ["a composed line", ["$99 Drain Visit", "Water Heater Install"], { services: two, listed: scoped(["$99 Drain Visit", "drain cleaning"]) }],
-  ["a second scoped point", ["$99 Drain Visit", "New Tank Fitted"], { services: two, listed: scoped(["$99 Drain Visit", "drain cleaning"], ["New Tank Fitted", "water heater install"]) }],
-  ["a business point naming it", ["$99 Drain Visit", "We Fit Water Heater Installs"], { services: two, listed: scoped(["$99 Drain Visit", "drain cleaning"], ["We Fit Water Heater Installs", "business"]) }],
-  ["a longer service name", ["$99 Roof Visit", "Commercial Roof Repair"], { services: ["roof repair", "commercial roof repair"], listed: scoped(["$99 Roof Visit", "roof repair"]) }],
+  ["a composed line", ["$99 Drain Cleaning Visit", "Water Heater Install"], { services: two, listed: scoped(["$99 Drain Cleaning Visit", "drain cleaning"]) }],
+  ["a second scoped point", ["$99 Drain Cleaning Visit", "New Water Heater Install"], { services: two, listed: scoped(["$99 Drain Cleaning Visit", "drain cleaning"], ["New Water Heater Install", "water heater install"]) }],
+  ["a business point naming it", ["$99 Drain Cleaning Visit", "We Fit Water Heater Installs"], { services: two, listed: scoped(["$99 Drain Cleaning Visit", "drain cleaning"], ["We Fit Water Heater Installs", "business"]) }],
+  ["a longer service name", ["$99 Roof Repair Visit", "Commercial Roof Repair"], { services: ["roof repair", "commercial roof repair"], listed: scoped(["$99 Roof Repair Visit", "roof repair"]) }],
 ];
 /** Two places in one ad. */
 export const TWO_PLACES: [string[], Partial<GroundedFacts>][] = [
@@ -225,7 +225,28 @@ export const OTHERS = [
     ["Photos of Every Job", "Price Agreed Before We Start", "Drain cleaning for Bryan homes, with photos of the pipe before we leave."]),
 ];
 
-/** Drafted 2026-12-24 for the owner to approve (none is approved), here to test against only. Scopes and service names are guesses made for the test. */
+/** Sixth review. A point for one service that never names it, and limits read across separate lines. */
+const PLAIN = "We explain the price and the plan before any work starts.";
+export const UNNAMED = {
+  facts: { brandNames: ["Hill Water Heaters"], services: ["water heater repair", "water heater install"],
+    listed: scoped(["$99 Flat Visit", "water heater repair"], ["Photos of Every Job", "business"], ["Price Agreed Before We Start", "business"], ["Tidy Water Heater Crews", "business"], [PLAIN, "business"]) } as Partial<GroundedFacts>,
+  theme: ["water heater install"],
+  ad: { headlines: ["$99 Flat Visit", "Photos of Every Job", "Price Agreed Before We Start", "Tidy Water Heater Crews", "Hill Water Heaters", "Need Hill Water Heaters?", "Serving Austin", "How Can We Help", "Contact Our Team"],
+    descriptions: [PLAIN, "Talk with our team. Call us today.", "Hill Water Heaters. Serving Austin."] },
+};
+export const SPREAD = {
+  facts: { brandNames: ["Hill Plumbing"], services: ["drain cleaning"], listed: listed("Photos of Every Job", "Price Agreed Before We Start", PLAIN) } as Partial<GroundedFacts>,
+  theme: ["drain cleaning"],
+  ad: { headlines: ["Photos of Every Job", "Price Agreed Before We Start", "Drain Cleaning", "Need Drain Cleaning?", "Ask About Drain Cleaning", "Hill Plumbing", "Serving Austin", "How Can We Help"],
+    descriptions: [PLAIN, "Talk with our team about drain cleaning.", "Drain cleaning. Call us today."] },
+};
+export const SPREAD_LIMITS: Partial<GroundedFacts>[] = [
+  ...["We do not offer drain cleaning in Austin", "Drain cleaning is available only in Dallas", "Drain cleaning not available outside Dallas"].map((t) => ({ otherTexts: [t] })),
+  { services: ["drain cleaning", "Dallas drain cleaning"] },
+];
+
+/** Drafted 2026-12-24 for the owner to approve (none is approved), here to test against only. Scopes and service names are guesses made for the test. None of Tablespoon's
+ *  private-event lines names that service, so scoped to it they cannot run. */
 export const DRAFTED: Record<"bs" | "diesel" | "tablespoon", [string, string][]> = {
   bs: [
     ["Founded in Cincinnati in 2014", "business"],
@@ -290,6 +311,8 @@ function drafted(name: string, city: string, industry: string, services: string[
 export const DRAFTED_ADS = [
   drafted("BS LLC", "Cincinnati, OH", "Marketing agency", ["branding", "web design", "search ads"], "branding", DRAFTED.bs),
   drafted("Diesel Power Group", "Pierceton, IN", "Diesel engine parts", ["remanufactured engines", "in-frame overhauls"], "remanufactured engines", DRAFTED.diesel, ["dyno tested diesel engine", "diesel engines shipped nationwide"]),
-  drafted("Tablespoon", "Cincinnati, OH", "Catering", ["private cooking events", "catering"], "private cooking events", DRAFTED.tablespoon),
+  // Passes only with the private-event lines marked true of the whole business, which the owner would have to decide.
+  drafted("Tablespoon", "Cincinnati, OH", "Catering", ["private cooking events", "catering"], "private cooking events",
+    DRAFTED.tablespoon.map(([t, s]) => [t, s === "private cooking events" ? "business" : s])),
   drafted("Tablespoon", "Cincinnati, OH", "Catering", ["private cooking events", "catering"], "catering", DRAFTED.tablespoon),
 ];

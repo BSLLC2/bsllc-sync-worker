@@ -6,7 +6,7 @@ import { validateAdCopy, unsupported, factsWriter, HEADLINES, type CopyFacts } f
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { aiCopyRefusals, aiCopyClient, healthRefusal, lineRefusal, pickCopy, AD_COPY_PARAMS, AI_COPY_CLIENTS, setRefusals } from "./ads/ops/ad-copy-rules.js";
-import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, NOW_REFUSED, REVIEW5, ALLOWED5, CROSSED, TWO_PLACES, DRAFTED_ADS, listed, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
+import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, NOW_REFUSED, REVIEW5, ALLOWED5, CROSSED, TWO_PLACES, DRAFTED_ADS, UNNAMED, SPREAD, SPREAD_LIMITS, listed, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
 import { CID, rn, facts, fakeCustomer, ok, refused, finish, type Fake } from "./verify-ads-ops-fake.js";
 import type { OpsFacts } from "./ads/ops/common.js";
 
@@ -25,7 +25,7 @@ const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true)
   applyChangeSet(f.customer, CID, { client: "t", createRsa: body as any }, { apply, onLog: () => {}, facts: facts(over) });
 
 /** The app's tests pin the same hash: change both copies and both pins together. */
-const RULES_SHA = "7d1269b5caa9ef3923c3e6bc9539cb5a384b307b688b6d2ecdaf87063dd7b25f";
+const RULES_SHA = "b887a0071ff194574a23e0f8a03dff802c8a6804752f8ace03043b8123f875b9";
 
 async function written_by_ai() {
   const sha = createHash("sha256").update(readFileSync(new URL("./ads/ops/ad-copy-rules.ts", import.meta.url))).digest("hex");
@@ -41,6 +41,9 @@ async function written_by_ai() {
   for (const [what, lines, f] of CROSSED) ok(`a point for one service is kept from ${what}`, /approved for one service/.test(setRefusals({ headlines: lines, descriptions: [] }, null, base(f)).join()));
   for (const [lines, f] of TWO_PLACES) ok(`one place per ad: ${lines.join(" / ")}`, /more than one place/.test(setRefusals({ headlines: lines, descriptions: [] }, null, base(f)).join()));
   for (const b of DRAFTED_ADS.slice(0, 3)) ok(`drafted points fill an ad: ${b.name} ${b.theme[0]}`, pickCopy(b.draft, b.theme, b.facts).copy != null);
+  ok("a point for one service that never names it is refused", /its own text names/.test(aiCopyRefusals(UNNAMED.ad, base(UNNAMED.facts), UNNAMED.theme).join()));
+  ok("the control ad passes before any limit", aiCopyRefusals(SPREAD.ad, base(SPREAD.facts), SPREAD.theme).length === 0);
+  for (const over of SPREAD_LIMITS) ok(`service and place in separate lines: ${JSON.stringify(over)}`, /across the ad/.test(aiCopyRefusals(SPREAD.ad, base({ ...SPREAD.facts, ...over }), SPREAD.theme).join()));
   ok("no ad without approved points", pickCopy(GOOD, THEME, grounded({ listed: listed() })).copy == null);
   for (const [line, f] of [...ALLOWED3, ...ALLOWED4, ...ALLOWED5]) ok(`allowed: ${line}`, lineRefusal(line, "headline", base(f)) == null, lineRefusal(line, "headline", base(f)) ?? "");
   for (const [list, make] of [[REVIEW, base], [REVIEW2, base], [REVIEW3, base], [REVIEW4, base], [REVIEW5, base], [NOW_REFUSED, base], [BAD, grounded]] as const) {

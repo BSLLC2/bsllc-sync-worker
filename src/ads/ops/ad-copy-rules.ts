@@ -20,7 +20,7 @@
  */
 
 export const AD_COPY_PARAMS = {
-  version: 5,
+  version: 6,
   headlineMax: 30,
   descriptionMax: 90,
   /** AI-written ads. */
@@ -38,8 +38,9 @@ export const AD_COPY_PARAMS = {
   reused: { headlines: [3, 15] as const, descriptions: [2, 4] as const },
 };
 
-/** `scope` is "business" (true of the whole business) or the exact name of one recorded service: the point then
- *  runs only in an ad that names no other service. Any other value, or none, refuses the point. */
+/** `scope` is "business" (true of the whole business) or the exact name of one recorded service. Such a point must
+ *  name that service in its own text, and runs only in an ad with a headline naming it and no other service. Any
+ *  other scope, or none, refuses the point. */
 export interface SellingPoint { text: string; scope: string }
 
 export interface AiCopyClient {
@@ -142,6 +143,9 @@ export const tokens = (s: string): string[] => s.toLowerCase().replace(/’/g, "
 const DENIES = /\b(no|not|never|without|cannot|except|excluding)\b|n['’]t\b/i;
 /** All that may stand between two confirmed services in one statement. */
 const SERVICE_JOIN = /^(\s*,\s*((and|or)\s+)?|\s+(and|or)\s+)$/;
+const AREA_LIMITED = "something recorded limits an area or a service, so no place, home or business is put beside a service";
+const areaLimited = (f: GroundedFacts) => [...f.services, ...f.adTexts, ...f.otherTexts].some((t) => LIMITS.test(t));
+
 /** A line as compared: case and a closing stop aside, every mark kept. */
 export const quoted = (s: string) => s.toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ").trim().replace(/[.!]+$/, "");
 const stem = (w: string) => (w.length > 4 && w.endsWith("ies") ? `${w.slice(0, -3)}y` : w.length > 4 && /(s|x|ch|sh)es$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
@@ -178,8 +182,8 @@ const PLACES: readonly (readonly string[])[] = ("alabama alaska arizona arkansas
   + "albuquerque amarillo anaheim anchorage arlington atlanta aurora austin bakersfield baltimore baton_rouge birmingham boise boston brooklyn brownsville bryan buffalo cedar_park chandler charlotte chattanooga chesapeake chicago chula_vista cincinnati cleveland college_station colorado_springs columbus conroe corpus_christi dallas dayton denton denver des_moines detroit durham el_paso fayetteville fort_lauderdale fort_wayne fort_worth fremont fresno frisco fullerton garland georgetown gilbert glendale grand_prairie greensboro henderson hialeah honolulu houston indianapolis irvine irving jacksonville jersey_city kansas_city katy killeen knoxville lakeland laredo las_vegas leander lexington lincoln little_rock long_beach los_angeles louisville lubbock madison manhattan mcallen mckinney memphis mesa miami midland milwaukee minneapolis modesto montgomery nashville new_braunfels new_orleans newark norfolk oakland odessa oklahoma_city omaha orlando oxnard pasadena pearland pflugerville philadelphia phoenix pittsburgh plano portland providence queens raleigh reno richmond riverside rochester round_rock sacramento saint_louis saint_paul salem salt_lake_city san_antonio san_bernardino san_diego san_francisco san_jose san_marcos santa_ana scottsdale seattle shreveport spokane stockton sugar_land tacoma tallahassee tampa temple toledo tucson tulsa tyler virginia_beach waco wichita winston_salem woodlands yonkers").split(" ").map((p) => p.split("_"));
 const holds = (words: readonly string[], run: readonly string[]) => words.some((_, i) => run.every((w, k) => words[i + k] === w));
 /** The service names a place that is not the one put beside it. */
-const namesAnotherPlace = (service: Piece, places: readonly Piece[], f: GroundedFacts) =>
-  [...PLACES, ...f.locations.map((l) => tokens(l.split(",")[0]!))].some((p) => holds(service.words, p) && !places.some((x) => holds(x.words, p)));
+const namesAnotherPlace = (service: readonly string[], places: readonly (readonly string[])[], f: GroundedFacts) =>
+  placesIn(service, f).some((p) => !places.some((x) => holds(x, p)));
 
 /** True where every two services in the text are joined by "and", "or" or a comma alone. */
 function servicesJoinedPlainly(text: string, used: readonly Piece[]): boolean {
@@ -204,11 +208,19 @@ const headNoun = (words: readonly string[], f: GroundedFacts) => {
   return stem(words.filter((w) => !places.includes(w) && !JOINERS.includes(w)).pop() ?? "");
 };
 /** A service of the same kind is recorded only for somewhere else. */
-const siblingElsewhere = (service: Piece, places: readonly Piece[], f: GroundedFacts) => f.services.some((s) => {
+const siblingElsewhere = (service: readonly string[], places: readonly (readonly string[])[], f: GroundedFacts) => f.services.some((s) => {
   const words = tokens(s);
   const theirs = placesIn(words, f);
-  return theirs.length > 0 && !theirs.some((p) => places.some((x) => holds(x.words, p))) && headNoun(words, f) === headNoun(service.words, f);
+  return theirs.length > 0 && !theirs.some((p) => places.some((x) => holds(x, p))) && headNoun(words, f) === headNoun(service, f);
 });
+
+/** Why these services may not stand beside these places, or null. Asked of each line, and of the ad as a whole. */
+function placedRefusal(services: readonly (readonly string[])[], places: readonly (readonly string[])[], f: GroundedFacts): string | null {
+  if (!services.length || !places.length) return null;
+  if (areaLimited(f)) return AREA_LIMITED;
+  if (services.some((s) => namesAnotherPlace(s, places, f))) return "puts a place beside a service that names another place";
+  return services.some((s) => siblingElsewhere(s, places, f)) ? "a service of the same kind is recorded only for another place" : null;
+}
 
 const FOR_WHOM = { home: "homes", business: "businesses" } as const;
 const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\$]/g, "\\$&");
@@ -236,11 +248,11 @@ export function placesNamed(line: string, f: GroundedFacts): string[] {
 
 /** The approved point this line is, exact text only. */
 const pointFor = (line: string, f: GroundedFacts) => (f.listed?.sellingPoints ?? []).find((p) => p.text === line) ?? null;
-const scopeStands = (p: SellingPoint, f: GroundedFacts) => p.scope === "business" || f.services.includes(p.scope);
+const scopeStands = (p: SellingPoint, f: GroundedFacts) => p.scope === "business" || (f.services.includes(p.scope) && holds(tokens(p.text), tokens(p.scope)));
 /** The one service a point is approved for, or null for the whole business. */
 const serviceScope = (line: string, f: GroundedFacts) => {
   const p = pointFor(line, f);
-  return p && p.scope !== "business" ? quoted(p.scope) : null;
+  return p?.scope && p.scope !== "business" ? quoted(p.scope) : null;
 };
 
 /** The words cut wholly into pieces, or how far it got. */
@@ -287,10 +299,9 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
 
   // An approved point, or composed: never some of each.
   const point = pointFor(line, f);
-  if (point) return scopeStands(point, f) ? { why: null, uses: [point.text], quote: true } : no("is a selling point with no scope that matches the business or a recorded service");
+  if (point) return scopeStands(point, f) ? { why: null, uses: [point.text], quote: true } : no("is a selling point with no scope that matches the business, or a recorded service its own text names");
 
   const all = pieces(f);
-  const limited = [...f.services, ...f.adTexts, ...f.otherTexts].some((t) => LIMITS.test(t));
   const facts = [...f.services, ...sellingTexts(f.listed)];
   const denials = [...facts, ...f.adTexts, ...f.otherTexts].filter((t) => DENIES.test(t));
   const uses = new Set<string>();
@@ -309,9 +320,9 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   const has = (k: Piece["kind"]) => used.some((p) => p.kind === k);
   const services = used.filter((p) => p.kind === "service");
   const places = used.filter((p) => p.kind === "place");
-  if (services.length && (places.length || has("home") || has("business")) && limited) return no("something recorded limits an area or a service, so no place, home or business is put beside a service");
-  if (places.length && services.some((x) => namesAnotherPlace(x, places, f))) return no("puts a place beside a service that names another place");
-  if (places.length && services.some((x) => siblingElsewhere(x, places, f))) return no("a service of the same kind is recorded only for another place");
+  if (services.length && (has("home") || has("business")) && areaLimited(f)) return no(AREA_LIMITED);
+  const placed = placedRefusal(services.map((p) => p.words), places.map((p) => p.words), f);
+  if (placed) return no(placed);
   // "<service> for homes|businesses", in those words, in the line and in a service name or approved point.
   for (const k of ["home", "business"] as const) {
     if (!has(k)) continue;
@@ -385,10 +396,14 @@ export function setRefusals(copy: AiCopy, theme: readonly string[] | null, f: Gr
   const lines = [...copy.headlines, ...copy.descriptions, ...(copy.paths ?? [])];
   if (new Set(lines.flatMap((l) => placesNamed(l, f))).size > 1) out.push("the ad names more than one place");
   const named = new Set(lines.flatMap((l) => servicesNamed(l, f)));
+  // Google pairs any headline with any line, so the whole ad is judged as one.
+  const placed = placedRefusal(Array.from(named, tokens), lines.flatMap((l) => placesNamed(l, f)).map(tokens), f);
+  if (placed) out.push(`across the ad: ${placed}`);
   for (const l of lines) {
     const only = serviceScope(l, f);
-    if (only && Array.from(named).some((s) => s !== only)) out.push(`"${l}" is approved for one service, and the ad names another`);
-    else if (only) named.add(only);
+    if (!only) continue;
+    if (Array.from(named).some((s) => s !== only)) out.push(`"${l}" is approved for one service, and the ad names another`);
+    if (!copy.headlines.some((h) => holds(tokens(h), tokens(only)))) out.push(`"${l}" is approved for one service, and no headline names it`);
   }
   if (theme) {
     const words = new Set(theme.flatMap(subjectWords));
