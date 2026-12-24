@@ -15,7 +15,7 @@ import { keywordCanServe } from "../query-promotion.js";
 import { rankImpact } from "../impact-rank.js";
 import { norm, cutValueCents, NAMED_CUT_VALUE_SHARE } from "./exact-negatives.js";
 import { fitKeywords, fittingAdGroup } from "./ad-group-fit.js";
-import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, termRefusal, type AddKeywordItem } from "./add-keywords.js";
+import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, oneWordRefusal, termRefusal, type AddKeywordItem } from "./add-keywords.js";
 import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
@@ -56,7 +56,7 @@ const KEYWORD_GUARD = "Exact match, no bid set so it starts at the ad group's bi
 
 /** Why a stored idea gets no keyword, or where it goes. */
 function placeIdea(a: DetectArgs, term: string): { item: Pick<AddKeywordItem, "campaignId" | "adGroupResourceName"> } | { why: string } {
-  const why = termRefusal(term, a.facts);
+  const why = termRefusal(term, a.facts) ?? oneWordRefusal(term);
   if (why) return { why };
   const list = a.input.existingKeywords;
   if (list == null) return { why: "the keyword list could not be read" };

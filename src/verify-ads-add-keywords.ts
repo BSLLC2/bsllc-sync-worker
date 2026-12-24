@@ -90,6 +90,21 @@ async function main() {
   await refused("undated research", f, () => run(f, [gap({ dataDate: undefined })]), /undated/);
   await refused("no clear ad group", f, () => run(f, [gap({ term: "gutter cleaning prices" })]), /ad group clearly fits/);
   await refused("six at once", f, () => run(f, Array.from({ length: 6 }, () => term())), /more than the 5/);
+  for (const source of ["keyword_gap", "search_console"]) {
+    const one = scoped(account({ keywords: [kw("roof repair")] }));
+    await refused(`${source}: one word on its own`, one, () => run(one, [gap({ term: "Roof", source })], { seoTargets: ["roof"] }), /one word on its own/);
+  }
+  f = scoped(account());
+  out = await run(f, [gap({ term: "gutter cleaning prices" }), gap(), gap({ term: "roof" })], { seoTargets: ["roof", "gutter cleaning prices"] });
+  ok("an idea that no longer stands is left out and the good one is still added", count(f) === 2 && f.writes.length === 1 && f.writes[0]!.payload.length === 1
+    && f.writes[0]!.payload[0].keyword.text === "flat roof repair" && out.log.filter((l) => l.includes("left out")).length === 2, out.log.join(" | "));
+  ok("what is recorded names only what was added", JSON.stringify((out.priorValues[0] as any).terms) === JSON.stringify(["flat roof repair"]));
+  const broken = scoped(account());
+  const q0 = broken.customer.query;
+  broken.customer.query = async (q: string) => { if (/FROM ad_group WHERE/.test(q)) throw new Error("read down"); return q0(q); };
+  let stopped = "";
+  try { await run(broken, [gap({ term: "gutter cleaning prices" }), gap()]); } catch (e) { stopped = (e as Error).message; }
+  ok("a failed read stops the whole change", /read down/.test(stopped) && broken.writes.length === 0, stopped);
   const covered = scoped(account({ keywords: [kw("roof repair", 4)] }));
   await refused("a live broad keyword already covers it", covered, () => run(covered, [gap()]), /already covers/);
   const neg = scoped(account({ negatives: ["flat roof"] }));
