@@ -1086,7 +1086,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       };
     } catch (e: any) {
       const msg = e?.errors?.map((x: any) => x.message).join("; ") || (e instanceof Error ? e.message : String(e));
-      return { ok: false, message: msg, result: null, priorValues: null, rollbackPlan: [] };
+      return { ok: false, message: msg, result: null, priorValues: null, rollbackPlan: [], createdAds: e?.createdAds };
     }
   }
 

@@ -71,7 +71,7 @@ export async function gatherOpsFacts(
     `SELECT rollback_json AS record FROM ads_findings WHERE account_id = $1 AND rollback_json IS NOT NULL
      UNION ALL
      SELECT (e.detail_json::jsonb -> 'createdAds')::text AS record FROM ads_finding_events e JOIN ads_findings f ON f.id = e.finding_id
-      WHERE f.account_id = $1 AND e.action = 'applied' AND e.detail_json LIKE '%"createdAds"%'`,
+      WHERE f.account_id = $1 AND e.action IN ('applied','apply_failed') AND e.detail_json LIKE '%"createdAds"%'`,
     [args.accountId])).rows.map((r: any) => String(r.record))));
   const pausedByUs = await orNull(async () => {
     const { rows } = await c.query(

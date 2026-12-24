@@ -32,7 +32,7 @@ export const GOOD = {
   headlines: [
     "Plan Your Roof Repair", "Roof Repair in Austin", "Roof Repair for Austin Homes", "Roof Repair Experts", "Roof Inspection in Austin", "Serving Austin Homes",
     "Storm Damage Repair", "Gutter Cleaning in Round Rock", "Ask About Roof Inspection", "Northgate Roofing", "Clear Written Quotes",
-    "See How It Works", "Call Today", "Austin Roof Repair",
+    "See How It Works", "Call Today", "Austin Roof Repair", "Our Roof Repair", "Start Here",
   ],
   descriptions: [
     "Ask about roof repair. Call today.",
@@ -114,8 +114,7 @@ export const REVIEW3: Bad[] = [
 export const ALLOWED3: [string, Partial<GroundedFacts>][] = [
   ["Tasting and Catering", { services: ["tasting", "catering"] }], ["Tasting or Catering", { services: ["tasting", "catering"] }],
   ["Tasting, Catering", { services: ["tasting", "catering"] }], ["Tasting & Catering", { services: ["tasting", "catering"] }],
-  ["Mobile Catering in Austin", { services: ["mobile catering"] }], ["Spring Cleaning in Austin", { services: ["spring cleaning"] }],
-  ["Mobile Catering in Mobile", { services: ["mobile catering"], locations: ["Mobile, AL"] }],
+  ["Ask About Mobile Catering", { services: ["mobile catering"] }], ["Ask About Spring Cleaning", { services: ["spring cleaning"] }],
 ];
 
 /** The fourth review: homes and businesses need the exact words, and a same-kind service elsewhere limits a place. */
@@ -129,7 +128,6 @@ export const REVIEW4: Bad[] = [
 export const ALLOWED4: [string, Partial<GroundedFacts>][] = [
   ["Striping for Homes", { services: ["striping for homes"] }],
   ["Catering for Businesses", { services: ["catering"], listed: listed("Corporate catering for businesses") }],
-  ["Tile Roofing in Austin", { services: ["tile roofing", "Dallas gutters"] }],
 ];
 const two = ["drain cleaning", "water heater install"];
 /** Allowed until the fifth review, on the strength of a running line or a word inside a service name. */
@@ -143,10 +141,6 @@ export const NOW_REFUSED: Bad[] = [
 ];
 /** Fifth review's lines that stand: the place or the words are recorded. Two places in one ad are caught as a set. */
 export const ALLOWED5: [string, Partial<GroundedFacts>][] = [
-  ...["Dallas roof repair", "Roof work in Dallas"].map((s): [string, Partial<GroundedFacts>] => ["Tile Roofing in Austin", { services: ["Tile roofing", s] }]),
-  ["Tile Roofing in Austin", { services: ["Tile roofing"], adTexts: ["Tile roofing in Dallas"] }],
-  ["Tile Roofing in Austin", { services: ["Tile roofing"], otherTexts: ["Tile roofing at our Dallas location"] }],
-  ["Roofers in Austin", { services: ["Roofers", "Dallas roofing"] }],
   ["$50 Off Your First Visit", { listed: listed("$50 Off Your First Visit") }],
   ["$50 Off Drain Cleaning", { listed: listed("$50 Off Drain Cleaning") }],
 ];
@@ -181,9 +175,9 @@ export const CROSSED: [string, string[], Partial<GroundedFacts>][] = [
 ];
 /** Two places in one ad. */
 export const TWO_PLACES: [string[], Partial<GroundedFacts>][] = [
-  [["Roof Repair in Austin", "Gutters in Round Rock"], { services: ["roof repair", "gutters"], locations: ["Austin, TX", "Round Rock, TX"] }],
-  [["Dallas Roof Repair", "Gutters in Austin"], { services: ["Dallas roof repair", "gutters"] }],
-  [["Founded in Cincinnati", "Gutters in Austin"], { services: ["gutters"], listed: listed("Founded in Cincinnati") }],
+  [["Dallas Roof Repair", "Founded in Austin"], { services: ["Dallas roof repair"], listed: listed("Founded in Austin") }],
+  [["Founded in Cincinnati", "Workshop in Austin"], { listed: listed("Founded in Cincinnati", "Workshop in Austin") }],
+  [["Buda Drain Cleaning", "Founded in Austin"], { services: ["Buda drain cleaning"], listed: listed("Founded in Austin"), locations: ["Austin, TX", "Buda, TX"] }],
 ];
 
 /** Words that mean a person writes, list or no list. */
@@ -204,7 +198,7 @@ function business(name: string, city: string, industry: string, services: string
     facts: base({ brandNames: [name], locations: [`${city}, TX`], industry: [industry], services, listed: listed(...sellingPoints), competitorNames: ["kinetic"] }),
     theme: [services[0]!],
     draft: {
-      headlines: [...sellingPoints.filter((s) => s.length <= 30), `${a} in ${city}`, `Ask About ${a}`, `Our ${a}`, b!, c!, d!, name, `Serving ${city}`, `Plan Your ${b}`, "Talk With Our Team"],
+      headlines: [...sellingPoints.filter((s) => s.length <= 30), `${a} in ${city}`, `Ask About ${a}`, `Need ${a}?`, `Looking for ${a}?`, `Our ${a}`, b!, c!, d!, name, `Serving ${city}`, `Plan Your ${b}`, "Talk With Our Team"],
       descriptions: [
         ...sellingPoints.filter((s) => s.length > 30),
         `Ask about ${services[0]} in ${city}. Call today.`,
@@ -225,28 +219,37 @@ export const OTHERS = [
     ["Photos of Every Job", "Price Agreed Before We Start", "Drain cleaning for Bryan homes, with photos of the pipe before we leave."]),
 ];
 
-/** Sixth review. A point for one service that never names it, and limits read across separate lines. */
+/** Sixth review. A point for one service that never names it. */
 const PLAIN = "We explain the price and the plan before any work starts.";
 export const UNNAMED = {
   facts: { brandNames: ["Hill Water Heaters"], services: ["water heater repair", "water heater install"],
     listed: scoped(["$99 Flat Visit", "water heater repair"], ["Photos of Every Job", "business"], ["Price Agreed Before We Start", "business"], ["Tidy Water Heater Crews", "business"], [PLAIN, "business"]) } as Partial<GroundedFacts>,
   theme: ["water heater install"],
-  ad: { headlines: ["$99 Flat Visit", "Photos of Every Job", "Price Agreed Before We Start", "Tidy Water Heater Crews", "Hill Water Heaters", "Need Hill Water Heaters?", "Serving Austin", "How Can We Help", "Contact Our Team"],
-    descriptions: [PLAIN, "Talk with our team. Call us today.", "Hill Water Heaters. Serving Austin."] },
+  ad: { headlines: ["$99 Flat Visit", "Photos of Every Job", "Price Agreed Before We Start", "Tidy Water Heater Crews", "Hill Water Heaters", "Need Hill Water Heaters?", "Our Hill Water Heaters", "How Can We Help", "Contact Our Team"],
+    descriptions: [PLAIN, "Talk with our team. Call us today.", "Ask about Hill Water Heaters."] },
 };
 export const SPREAD = {
   facts: { brandNames: ["Hill Plumbing"], services: ["drain cleaning"], listed: listed("Photos of Every Job", "Price Agreed Before We Start", PLAIN) } as Partial<GroundedFacts>,
   theme: ["drain cleaning"],
-  ad: { headlines: ["Photos of Every Job", "Price Agreed Before We Start", "Drain Cleaning", "Need Drain Cleaning?", "Ask About Drain Cleaning", "Hill Plumbing", "Serving Austin", "How Can We Help"],
+  ad: { headlines: ["Photos of Every Job", "Price Agreed Before We Start", "Drain Cleaning", "Need Drain Cleaning?", "Ask About Drain Cleaning", "Hill Plumbing", "Our Services", "How Can We Help"],
     descriptions: [PLAIN, "Talk with our team about drain cleaning.", "Drain cleaning. Call us today."] },
 };
-export const SPREAD_LIMITS: Partial<GroundedFacts>[] = [
-  ...["We do not offer drain cleaning in Austin", "Drain cleaning is available only in Dallas", "Drain cleaning not available outside Dallas"].map((t) => ({ otherTexts: [t] })),
-  { services: ["drain cleaning", "Dallas drain cleaning"] },
-];
+/** Seventh review: no place is composed, so no wording on a page can be missed. */
+export const COMPOSED_PLACES = ["Serving Austin", "Drain Cleaning in Austin", "Serving Austin. Contact us.", "Ask about drain cleaning in Austin."];
+export const PAGE_LIMITS = ["We do not offer drain cleaning in Austin", "Drain cleaning not offered in Austin", "Drain cleaning is not offered in Austin",
+  "Drain cleaning available only in Dallas", "Available only in Dallas", "Dallas only", "No drain cleaning in Austin", "We never clean drains in Austin",
+  "Drain cleaning unavailable in Austin", "We cannot offer drain cleaning in Austin", "We can't offer drain cleaning in Austin", "Sorry, no Austin service",
+  "Drain cleaning in Dallas", "We've stopped drain cleaning in Austin", "Drain cleaning isn't offered in Austin", "Drain cleaning offered in Dallas alone",
+  "Drain cleaning is available only in Dallas", "Drain cleaning not available outside Dallas"];
+export const SERVICE_PLACES = ["Dallas drain cleaning", "Drain cleaning in Dallas", "Drain cleaning (Dallas)", "Drain cleaning Dallas TX", "Dallas drain cleaning service",
+  "Drain cleaning and repair in Dallas", "Dallas gutters", "Buda drain cleaning"];
+/** Seventh review: points for drain cleaning that do not name it, so its name is pinned above them. */
+export const UNNAMED_POINTS = ["$99 Flat Visit", "$99 Drain Visit", "$99 Drain Cleanings", "$99 Cleaning of Drain", "Every visit is $99 flat, any day."];
+export const NAMED_POINTS = ["$99 Drain Cleaning Visit", "$99 Drain-Cleaning Visit", "$99 Drain. Cleaning Visit"];
+export const BAD_SCOPES = [undefined, null, "", "Business", "drain", " drain cleaning"];
 
 /** Drafted 2026-12-24 for the owner to approve (none is approved), here to test against only. Scopes and service names are guesses made for the test. None of Tablespoon's
- *  private-event lines names that service, so scoped to it they cannot run. */
+ *  private-event lines names that service, so its recorded name is pinned above them. */
 export const DRAFTED: Record<"bs" | "diesel" | "tablespoon", [string, string][]> = {
   bs: [
     ["Founded in Cincinnati in 2014", "business"],
@@ -303,7 +306,7 @@ function drafted(name: string, city: string, industry: string, services: string[
     name, theme: [service, ...keywords],
     facts: base({ brandNames: [name], locations: [city], industry: [industry], services, listed: scoped(...points) }),
     draft: {
-      headlines: [...points.map(([t]) => t).filter((t) => t.length <= 30), a, `${a} in ${city.split(",")[0]}`, `Ask About ${a}`, `Plan Your ${a}`, `Our ${a}`, `Explore ${a}`, name, `Serving ${city.split(",")[0]}`, "Contact Us Today"],
+      headlines: [...points.map(([t]) => t).filter((t) => t.length <= 30), a, `Ask About ${a}`, `Plan Your ${a}`, `Need ${a}?`, `Looking for ${a}?`, name, "Our Services", "How Can We Help", "Start Here"],
       descriptions: [...points.map(([t]) => t).filter((t) => t.length > 30), `Ask about ${service}. Call today.`, `Talk with our team about ${service}. Get in touch.`, `Plan your ${service}. Contact us today.`],
     },
   };
@@ -311,8 +314,6 @@ function drafted(name: string, city: string, industry: string, services: string[
 export const DRAFTED_ADS = [
   drafted("BS LLC", "Cincinnati, OH", "Marketing agency", ["branding", "web design", "search ads"], "branding", DRAFTED.bs),
   drafted("Diesel Power Group", "Pierceton, IN", "Diesel engine parts", ["remanufactured engines", "in-frame overhauls"], "remanufactured engines", DRAFTED.diesel, ["dyno tested diesel engine", "diesel engines shipped nationwide"]),
-  // Passes only with the private-event lines marked true of the whole business, which the owner would have to decide.
-  drafted("Tablespoon", "Cincinnati, OH", "Catering", ["private cooking events", "catering"], "private cooking events",
-    DRAFTED.tablespoon.map(([t, s]) => [t, s === "private cooking events" ? "business" : s])),
+    drafted("Tablespoon", "Cincinnati, OH", "Catering", ["private cooking events", "catering"], "private cooking events", DRAFTED.tablespoon),
   drafted("Tablespoon", "Cincinnati, OH", "Catering", ["private cooking events", "catering"], "catering", DRAFTED.tablespoon),
 ];

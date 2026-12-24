@@ -291,7 +291,8 @@ async function main() {
       if (!out.ok || !out.priorValues) {
         tally.failed++;
         console.log(`   ✖ apply failed: ${out.message.slice(0, 400)}`);
-        await logEvent(c, r.id, "apply_failed", ACTOR, out.priorValues ? out.message.slice(0, 500) : "No prior values were recorded, so the change was not treated as applied.", null);
+        await logEvent(c, r.id, "apply_failed", ACTOR, out.priorValues || out.createdAds ? out.message.slice(0, 500) : "No prior values were recorded, so the change was not treated as applied.",
+          out.createdAds ? JSON.stringify({ createdAds: out.createdAds }) : null);
         await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
         return;
       }

@@ -11,16 +11,16 @@
  * is never a source for anything. A line is never a mix: it is either a selling
  * point the owner approved, exact text, or COMPOSED, never paraphrased, only of
  *  - whole recorded service names, every qualifier kept;
- *  - whole recorded places (one place per ad, and none beside a service where
- *    anything recorded limits an area or a service);
  *  - the client's own name;
  *  - the reviewed neutral words and phrases below, none of which says anything
  *    about quality, price, speed, availability, scope or results.
+ * A place is never composed: it appears only inside an approved point's exact
+ * text or a recorded service's own name, and an ad names one place at most.
  * Where the approved lines are too few for an ad there is no ad: nothing pads it.
  */
 
 export const AD_COPY_PARAMS = {
-  version: 6,
+  version: 7,
   headlineMax: 30,
   descriptionMax: 90,
   /** AI-written ads. */
@@ -38,9 +38,10 @@ export const AD_COPY_PARAMS = {
   reused: { headlines: [3, 15] as const, descriptions: [2, 4] as const },
 };
 
-/** `scope` is "business" (true of the whole business) or the exact name of one recorded service. Such a point must
- *  name that service in its own text, and runs only in an ad with a headline naming it and no other service. Any
- *  other scope, or none, refuses the point. */
+/** `scope` is "business" (true of the whole business) or the exact name of one recorded service. A service point
+ *  runs only in an ad that names no other service. Where its own text names that service, a headline must name it
+ *  too; where it does not, the service's recorded name must be a headline pinned to position one (requiredPins).
+ *  Any other scope, or none, refuses the point. */
 export interface SellingPoint { text: string; scope: string }
 
 export interface AiCopyClient {
@@ -88,7 +89,10 @@ export interface GroundedFacts {
 }
 
 export type LineKind = "headline" | "description";
-export interface AiCopy { headlines: string[]; descriptions: string[]; paths?: string[] }
+/** A headline held in a position. The only pin ever set is a service's recorded name in HEADLINE_1. */
+export interface Pin { text: string; field: string }
+export const PIN_FIELD = "HEADLINE_1";
+export interface AiCopy { headlines: string[]; descriptions: string[]; paths?: string[]; pins?: Pin[] }
 export interface Refused { kind: LineKind; line: string; why: string }
 
 /** Says nothing that could be untrue of a business that advertises. */
@@ -143,24 +147,24 @@ export const tokens = (s: string): string[] => s.toLowerCase().replace(/’/g, "
 const DENIES = /\b(no|not|never|without|cannot|except|excluding)\b|n['’]t\b/i;
 /** All that may stand between two confirmed services in one statement. */
 const SERVICE_JOIN = /^(\s*,\s*((and|or)\s+)?|\s+(and|or)\s+)$/;
-const AREA_LIMITED = "something recorded limits an area or a service, so no place, home or business is put beside a service";
+const AREA_LIMITED = "something recorded limits an area or a service, so no home or business is put beside a service";
 const areaLimited = (f: GroundedFacts) => [...f.services, ...f.adTexts, ...f.otherTexts].some((t) => LIMITS.test(t));
 
 /** A line as compared: case and a closing stop aside, every mark kept. */
 export const quoted = (s: string) => s.toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ").trim().replace(/[.!]+$/, "");
 const stem = (w: string) => (w.length > 4 && w.endsWith("ies") ? `${w.slice(0, -3)}y` : w.length > 4 && /(s|x|ch|sh)es$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
 
-export interface Fact { id: string; kind: "point" | "service" | "place" | "name"; text: string }
+export interface Fact { id: string; kind: "point" | "service" | "name"; text: string }
 export function factList(f: GroundedFacts): Fact[] {
   const out: Fact[] = [];
   const add = (kind: Fact["kind"], list: readonly string[]) => {
     for (const text of Array.from(new Set(list.map((t) => t.trim()).filter(Boolean)))) out.push({ id: `f${out.length + 1}`, kind, text });
   };
-  add("service", f.services); add("place", f.locations); add("name", f.brandNames); add("point", sellingTexts(f.listed));
+  add("service", f.services); add("name", f.brandNames); add("point", sellingTexts(f.listed));
   return out;
 }
 
-interface Piece { words: string[]; kind: "service" | "place" | "name" | "phrase" | "joiner" | "home" | "business"; text: string }
+interface Piece { words: string[]; kind: "service" | "name" | "phrase" | "joiner" | "home" | "business"; text: string }
 function pieces(f: GroundedFacts): Piece[] {
   const said = [...f.services, ...sellingTexts(f.listed)].filter((t) => !DENIES.test(t));
   const make = (kind: Piece["kind"], list: readonly string[]) => list.map((text) => ({ kind, text, words: tokens(text) })).filter((p) => p.words.length);
@@ -168,7 +172,6 @@ function pieces(f: GroundedFacts): Piece[] {
     ...make("service", f.services.filter((s) => !NEGATION.test(s))),
     // A note to ourselves in brackets is not part of the name.
     ...make("name", f.brandNames.map((n) => n.replace(/\(.*?\)/g, "").trim())),
-    ...make("place", f.locations.filter((l) => !DENIES.test(l)).flatMap((l) => [l, l.split(",")[0]!])),
     ...make("phrase", NEUTRAL_PHRASES),
     ...make("joiner", JOINERS),
     ...(said.some((t) => SAYS_HOMES.test(t)) ? make("home", HOMES) : []),
@@ -181,9 +184,6 @@ function pieces(f: GroundedFacts): Piece[] {
 const PLACES: readonly (readonly string[])[] = ("alabama alaska arizona arkansas california colorado connecticut delaware florida georgia hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada new_hampshire new_jersey new_mexico new_york north_carolina north_dakota ohio oklahoma oregon pennsylvania rhode_island south_carolina south_dakota tennessee texas utah vermont virginia washington west_virginia wisconsin wyoming "
   + "albuquerque amarillo anaheim anchorage arlington atlanta aurora austin bakersfield baltimore baton_rouge birmingham boise boston brooklyn brownsville bryan buffalo cedar_park chandler charlotte chattanooga chesapeake chicago chula_vista cincinnati cleveland college_station colorado_springs columbus conroe corpus_christi dallas dayton denton denver des_moines detroit durham el_paso fayetteville fort_lauderdale fort_wayne fort_worth fremont fresno frisco fullerton garland georgetown gilbert glendale grand_prairie greensboro henderson hialeah honolulu houston indianapolis irvine irving jacksonville jersey_city kansas_city katy killeen knoxville lakeland laredo las_vegas leander lexington lincoln little_rock long_beach los_angeles louisville lubbock madison manhattan mcallen mckinney memphis mesa miami midland milwaukee minneapolis modesto montgomery nashville new_braunfels new_orleans newark norfolk oakland odessa oklahoma_city omaha orlando oxnard pasadena pearland pflugerville philadelphia phoenix pittsburgh plano portland providence queens raleigh reno richmond riverside rochester round_rock sacramento saint_louis saint_paul salem salt_lake_city san_antonio san_bernardino san_diego san_francisco san_jose san_marcos santa_ana scottsdale seattle shreveport spokane stockton sugar_land tacoma tallahassee tampa temple toledo tucson tulsa tyler virginia_beach waco wichita winston_salem woodlands yonkers").split(" ").map((p) => p.split("_"));
 const holds = (words: readonly string[], run: readonly string[]) => words.some((_, i) => run.every((w, k) => words[i + k] === w));
-/** The service names a place that is not the one put beside it. */
-const namesAnotherPlace = (service: readonly string[], places: readonly (readonly string[])[], f: GroundedFacts) =>
-  placesIn(service, f).some((p) => !places.some((x) => holds(x, p)));
 
 /** True where every two services in the text are joined by "and", "or" or a comma alone. */
 function servicesJoinedPlainly(text: string, used: readonly Piece[]): boolean {
@@ -202,25 +202,7 @@ function servicesJoinedPlainly(text: string, used: readonly Piece[]): boolean {
 
 const placesIn = (words: readonly string[], f: GroundedFacts) =>
   [...PLACES, ...f.locations.map((l) => tokens(l.split(",")[0]!))].filter((p) => p.length && holds(words, p));
-/** The last word that is neither a place nor a joiner: "roofing" in "metal roofing in Dallas". */
-const headNoun = (words: readonly string[], f: GroundedFacts) => {
-  const places = placesIn(words, f).flat();
-  return stem(words.filter((w) => !places.includes(w) && !JOINERS.includes(w)).pop() ?? "");
-};
-/** A service of the same kind is recorded only for somewhere else. */
-const siblingElsewhere = (service: readonly string[], places: readonly (readonly string[])[], f: GroundedFacts) => f.services.some((s) => {
-  const words = tokens(s);
-  const theirs = placesIn(words, f);
-  return theirs.length > 0 && !theirs.some((p) => places.some((x) => holds(x, p))) && headNoun(words, f) === headNoun(service, f);
-});
 
-/** Why these services may not stand beside these places, or null. Asked of each line, and of the ad as a whole. */
-function placedRefusal(services: readonly (readonly string[])[], places: readonly (readonly string[])[], f: GroundedFacts): string | null {
-  if (!services.length || !places.length) return null;
-  if (areaLimited(f)) return AREA_LIMITED;
-  if (services.some((s) => namesAnotherPlace(s, places, f))) return "puts a place beside a service that names another place";
-  return services.some((s) => siblingElsewhere(s, places, f)) ? "a service of the same kind is recorded only for another place" : null;
-}
 
 const FOR_WHOM = { home: "homes", business: "businesses" } as const;
 const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\$]/g, "\\$&");
@@ -248,7 +230,7 @@ export function placesNamed(line: string, f: GroundedFacts): string[] {
 
 /** The approved point this line is, exact text only. */
 const pointFor = (line: string, f: GroundedFacts) => (f.listed?.sellingPoints ?? []).find((p) => p.text === line) ?? null;
-const scopeStands = (p: SellingPoint, f: GroundedFacts) => p.scope === "business" || (f.services.includes(p.scope) && holds(tokens(p.text), tokens(p.scope)));
+const scopeStands = (p: SellingPoint, f: GroundedFacts) => p.scope === "business" || f.services.includes(p.scope);
 /** The one service a point is approved for, or null for the whole business. */
 const serviceScope = (line: string, f: GroundedFacts) => {
   const p = pointFor(line, f);
@@ -299,7 +281,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
 
   // An approved point, or composed: never some of each.
   const point = pointFor(line, f);
-  if (point) return scopeStands(point, f) ? { why: null, uses: [point.text], quote: true } : no("is a selling point with no scope that matches the business, or a recorded service its own text names");
+  if (point) return scopeStands(point, f) ? { why: null, uses: [point.text], quote: true } : no("is a selling point with no scope that matches the business or a recorded service");
 
   const all = pieces(f);
   const facts = [...f.services, ...sellingTexts(f.listed)];
@@ -319,10 +301,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   }
   const has = (k: Piece["kind"]) => used.some((p) => p.kind === k);
   const services = used.filter((p) => p.kind === "service");
-  const places = used.filter((p) => p.kind === "place");
   if (services.length && (has("home") || has("business")) && areaLimited(f)) return no(AREA_LIMITED);
-  const placed = placedRefusal(services.map((p) => p.words), places.map((p) => p.words), f);
-  if (placed) return no(placed);
   // "<service> for homes|businesses", in those words, in the line and in a service name or approved point.
   for (const k of ["home", "business"] as const) {
     if (!has(k)) continue;
@@ -332,8 +311,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
     const said = used.filter((p) => p.kind === k).length;
     if (!backed.length || said > backed.length) return no(`no service name or approved point says that service is for ${plural} in those words`);
   }
-  if (places.length && used.some((p) => p.kind === "name" && (NEEDS_WHOLE.test(p.text) || /\b(finest|quality|affordable|cheap|fast|expert)\b/i.test(p.text)))) return no("reads as a claim: the name beside a place");
-  for (const p of used) if (p.kind === "service" || p.kind === "place" || p.kind === "name") uses.add(p.text);
+  for (const p of used) if (p.kind === "service" || p.kind === "name") uses.add(p.text);
   return { why: null, uses: Array.from(uses), quote: false };
 }
 
@@ -380,6 +358,20 @@ export const subjectWords = (s: string) => tokens(s).filter((w) => !JOINERS.incl
 
 export const TOO_FEW = `too few approved selling points: an ad needs ${AD_COPY_PARAMS.reasonHeadlines} headlines and ${AD_COPY_PARAMS.reasonDescriptions} description the owner approved, and no line is made up to fill the gap`;
 
+const namesScope = (line: string, scope: string) => holds(tokens(line), tokens(scope));
+const isName = (headline: string, name: string) => headline.toLowerCase() === name;
+/** The pins this ad must carry, and no others: one where a service point does not name its service. */
+export function requiredPins(copy: AiCopy, f: GroundedFacts): Pin[] {
+  const out: Pin[] = [];
+  for (const l of [...copy.headlines, ...copy.descriptions]) {
+    const only = serviceScope(l, f);
+    if (!only || namesScope(l, only) || only.length > AD_COPY_PARAMS.headlineMax) continue;
+    const text = copy.headlines.find((h) => isName(h, only));
+    if (text && !out.some((p) => p.text === text)) out.push({ text, field: PIN_FIELD });
+  }
+  return out;
+}
+
 /** What the set as a whole still lacks. `theme` null skips the theme counts (they are checked when it is written). */
 export function setRefusals(copy: AiCopy, theme: readonly string[] | null, f: GroundedFacts): string[] {
   const out: string[] = [];
@@ -396,15 +388,20 @@ export function setRefusals(copy: AiCopy, theme: readonly string[] | null, f: Gr
   const lines = [...copy.headlines, ...copy.descriptions, ...(copy.paths ?? [])];
   if (new Set(lines.flatMap((l) => placesNamed(l, f))).size > 1) out.push("the ad names more than one place");
   const named = new Set(lines.flatMap((l) => servicesNamed(l, f)));
-  // Google pairs any headline with any line, so the whole ad is judged as one.
-  const placed = placedRefusal(Array.from(named, tokens), lines.flatMap((l) => placesNamed(l, f)).map(tokens), f);
-  if (placed) out.push(`across the ad: ${placed}`);
+  const real = Array.from(named);
   for (const l of lines) {
     const only = serviceScope(l, f);
     if (!only) continue;
     if (Array.from(named).some((s) => s !== only)) out.push(`"${l}" is approved for one service, and the ad names another`);
-    if (!copy.headlines.some((h) => holds(tokens(h), tokens(only)))) out.push(`"${l}" is approved for one service, and no headline names it`);
+    if (namesScope(l, only)) {
+      if (!copy.headlines.some((h) => namesScope(h, only))) out.push(`"${l}" is approved for one service, and no headline names it`);
+    } else if (only.length > AD_COPY_PARAMS.headlineMax || !copy.headlines.some((h) => isName(h, only)) || real.join() !== only) {
+      out.push(`"${l}" does not name its service, so it needs that service's recorded name as a headline pinned to ${PIN_FIELD}`);
+    }
+    named.add(only);
   }
+  const pins = (list: unknown) => JSON.stringify((Array.isArray(list) ? (list as Pin[]) : list == null ? [] : [{ text: "?", field: "?" }]).map((p) => [p?.text, p?.field]));
+  if (pins(copy.pins) !== pins(requiredPins(copy, f))) out.push("the pinned headline is missing or altered");
   if (theme) {
     const words = new Set(theme.flatMap(subjectWords));
     const on = copy.headlines.filter((h) => subjectWords(h).some((w) => words.has(w))).length;
@@ -453,7 +450,15 @@ function pick(draft: AiCopy, theme: readonly string[], f: GroundedFacts, only: s
     }
     return out;
   };
-  const copy = { headlines: keep(draft.headlines, "headline", AD_COPY_PARAMS.headlines[1]), descriptions: keep(draft.descriptions, "description", AD_COPY_PARAMS.descriptions[1]) };
+  // A point for `only` that does not name it needs the recorded name as a headline, so that one goes in first.
+  const needs = !!only && [...draft.headlines, ...draft.descriptions].some((l) => serviceScope(l, f) === only && !namesScope(l, only));
+  const name = needs ? f.services.find((s) => quoted(s) === only) : undefined;
+  // Where the draft already writes it, its own letter case is kept.
+  const headline = name && (draft.headlines.find((h) => isName(h, only!)) ?? (title ? name.replace(new RegExp("(^| )\\p{Ll}", "gu"), (c) => c.toUpperCase()) : name.replace(new RegExp("^\\p{Ll}", "u"), (c) => c.toUpperCase())));
+  const heads = headline ? [headline, ...draft.headlines.filter((h) => !isName(h, only!))] : draft.headlines;
+  const copy: AiCopy = { headlines: keep(heads, "headline", AD_COPY_PARAMS.headlines[1]), descriptions: keep(draft.descriptions, "description", AD_COPY_PARAMS.descriptions[1]) };
+  const pins = requiredPins(copy, f);
+  if (pins.length) copy.pins = pins;
   const lacking = health ? [health] : setRefusals(copy, theme, f);
   return { copy: lacking.length ? null : copy, refused, lacking };
 }
@@ -463,7 +468,7 @@ function pick(draft: AiCopy, theme: readonly string[], f: GroundedFacts, only: s
 export function pickCopy(draft: AiCopy, theme: readonly string[], f: GroundedFacts): { copy: AiCopy | null; refused: Refused[]; lacking: string[] } {
   const words = new Set(theme.flatMap(subjectWords));
   const scopes = Array.from(new Set([...draft.headlines, ...draft.descriptions].map((l) => serviceScope(l, f))))
-    .filter((s): s is string => !!s && subjectWords(s).some((w) => words.has(w)));
+    .filter((s): s is string => !!s && subjectWords(s).every((w) => words.has(w)));
   for (const only of scopes) {
     const got = pick(draft, theme, f, only);
     if (got.copy) return got;

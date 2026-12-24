@@ -57,6 +57,8 @@ export interface ApplyResult {
    * proceed when the adapter cannot produce one.
    */
   priorValues: unknown | null;
+  /** A failed apply that had already created ads says which, so they stay on record. */
+  createdAds?: unknown;
   /** Human-readable reversal steps, printed the way the CLI already prints them. */
   rollbackPlan: string[];
 }

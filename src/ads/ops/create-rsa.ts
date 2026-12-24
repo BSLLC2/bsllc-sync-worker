@@ -7,7 +7,7 @@
 import { enums } from "google-ads-api";
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
 import { validateAdCopy, type CopyFacts } from "./ad-copy.js";
-import { aiCopyRefusals, quoted, readLine, type GroundedFacts } from "./ad-copy-rules.js";
+import { aiCopyRefusals, quoted, readLine, PIN_FIELD, type GroundedFacts, type Pin } from "./ad-copy-rules.js";
 import { checkRn, emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
@@ -21,6 +21,8 @@ export interface RsaItem {
   descriptions: string[];
   finalUrl: string;
   reason: string;
+  /** AI-written ads only: checked against requiredPins, then sent to Google as pinned_field. */
+  pins?: Pin[];
   /** Unset reads as "reused", the stricter wording rule. */
   copySource?: "ai_written" | "reused";
 }
@@ -31,12 +33,16 @@ export function isApproved(v: unknown): boolean {
   return name === "APPROVED" || name === "APPROVED_LIMITED";
 }
 const pinnedAsset = (x: any) => !["", "0", "1", "UNSPECIFIED", "UNKNOWN"].includes(String(x?.pinned_field ?? ""));
+/** The pinned assets of an ad, position by name whichever way the API wrote it. */
+const pinsOf = (assets: any[]): Pin[] => assets.filter(pinnedAsset).map((x) => ({ text: String(x?.text ?? ""), field: /^\d+$/.test(String(x.pinned_field)) ? String((enums.ServedAssetFieldType as unknown as Record<number, string>)[Number(x.pinned_field)]) : String(x.pinned_field) }));
+const samePins = (a: readonly Pin[], b: readonly Pin[]) => a.length === b.length && a.every((p) => b.some((q) => q.text === p.text && q.field === p.field));
 const texts = (a: any) => (Array.isArray(a) ? a.map((x: any) => String(x?.text ?? "")).filter(Boolean) : []);
 
 export interface LiveAd {
   adGroupRn: string; resourceName: string; status: string | null; rsa: boolean; approved: boolean;
   /** A headline or description is pinned to a position. */
   pinned: boolean;
+  pins: Pin[];
   finalUrls: string[]; headlines: string[]; descriptions: string[];
 }
 
@@ -96,6 +102,7 @@ export async function readAds(customer: any): Promise<LiveAd[]> {
     rsa: isRsa(r.ad_group_ad?.ad?.type),
     approved: isApproved(r.ad_group_ad?.policy_summary?.approval_status),
     pinned: [...(r.ad_group_ad?.ad?.responsive_search_ad?.headlines ?? []), ...(r.ad_group_ad?.ad?.responsive_search_ad?.descriptions ?? [])].some(pinnedAsset),
+    pins: pinsOf([...(r.ad_group_ad?.ad?.responsive_search_ad?.headlines ?? []), ...(r.ad_group_ad?.ad?.responsive_search_ad?.descriptions ?? [])]),
     finalUrls: (r.ad_group_ad?.ad?.final_urls ?? []).map(String) as string[],
     headlines: texts(r.ad_group_ad?.ad?.responsive_search_ad?.headlines),
     descriptions: texts(r.ad_group_ad?.ad?.responsive_search_ad?.descriptions),
@@ -116,6 +123,7 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
   };
   const payload: any[] = [];
   const composed: string[][] = [];
+  const pins: Pin[][] = [];
   const seen = new Set<string>();
   for (const i of list) {
     const group = checkRn(i.adGroupResourceName, ctx.customerId, "adGroups");
@@ -128,6 +136,9 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     const problems = ai ? aiCopyRefusals(i, grounded) : validateAdCopy(i, copyFacts);
     composed.push(ai ? [...i.headlines.filter((l) => !readLine(l, "headline", grounded).quote), ...i.descriptions.filter((l) => !readLine(l, "description", grounded).quote)] : []);
     if (problems.length) refuse(`the copy is not supported: ${problems.slice(0, 3).join("; ")}.`);
+    // Reused wording is never pinned. An AI item's pins passed the rules above.
+    const held = ai ? (i.pins ?? []).map((p) => ({ text: p.text, field: p.field })) : [];
+    pins.push(held);
     const g = await ctx.customer.query(`
       SELECT ad_group.resource_name, ad_group.status, campaign.status
         FROM ad_group WHERE ad_group.resource_name = ${gaqlString(group)}`);
@@ -146,7 +157,10 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
       ad_group: group, status: "ENABLED",
       ad: {
         final_urls: [i.finalUrl],
-        responsive_search_ad: { headlines: i.headlines.map((text) => ({ text })), descriptions: i.descriptions.map((text) => ({ text })) },
+        responsive_search_ad: {
+          headlines: i.headlines.map((text) => (held.some((p) => p.text === text && p.field === PIN_FIELD) ? { text, pinned_field: enums.ServedAssetFieldType.HEADLINE_1 } : { text })),
+          descriptions: i.descriptions.map((text) => ({ text })),
+        },
       },
     });
   }
@@ -159,13 +173,30 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
   const names: string[] = (res?.results ?? []).map((r: any) => r.resource_name).filter(Boolean);
   if (names.length) {
     out.priorValues = [{ kind: "ads_created", resourceNames: names,
-      created: list.map((i, n) => ({ headlines: i.headlines, descriptions: i.descriptions, finalUrl: i.finalUrl, copySource: i.copySource ?? "reused", composed: composed[n] ?? [] })) }];
+      created: list.map((i, n) => ({ headlines: i.headlines, descriptions: i.descriptions, finalUrl: i.finalUrl, copySource: i.copySource ?? "reused", composed: composed[n] ?? [], ...(pins[n]?.length ? { pins: pins[n] } : {}) })) }];
     out.rollback = names.map((n) => `new ad: pause ${n}`);
     out.results = [{ op: "createRsa", detail: res }];
     const after = await readAds(ctx.customer).catch(() => [] as LiveAd[]);
     ctx.say(names.every((n) => after.some((a: LiveAd) => a.resourceName === n)) ? "     APPLIED and read back" : "     APPLIED, but the read-back did not find the new ad");
+    // A pinned ad that does not come back pinned as sent is not one that was approved.
+    const loose = names.filter((n, k) => pins[k]?.length && !samePins(after.find((a) => a.resourceName === n)?.pins ?? [], pins[k]!));
+    if (loose.length) await pauseAndFail(ctx, loose, out.priorValues);
   }
   return out;
+}
+
+/** Every ad of a change whose read-back shows a pin missing or altered is paused, and the change fails. */
+async function pauseAndFail(ctx: OpCtx, loose: string[], created: PriorValue[]): Promise<never> {
+  const all = created.flatMap((p) => (p.kind === "ads_created" ? p.resourceNames : []));
+  let paused = false;
+  try {
+    await ctx.customer.adGroupAds.update(all.map((resource_name) => ({ resource_name, status: "PAUSED" })));
+    const after = await readAds(ctx.customer);
+    paused = all.every((n) => after.find((a) => a.resourceName === n)?.status === "PAUSED");
+  } catch { /* said below */ }
+  const why = `The read-back did not show the pinned headline on ${loose.join(", ")}. ${paused ? "The new ad(s) were paused." : `PAUSE BY HAND, the pause was not confirmed: ${all.join(", ")}.`}`;
+  // What was created stays on record, so its lines are never taken as proof.
+  throw Object.assign(new Error(why), { createdAds: created });
 }
 
 /** Pauses the ads this created, leaving any a person has since edited. */
@@ -179,7 +210,7 @@ export async function undoCreateRsa(ctx: OpCtx, pv: Extract<PriorValue, { kind: 
     const live = ads.find((a) => a.resourceName === n);
     const made = pv.created?.[i];
     if (!live || live.status === "PAUSED") return;
-    if (!made || live.pinned || !same(live.headlines, made.headlines) || !same(live.descriptions, made.descriptions)
+    if (!made || !samePins(live.pins, made.pins ?? []) || !same(live.headlines, made.headlines) || !same(live.descriptions, made.descriptions)
       || !live.finalUrls.includes(made.finalUrl) || (events && personEdited(events, n))) {
       left.push(`${n} was edited after it was added, so it was left running.`);
     } else pause.push(n);

@@ -6,7 +6,7 @@ import { validateAdCopy, unsupported, factsWriter, HEADLINES, type CopyFacts } f
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { aiCopyRefusals, aiCopyClient, healthRefusal, lineRefusal, pickCopy, AD_COPY_PARAMS, AI_COPY_CLIENTS, setRefusals } from "./ads/ops/ad-copy-rules.js";
-import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, NOW_REFUSED, REVIEW5, ALLOWED5, CROSSED, TWO_PLACES, DRAFTED_ADS, UNNAMED, SPREAD, SPREAD_LIMITS, listed, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
+import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, NOW_REFUSED, REVIEW5, ALLOWED5, CROSSED, TWO_PLACES, DRAFTED_ADS, UNNAMED, SPREAD, COMPOSED_PLACES, PAGE_LIMITS, UNNAMED_POINTS, scoped, listed, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
 import { CID, rn, facts, fakeCustomer, ok, refused, finish, type Fake } from "./verify-ads-ops-fake.js";
 import type { OpsFacts } from "./ads/ops/common.js";
 
@@ -25,8 +25,60 @@ const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true)
   applyChangeSet(f.customer, CID, { client: "t", createRsa: body as any }, { apply, onLog: () => {}, facts: facts(over) });
 
 /** The app's tests pin the same hash: change both copies and both pins together. */
-const RULES_SHA = "b887a0071ff194574a23e0f8a03dff802c8a6804752f8ace03043b8123f875b9";
+const RULES_SHA = "0a5137df36f4fd91ab2735341364f09647c05dcd896da681a6646f90e4b31be4";
 
+/** The pin, from payload to read-back and undo. */
+async function pinned_ads() {
+  const point = "$99 Flat Visit";
+  const listedPin = scoped(...SPREAD.facts.listed!.sellingPoints.map((p): [string, string] => [p.text, p.scope]), [point, "drain cleaning"]);
+  const over: Partial<OpsFacts> = { services: [{ name: "drain cleaning", note: null }], recordedCompetitors: ["kinetic"], aiClient: listedPin, aiAdNames: [], aiLines: [], brandNames: ["Hill Plumbing"], locations: [], industry: [] };
+  const pins = [{ text: "Drain Cleaning", field: "HEADLINE_1" }];
+  const good = { adGroupResourceName: AG, headlines: [...SPREAD.ad.headlines, point], descriptions: SPREAD.ad.descriptions, pins, finalUrl: URL_, reason: "test", copySource: "ai_written" };
+  /** An account that keeps what each create call was sent, and may change what Google keeps. */
+  const sent = (keep: (headlines: any[]) => any[] = (h) => h) => {
+    const x = account();
+    const calls: { headlines: any[]; validate: boolean }[] = [];
+    const create = x.customer.adGroupAds.create;
+    x.customer.adGroupAds.create = async (payload: any[], o?: { validate_only?: boolean }) => {
+      calls.push({ headlines: structuredClone(payload[0].ad.responsive_search_ad.headlines), validate: !!o?.validate_only });
+      if (!o?.validate_only) payload = structuredClone(payload).map((p: any) => (p.ad.responsive_search_ad.headlines = keep(p.ad.responsive_search_ad.headlines), p));
+      return create(payload, o);
+    };
+    return { x, calls };
+  };
+  const { x, calls } = sent();
+  const out = await run(x, [good], over);
+  const held = (h: any[]) => h.filter((a) => a.pinned_field != null).map((a) => `${a.text}:${a.pinned_field}`).join();
+  ok("the validate-only call and the create call both carry the pin", calls.length === 2 && calls[0]!.validate && !calls[1]!.validate && calls.every((c) => held(c.headlines) === "Drain Cleaning:2"));
+  ok("the undo record carries the pin", JSON.stringify((out.priorValues[0] as any).created[0].pins) === JSON.stringify(pins));
+  await rollbackChangeSet(x.customer, out.priorValues, { apply: true, onLog: () => {} });
+  ok("undo pauses the pinned ad it made", x.tables.ad_group_ad![1].ad_group_ad.status === "PAUSED");
+  const edited = sent();
+  const made = await run(edited.x, [good], over);
+  delete edited.x.tables.ad_group_ad![1].ad_group_ad.ad.responsive_search_ad.headlines.find((h: any) => h.pinned_field).pinned_field;
+  await rollbackChangeSet(edited.x.customer, made.priorValues, { apply: true, onLog: () => {} });
+  ok("undo leaves an ad whose pin a person removed", edited.x.tables.ad_group_ad![1].ad_group_ad.status === "ENABLED");
+  for (const [name, bad] of [["missing", undefined], ["empty", []], ["in another position", [{ text: "Drain Cleaning", field: "HEADLINE_2" }]], ["on another headline", [{ text: "Hill Plumbing", field: "HEADLINE_1" }]],
+    ["with a second pin", [...pins, { text: "Hill Plumbing", field: "HEADLINE_1" }]], ["not a list", "HEADLINE_1"]] as const) {
+    const y = sent();
+    await refused(`a pin ${name} in the payload`, y.x, () => run(y.x, [{ ...good, pins: bad }], over), /pinned headline is missing or altered/);
+  }
+  for (const [name, keep] of [["unpinned", (h: any[]) => h.map((a) => ({ text: a.text }))], ["pinned elsewhere", (h: any[]) => h.map((a) => (a.pinned_field ? { ...a, pinned_field: 3 } : a))],
+    ["with another headline pinned too", (h: any[]) => h.map((a, i) => (i === 1 ? { ...a, pinned_field: 2 } : a))]] as const) {
+    const y = sent(keep);
+    const error = await run(y.x, [good], over).then(() => null, (e) => e);
+    ok(`a read-back ${name} fails, pauses the ad and keeps it on record`, /did not show the pinned headline/.test(error?.message) && /were paused/.test(error?.message)
+      && y.x.tables.ad_group_ad![1].ad_group_ad.status === "PAUSED" && error.createdAds?.[0]?.created[0].pins?.length === 1, error?.message ?? "applied");
+  }
+  const named = sent((h) => h.map((a) => ({ ...a, pinned_field: a.pinned_field === 2 ? "HEADLINE_1" : a.pinned_field })));
+  ok("a read-back naming the position in words passes", (await run(named.x, [good], over)).priorValues.length === 1);
+  const reused = sent();
+  const plain = await run(reused.x, [item()]);
+  ok("a reused ad is sent without a pin, as before", reused.calls.every((c) => c.headlines.every((h) => Object.keys(h).join() === "text")) && !("pins" in (plain.priorValues[0] as any).created[0]));
+  const smuggled = sent();
+  await run(smuggled.x, [item({ pins: [{ text: "Roof Repair", field: "HEADLINE_1" }] })]);
+  ok("a pin on a reused item is never sent", smuggled.calls.every((c) => c.headlines.every((h) => h.pinned_field == null)));
+}
 async function written_by_ai() {
   const sha = createHash("sha256").update(readFileSync(new URL("./ads/ops/ad-copy-rules.ts", import.meta.url))).digest("hex");
   ok("the rules file is the one the app has", sha === RULES_SHA, sha);
@@ -41,9 +93,10 @@ async function written_by_ai() {
   for (const [what, lines, f] of CROSSED) ok(`a point for one service is kept from ${what}`, /approved for one service/.test(setRefusals({ headlines: lines, descriptions: [] }, null, base(f)).join()));
   for (const [lines, f] of TWO_PLACES) ok(`one place per ad: ${lines.join(" / ")}`, /more than one place/.test(setRefusals({ headlines: lines, descriptions: [] }, null, base(f)).join()));
   for (const b of DRAFTED_ADS.slice(0, 3)) ok(`drafted points fill an ad: ${b.name} ${b.theme[0]}`, pickCopy(b.draft, b.theme, b.facts).copy != null);
-  ok("a point for one service that never names it is refused", /its own text names/.test(aiCopyRefusals(UNNAMED.ad, base(UNNAMED.facts), UNNAMED.theme).join()));
-  ok("the control ad passes before any limit", aiCopyRefusals(SPREAD.ad, base(SPREAD.facts), SPREAD.theme).length === 0);
-  for (const over of SPREAD_LIMITS) ok(`service and place in separate lines: ${JSON.stringify(over)}`, /across the ad/.test(aiCopyRefusals(SPREAD.ad, base({ ...SPREAD.facts, ...over }), SPREAD.theme).join()));
+  ok("the install and repair case is refused without repair's name", /needs that service's recorded name/.test(aiCopyRefusals(UNNAMED.ad, base(UNNAMED.facts), UNNAMED.theme).join()));
+  ok("the control ad passes", aiCopyRefusals(SPREAD.ad, base(SPREAD.facts), SPREAD.theme).length === 0);
+  for (const line of COMPOSED_PLACES) ok(`no place is composed: ${line}`, PAGE_LIMITS.every((t) => lineRefusal(line, line.length > 30 ? "description" : "headline", base({ ...SPREAD.facts, otherTexts: [t] })) != null));
+  await pinned_ads();
   ok("no ad without approved points", pickCopy(GOOD, THEME, grounded({ listed: listed() })).copy == null);
   for (const [line, f] of [...ALLOWED3, ...ALLOWED4, ...ALLOWED5]) ok(`allowed: ${line}`, lineRefusal(line, "headline", base(f)) == null, lineRefusal(line, "headline", base(f)) ?? "");
   for (const [list, make] of [[REVIEW, base], [REVIEW2, base], [REVIEW3, base], [REVIEW4, base], [REVIEW5, base], [NOW_REFUSED, base], [BAD, grounded]] as const) {
@@ -73,7 +126,6 @@ async function written_by_ai() {
     ["a record that reads like healthcare", { industry: ["Addiction treatment center"] }, /LegitScript/],
     ["competitors no longer recorded", { recordedCompetitors: null }, /no competitor names/],
     ["a competitor since recorded", { recordedCompetitors: ["northgate"] }, /competitor/],
-    ["the page now limits the area", { pages: [{ url: URL_, ok: true, readAt: "2026-12-20", texts: ["We serve Dallas only"] }] }, /not supported/],
     ["the list of our own ads unread", { aiAdNames: null }, /could not be read/],
     ["a paused client", { clientStatus: "paused" }, /paused/],
     ["healthcare", { healthcare: true }, /LegitScript/],
@@ -105,7 +157,7 @@ async function written_by_ai() {
   await refused("another ad group's line", two, () => run(two, [{ ...ai, headlines: [...ai.headlines.slice(0, -1), "Starting at $99"] }], over), /not an approved selling point|not part of a whole/);
   // What a model composed is recorded, and is not proof wherever it turns up again.
   const made = (out.priorValues[0] as any).created[0];
-  ok("the composed lines are recorded", made.composed.includes("Roof Repair in Austin") && !made.composed.includes("Same Week Visits"));
+  ok("the composed lines are recorded", made.composed.includes("Plan Your Roof Repair") && !made.composed.includes("Same Week Visits"));
   const records = aiRecords([JSON.stringify([{ kind: "ads_created", resourceNames: ["a1"], created: [{ copySource: "ai_written", composed: ["Old AI Line"] }] }]),
     JSON.stringify([{ kind: "ads_created", resourceNames: ["a2"], created: [{ copySource: "ai_written", composed: ["New AI Line"] }] }]), "null"]);
   ok("an earlier AI ad stays on record beside a later one", records.names.join() === "a1,a2" && records.lines.join() === "old ai line,new ai line");
