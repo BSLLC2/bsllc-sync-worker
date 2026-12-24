@@ -50,6 +50,10 @@ export function termRefusal(term: string, facts: Pick<OpsFacts, "protectedPatter
   return null;
 }
 
+/** One word nobody has converted on can mean anything: [MAT] is a treatment, a yoga mat and a door mat. */
+export const oneWordRefusal = (term: string): string | null =>
+  norm(term).split(" ").filter(Boolean).length < 2 ? "one word on its own can mean something else, and nobody has converted on it" : null;
+
 interface Held { criterionResourceName: string; text: string; matchType: string; adGroupRn: string; campaignId: string; live: boolean }
 
 export async function readKeywords(customer: any): Promise<Held[]> {
@@ -99,7 +103,7 @@ export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpRes
 
   const payload: { ad_group: string; status: "ENABLED"; keyword: { text: string; match_type: "EXACT" } }[] = [];
   const added = new Set<string>();
-  for (const i of list) {
+  const place = async (i: AddKeywordItem) => {
     const why = termRefusal(i.term, facts);
     if (why) refuse(`"${i.term}" is not added: ${why}.`);
     if (!/^\d+$/.test(String(i.campaignId))) refuse(`"${i.term}" names no campaign.`);
@@ -111,6 +115,8 @@ export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpRes
     if (i.source === "search_term") {
       group = await provenAdGroup(ctx.customer, i.campaignId, i.term, facts.now);
     } else if (i.source === "keyword_gap" || i.source === "search_console") {
+      const vague = oneWordRefusal(i.term);
+      if (vague) refuse(`"${i.term}" is not added: ${vague}.`);
       const age = (facts.now.getTime() - Date.parse(`${i.dataDate}T00:00:00Z`)) / 86_400_000;
       if (!(age >= -1 && age <= MAX_RESEARCH_AGE_DAYS)) refuse(`the data behind "${i.term}" is undated or older than ${MAX_RESEARCH_AGE_DAYS} days.`);
       // Nothing bought this search yet, so a keyword already matching it covers it.
@@ -136,7 +142,17 @@ export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpRes
       .map((r: any) => ({ text: String(r.ad_group_criterion?.keyword?.text ?? ""), matchType: matchOf(r.ad_group_criterion?.keyword?.match_type), source: "campaign" as const }));
     if (firstBlockingNegative(i.term, [...rulesForCampaign(negatives, i.campaignId)!, ...groupNegatives])) refuse(`a negative keyword blocks "${i.term}".`);
     payload.push({ ad_group: group!, status: "ENABLED", keyword: { text: i.term.trim(), match_type: "EXACT" } });
+  };
+  // One idea that no longer stands is left out; it does not take the others with it. A failed read still stops them all.
+  let first: Error | null = null;
+  for (const i of list) {
+    try { await place(i); } catch (e) {
+      if (!(e instanceof Error) || !e.message.startsWith("Guard: ")) throw e;
+      first ??= e;
+      ctx.say(`  – [${i.term}] left out: ${e.message.replace(/^Guard: /, "").replace(/ Nothing was changed\.$/, "")}`);
+    }
   }
+  if (!payload.length) throw first!;
 
   await ctx.customer.adGroupCriteria.create(payload, { validate_only: true });
   for (const p of payload) ctx.say(`  ✅ new exact keyword [${p.keyword.text}] — validated`);
