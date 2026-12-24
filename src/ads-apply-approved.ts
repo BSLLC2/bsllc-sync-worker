@@ -16,6 +16,7 @@ import { settleRollback, UNDO_NEEDS_PERSON } from "./ads/ops/rollback-settle.js"
 import { matchedWindows } from "./ads/matched-windows.js";
 import { readApplyBaseline } from "./ads/apply-baseline.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
+import { printScorecard, printScorecardSafely } from "./ads/acceptance-load.js";
 
 /**
  * Drains human-approved findings, and human-requested rollbacks.
@@ -46,7 +47,7 @@ import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
  * state every client starts in, deliberately.
  *
  *   npm run ads-apply-approved                (live — this is the applying job)
- *   npm run ads-apply-approved -- --dry-run   (validate only, apply nothing)
+ *   npm run ads-apply-approved -- --dry-run   (validate only, apply nothing; then prints the acceptance scorecard)
  */
 
 const ACTOR = "ads-apply-approved";
@@ -334,6 +335,8 @@ async function main() {
     ));
   } finally {
     await c.end();
+    // Dry run only: the acceptance scorecard, read-only and unable to change the result.
+    if (dryRun) await printScorecardSafely(() => printScorecard(cfg.databaseUrl));
   }
 }
 
