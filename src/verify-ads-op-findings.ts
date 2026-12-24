@@ -79,7 +79,7 @@ async function main() {
   await detectOps(a);
   const copy = (a.findings[0]!.evidence as any).copy;
   ok("a thin ad group asks for wording with its facts", copy?.groups.length === 1 && copy.groups[0].finalUrl === "https://example.com/roof" && copy.groups[0].keywords.join() === "roof repair" && copy.locations.join() === "Austin, TX");
-  ok("an ad a model wrote is not offered as a fact", copy.adTexts.join() === "Roof Repair Experts" && !JSON.stringify(a.findings[0]!.changePayload).includes("Written Last Month"));
+  ok("an ad a model wrote is not offered as a fact", copy.groups[0].adTexts.join() === "Roof Repair Experts" && copy.accountTexts.includes("Written Last Month") && !JSON.stringify(a.findings[0]!.changePayload).includes("Written Last Month"));
   const lots = thin();
   lots.input.ads = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ adGroupId: String(n), adGroupName: "Roof Repair", adStrength: "GOOD" })) as any;
   const many = lots.customer.query;
@@ -87,6 +87,10 @@ async function main() {
   lots.facts = facts({ pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20" }] });
   await detectOps(lots);
   ok("no more ad groups are asked for than the app reads", (lots.findings[0]!.evidence as any).copy.groups.length <= 5);
+  const unlisted = thin();
+  unlisted.facts = facts({ aiClient: null });
+  await detectOps(unlisted);
+  ok("a client not on the list gets no ad copy", unlisted.findings[0]!.changePayload === null && /not on the list/.test(notes(unlisted.findings[0]!)));
   const sick = thin();
   sick.facts = facts({ industry: ["Dental clinic"] });
   await detectOps(sick);

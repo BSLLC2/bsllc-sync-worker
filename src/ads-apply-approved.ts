@@ -308,7 +308,8 @@ async function main() {
       await logEvent(
         c, r.id, "applied", ACTOR,
         `Applied. Reversal recorded; 14- and 28-day checks scheduled.`,
-        JSON.stringify({ rollbackPlan: out.rollbackPlan, log: out.message.split("\n").slice(0, 40) }),
+        // Kept here as well: applying a reopened finding again replaces rollback_json, and what a model wrote must stay on record.
+        JSON.stringify({ rollbackPlan: out.rollbackPlan, log: out.message.split("\n").slice(0, 40), createdAds: (out.priorValues as { kind?: string }[]).filter((p) => p.kind === "ads_created") }),
       );
       tally.applied++;
       console.log(`   ✅ APPLIED — reversible, after-checks scheduled`);

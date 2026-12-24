@@ -36,6 +36,10 @@ export interface OpsFacts {
   recordedCompetitors?: readonly string[] | null;
   locations?: readonly string[];
   brandNames?: readonly string[];
+  /** The client's row on AI_COPY_CLIENTS. Null = not listed: no new ad. */
+  aiClient?: import("./ad-copy-rules.js").AiCopyClient | null;
+  /** Lines a model composed, as recorded when its ad was added: never proof, under any ad's id. */
+  aiLines?: readonly string[];
   /** Recorded industry, from the client's company records. */
   industry?: readonly string[];
   /** Ads a model wrote: never proof for the next one. Null = unread. */

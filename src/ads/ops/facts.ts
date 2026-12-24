@@ -1,5 +1,6 @@
 /** The database half of the added operations' guards. Reads only. */
 import type pg from "pg";
+import { aiCopyClient, quoted } from "./ad-copy-rules.js";
 import { brandPatternsFor, clientServicesFor, seoTargetsFor } from "../store.js";
 import { isAutomationApproval } from "../autonomy/recheck.js";
 import { recordsFrom, type PersonSet } from "./applied-record.js";
@@ -12,6 +13,21 @@ function pageTexts(r: any): string[] {
   try { outline = JSON.parse(r.outline_json ?? "[]"); } catch { /* no headings */ }
   return [r.title, r.meta_description, r.h1, ...(Array.isArray(outline) ? outline.map((h) => (Array.isArray(h) ? h[1] : null)) : [])]
     .map((t) => String(t ?? "").trim()).filter(Boolean);
+}
+
+/** Which ads a model wrote and what it composed, from rollback_json and applied events. */
+export function aiRecords(records: readonly string[]): { names: string[]; lines: string[] } {
+  const names = new Set<string>();
+  const lines = new Set<string>();
+  for (const p of records.flatMap((r) => (JSON.parse(r) ?? []) as any[])) {
+    if (p?.kind !== "ads_created") continue;
+    (p.resourceNames as string[]).forEach((n, i) => {
+      if (p.created?.[i]?.copySource !== "ai_written") return;
+      names.add(n);
+      for (const l of p.created[i].composed ?? []) lines.add(quoted(String(l)));
+    });
+  }
+  return { names: Array.from(names), lines: Array.from(lines) };
 }
 
 const orNull = async <T>(f: () => Promise<T>): Promise<T | null> => { try { return await f(); } catch { return null; } };
@@ -50,11 +66,13 @@ export async function gatherOpsFacts(
     [args.clientId])).rows.flatMap((r: any) => [r.url, r.final_url].filter(Boolean).map((url: string) => ({
     url: String(url), ok: r.state === "read" && !(Number(r.status_code) >= 400), readAt: String(r.on_day), texts: pageTexts(r),
   }))));
-  const aiAdNames = await orNull(async () => (await c.query(
-    `SELECT rollback_json FROM ads_findings WHERE client_id = $1 AND account_id = $2 AND rollback_json IS NOT NULL`,
-    [args.clientId, args.accountId])).rows.flatMap((r: any) => (JSON.parse(r.rollback_json) as any[])
-    .filter((p) => p?.kind === "ads_created")
-    .flatMap((p) => (p.resourceNames as string[]).filter((_, i) => p.created?.[i]?.copySource === "ai_written"))));
+  // Read from the applied events too: a reopened finding applied again replaces rollback_json.
+  const ai = await orNull(async () => aiRecords((await c.query(
+    `SELECT rollback_json AS record FROM ads_findings WHERE client_id = $1 AND account_id = $2 AND rollback_json IS NOT NULL
+     UNION ALL
+     SELECT (e.detail_json::jsonb -> 'createdAds')::text AS record FROM ads_finding_events e JOIN ads_findings f ON f.id = e.finding_id
+      WHERE f.client_id = $1 AND f.account_id = $2 AND e.action = 'applied' AND e.detail_json LIKE '%"createdAds"%'`,
+    [args.clientId, args.accountId])).rows.map((r: any) => String(r.record))));
   const pausedByUs = await orNull(async () => {
     const { rows } = await c.query(
       `SELECT rollback_json FROM ads_findings WHERE client_id = $1 AND account_id = $2 AND status IN ('applied','verifying','won','lost') AND rollback_json IS NOT NULL`,
@@ -80,7 +98,9 @@ export async function gatherOpsFacts(
     // "United States" is where research searches, not a place the client serves.
     locations: [String(row?.seo_location ?? "").trim()].filter((l) => l && !/^(united states|usa?)$/i.test(l)),
     brandNames: [row?.name, row?.brand_name].map((n) => String(n ?? "").trim()).filter(Boolean),
-    aiAdNames,
+    aiAdNames: ai?.names ?? null,
+    aiLines: ai?.lines ?? [],
+    aiClient: aiCopyClient(args.clientId),
     leads,
     pausedByUs,
     automation: args.automation,

@@ -21,7 +21,7 @@ import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
 import { factsWriter, validateAdCopy, type AdCopyRequests, type AdCopyWriter } from "./ad-copy.js";
 import { AD_COPY_PARAMS, healthRefusal, splitAds } from "./ad-copy-rules.js";
-import { pageRefusal, pageTextsFor, provableAds, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
+import { pageRefusal, notOurs, pageTextsFor, provableAds, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
 import type { OpsFacts } from "./common.js";
 
@@ -232,8 +232,7 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
   const services = (a.facts.services ?? []).map((s) => s.name);
   // An ad a model wrote is never proof; an unread list of them leaves nothing provable.
   const proof = provableAds(ads, a.facts);
-  const { quotable, other } = splitAds(proof.filter((x) => x.status === "ENABLED" && x.approved).map((x) => [...x.headlines, ...x.descriptions]));
-  const health = healthRefusal({ healthcare: a.facts.healthcare, brandNames: a.facts.brandNames ?? [], industry: a.facts.industry ?? [], services,
+  const health = healthRefusal({ healthcare: a.facts.healthcare, listed: a.facts.aiClient ?? null, brandNames: a.facts.brandNames ?? [], industry: a.facts.industry ?? [], services,
     adTexts: runningTexts(ads), otherTexts: (a.facts.pages ?? []).flatMap((p) => p.texts ?? []) });
   if (health) {
     for (const f of rows) f.evidence = { ...f.evidence, notes: [`New ad copy for this client is written by a person: ${health}.`] } as DerivedFinding["evidence"];
@@ -258,20 +257,21 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
       const finalUrl = running[0]?.finalUrls[0];
       if (!finalUrl || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
       const mine = running.filter((x) => proof.includes(x));
-      const ownHeadlines = mine.flatMap((x) => x.headlines);
-      const ownDescriptions = mine.flatMap((x) => x.descriptions);
+      const ownHeadlines = notOurs(mine.flatMap((x) => x.headlines), a.facts);
+      const ownDescriptions = notOurs(mine.flatMap((x) => x.descriptions), a.facts);
       if (a.facts.aiAdNames != null && asked.length < MAX_COPY_REQUESTS) {
         asked.push({ adGroupResourceName: group, adGroupName: row.adGroupName, finalUrl,
+          adTexts: notOurs(splitAds(mine.map((x) => [...x.headlines, ...x.descriptions])).quotable, a.facts).slice(0, 100),
           pageTexts: pageTextsFor(finalUrl, a.facts.pages).slice(0, 40), why: thin ? "thin" : "weak",
           keywords: Array.from(new Set((a.input.existingKeywords ?? []).filter((k) => k.criterionResourceName?.includes(`/adGroupCriteria/${row.adGroupId}~`)).map((k) => k.text))).slice(0, 30) });
       }
       const copy = await writer.write({ adGroupName: row.adGroupName, services, ownHeadlines, ownDescriptions });
       if (!copy) continue;
-      if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: runningTexts(proof), services, competitorNames: a.facts.competitorNames }).length) continue;
+      if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: notOurs(runningTexts(proof), a.facts), services, competitorNames: a.facts.competitorNames }).length) continue;
       list.push({ adGroupResourceName: group, ...copy, finalUrl, copySource: "reused", reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
     }
     if (asked.length) {
-      f.evidence = { ...f.evidence, copy: { paramsVersion: AD_COPY_PARAMS.version, adTexts: quotable.slice(0, 200), otherTexts: other.slice(0, 200), services,
+      f.evidence = { ...f.evidence, copy: { paramsVersion: AD_COPY_PARAMS.version, accountTexts: Array.from(new Set(runningTexts(ads))).slice(0, 400), services,
         locations: [...(a.facts.locations ?? [])], brandNames: [...(a.facts.brandNames ?? [])], groups: asked } };
     }
     if (list.length) {

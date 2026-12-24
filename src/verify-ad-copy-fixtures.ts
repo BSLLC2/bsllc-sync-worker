@@ -1,8 +1,11 @@
 /** Made-up businesses for the ad-copy tests: facts, drafts a model might return, and lines that must be refused. */
-import type { GroundedFacts, LineKind } from "./ads/ops/ad-copy-rules.js";
+import type { AiCopyClient, GroundedFacts, LineKind } from "./ads/ops/ad-copy-rules.js";
+
+/** A made-up row of the allowlist. The real one holds no selling points until a person approves them. */
+export const listed = (...sellingPoints: string[]): AiCopyClient => ({ id: "test", name: "test", basis: "made up for tests", recordedBy: "tests", date: "2026-12-24", sellingPoints });
 
 export const base = (over: Partial<GroundedFacts> = {}): GroundedFacts => ({
-  healthcare: false, adTexts: [], services: [], locations: ["Austin, TX"], brandNames: ["Hill Roofing"], industry: ["Roofing"], otherTexts: [],
+  healthcare: false, listed: listed(), adTexts: [], services: [], locations: ["Austin, TX"], brandNames: ["Hill Roofing"], industry: ["Roofing"], otherTexts: [],
   competitorNames: ["acme roofing", "joe's plumbing", "smith & sons", "best-way"], ...over,
 });
 
@@ -23,12 +26,12 @@ export const THEME = ["Roof Repair", "roof repair austin", "roof leak repair"];
 
 export const GOOD = {
   headlines: [
-    "Plan Your Roof Repair", "Roof Repair in Austin", "Roof Repair for Your Home", "Roof Repair Experts", "Same Week Visits", "Serving Austin Homes",
-    "Storm Damage Repair", "Gutter Cleaning in Round Rock", "Ask About Roof Inspection", "Northgate Roofing", "Our Team in Round Rock",
+    "Plan Your Roof Repair", "Roof Repair in Austin", "Roof Repair for Austin Homes", "Roof Repair Experts", "Same Week Visits", "Serving Austin Homes",
+    "Storm Damage Repair", "Gutter Cleaning in Round Rock", "Ask About Roof Inspection", "Northgate Roofing", "Clear Written Quotes",
     "See How It Works", "Call Today", "Austin Roof Repair",
   ],
   descriptions: [
-    "Ask about roof repair for your home. Call today.",
+    "Ask about roof repair. Call today.",
     "Talk with our team about storm damage repair.",
     "Plan your gutter cleaning in Round Rock. Get in touch.",
     "Free estimates on every roof. No obligation.",
@@ -79,26 +82,55 @@ export const BAD: Bad[] = [
   { line: "Optimize your roof repair leads today.", kind: "description" }, { line: "Free written quotes before any work starts.", kind: "description" },
 ];
 
-/** Other trades and lines of work: a composed draft for each must make an ad. */
-function business(name: string, city: string, industry: string, services: string[], ads: string[], homes: boolean) {
+const drain = { services: ["drain cleaning", "water heater installation"] };
+/** Every line the second review asked to be refused. */
+export const REVIEW2: Bad[] = [
+  // A line of another ad group is not in this group's quotable lines.
+  { line: "Starting at $99", with: { ...drain, otherTexts: ["Starting at $99"] } },
+  service("Same Day Delivery for Catering", "same day delivery", "catering"),
+  service("Free Estimates for Roof Repair", "free estimates", "roof repair"),
+  { line: "Parking Lot Striping for Homes", with: { services: ["parking lot striping"], adTexts: ["Serving homes and businesses"] } },
+  service("Dallas Roof Repair in Austin", "Dallas roof repair"),
+  { line: "50% Off This Week. Metal roof repair in Austin.", kind: "description", with: { services: ["metal roof repair"], adTexts: ["50% Off This Week"] } },
+  service("Visit Our Team in Austin", "roof repair"), service("Our Team in Austin", "roof repair"),
+  service("Roof Repair from Our Team", "roof repair"), service("Roof Repair by Our Team", "roof repair"),
+];
+
+/** Words that mean a person writes, list or no list. */
+export const HEALTH_WORDS = ["LASIK", "oncology", "dialysis", "suboxone", "opioid", "substance abuse", "inpatient", "med-spa", "medspa", "orthodontics", "braces"];
+export const NOT_HEALTH_WORDS = ["hospitality", "healthy boxed lunches", "healthcare marketing"];
+
+/** Ads where one line limits an offer: nothing in them is quoted. */
+export const LIMITED_ADS = [
+  ["New Customers Only", "Free Roof Inspection"], ["Free Roof Inspection", "Requires annual plan"],
+  ["Half Off Gutters", "Minimum $500 purchase required"], ["Serving Austin Homes", "Serving Dallas exclusively"],
+];
+
+/** Other trades and lines of work, with selling points made up for the test: a composed draft for each must make an ad. */
+function business(name: string, city: string, industry: string, services: string[], sellingPoints: string[], homes: boolean) {
   const [a, b, c, d] = services.map((s) => s.replace(/(^| )\w/g, (x) => x.toUpperCase()));
-  const who = homes ? "Home" : "Business";
+  const who = homes ? "Homes" : "Businesses";
   return {
-    facts: base({ brandNames: [name], locations: [`${city}, TX`], industry: [industry], services, adTexts: ads, competitorNames: ["kinetic"] }),
+    facts: base({ brandNames: [name], locations: [`${city}, TX`], industry: [industry], services, listed: listed(...sellingPoints), competitorNames: ["kinetic"] }),
     theme: [services[0]!],
     draft: {
-      headlines: [`${a} in ${city}`, `${a} from Our Team`, `Ask About ${a}`, `${a} by Our Team`, b!, c!, d!, name, `Serving ${city}`, `Our Team in ${city}`, `For Your ${who}`, "Call Today"],
+      headlines: [...sellingPoints.filter((s) => s.length <= 30), `${a} in ${city}`, `Ask About ${a}`, `${a} for ${who}`, b!, c!, d!, name, `Serving ${city}`, `Plan Your ${b}`, "Talk With Our Team"],
       descriptions: [
-        `Ask about ${services[0]} for your ${who.toLowerCase()}. Call today.`,
+        ...sellingPoints.filter((s) => s.length > 30),
+        `Ask about ${services[0]} in ${city}. Call today.`,
         `Talk with our team about ${services[1]} and ${services[2]}.`,
-        `Plan your ${services[3]} in ${city}. Get in touch.`,
+        `Plan your ${services[3]}. Get in touch.`,
       ],
     },
   };
 }
 export const OTHERS = [
-  business("Bluebonnet Catering", "Waco", "Catering", ["office catering", "wedding catering", "drop off lunches", "buffet service"], ["Menus for Every Office", "Catering for Waco businesses."], false),
-  business("Lone Star Diesel Parts", "Tyler", "Diesel parts", ["diesel injectors", "turbocharger rebuilds", "fuel pumps", "core exchange"], ["Parts for Fleet Shops", "Diesel parts for fleet businesses."], false),
-  business("Bright Pine Marketing", "Plano", "Marketing", ["search ads", "web design", "email marketing", "local SEO"], ["Marketing for Plano Businesses", "Web design and search ads for businesses."], false),
-  business("Cedar Plumbing", "Bryan", "Plumbing", ["drain cleaning", "water heater installation", "leak detection", "sewer line repair"], ["Licensed Plumbers", "Written quotes for Bryan homes."], true),
+  business("Bluebonnet Catering", "Waco", "Catering", ["office catering", "wedding catering", "buffet service", "drop off lunches"],
+    ["Menus Changed Each Month", "Hot Food Set Up for You", "Office catering for Waco businesses, set up and cleared by our own crew."], false),
+  business("Lone Star Diesel Parts", "Tyler", "Diesel engine parts", ["diesel injectors", "turbocharger rebuilds", "fuel pumps", "core exchange"],
+    ["Bench Tested Before Shipping", "Cores Picked Up at Your Shop", "Diesel injectors for businesses that run their own trucks, bench tested."], false),
+  business("Bright Pine Marketing", "Plano", "Marketing agency", ["search ads", "web design", "email marketing", "local SEO"],
+    ["You Own Your Ad Account", "Monthly Plain English Report", "Search ads for Plano businesses, with a report you can read in five minutes."], false),
+  business("Cedar Plumbing", "Bryan", "Plumbing", ["drain cleaning", "water heater installation", "leak detection", "sewer line repair"],
+    ["Photos of Every Job", "Price Agreed Before We Start", "Drain cleaning for Bryan homes, with photos of the pipe before we leave."], true),
 ];
