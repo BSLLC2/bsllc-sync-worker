@@ -181,7 +181,7 @@ export const TWO_PLACES: [string[], Partial<GroundedFacts>][] = [
 ];
 
 /** Words that mean a person writes, list or no list. */
-export const HEALTH_WORDS = ["LASIK", "oncology", "dialysis", "suboxone", "opioid", "substance abuse", "inpatient", "med-spa", "medspa", "orthodontics", "braces"];
+export const HEALTH_WORDS = ["OCH", "och", "OCHRC", "LASIK", "oncology", "dialysis", "suboxone", "opioid", "substance abuse", "inpatient", "med-spa", "medspa", "orthodontics", "braces"];
 export const NOT_HEALTH_WORDS = ["hospitality", "healthy boxed lunches", "healthcare marketing"];
 
 /** Ads where one line limits an offer: nothing in them is quoted. */

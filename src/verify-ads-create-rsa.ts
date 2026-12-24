@@ -25,7 +25,7 @@ const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true)
   applyChangeSet(f.customer, CID, { client: "t", createRsa: body as any }, { apply, onLog: () => {}, facts: facts(over) });
 
 /** The app's tests pin the same hash: change both copies and both pins together. */
-const RULES_SHA = "0a5137df36f4fd91ab2735341364f09647c05dcd896da681a6646f90e4b31be4";
+const RULES_SHA = "a54dcabd911de8fde51e7482dfde0bf126999bb36bc48a2d92e3b128f2cfdb5d";
 
 /** The pin, from payload to read-back and undo. */
 async function pinned_ads() {
