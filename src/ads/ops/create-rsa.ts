@@ -7,7 +7,7 @@
 import { enums } from "google-ads-api";
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
 import { validateAdCopy, type CopyFacts } from "./ad-copy.js";
-import { aiCopyRefusals, healthRefusal, quoted, readLine, splitAds, type GroundedFacts } from "./ad-copy-rules.js";
+import { aiCopyRefusals, quoted, readLine, splitAds, type GroundedFacts } from "./ad-copy-rules.js";
 import { checkRn, emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
@@ -56,10 +56,11 @@ export function pageRefusal(url: string, pages: readonly { url: string; ok: bool
 export const pageTextsFor = (url: string, pages: OpsFacts["pages"]) =>
   Array.from(new Set((pages ?? []).filter((p) => p.ok && pageKey(p.url) === pageKey(url)).flatMap((p) => p.texts ?? [])));
 
-/** Ads a model wrote are never proof. Where which ones those are could not be read, no ad is. */
+/** Ads a model wrote are never proof. Where which ones those are could not be read, no ad of a listed client is;
+ *  an unlisted client has none written for it, so its ads are read as before. */
 export const provableAds = (ads: readonly LiveAd[], facts: OpsFacts): LiveAd[] => {
   const ours = facts.aiAdNames;
-  return ours == null ? [] : ads.filter((a) => !ours.includes(a.resourceName));
+  return ours == null ? (facts.aiClient ? [] : [...ads]) : ads.filter((a) => !ours.includes(a.resourceName));
 };
 
 /** Lines a model composed, wherever they turn up again. */
@@ -122,8 +123,6 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     const ai = i.copySource === "ai_written";
     if (ai && !["launch", "active"].includes(String(facts.clientStatus))) refuse("this client is paused or not live, so no written ad is added.");
     const grounded = groundedFacts(facts, ads, group, i.finalUrl);
-    const health = healthRefusal(grounded);
-    if (health) refuse(`${health}.`);
     const problems = ai ? aiCopyRefusals(i, grounded) : validateAdCopy(i, copyFacts);
     composed.push(ai ? [...i.headlines.filter((l) => !readLine(l, "headline", grounded).quote), ...i.descriptions.filter((l) => !readLine(l, "description", grounded).quote)] : []);
     if (problems.length) refuse(`the copy is not supported: ${problems.slice(0, 3).join("; ")}.`);

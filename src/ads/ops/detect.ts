@@ -230,13 +230,13 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
   const writer = a.writer ?? factsWriter;
   const ads = await readAds(a.customer);
   const services = (a.facts.services ?? []).map((s) => s.name);
-  // An ad a model wrote is never proof; an unread list of them leaves nothing provable.
+  // An ad a model wrote is never proof.
   const proof = provableAds(ads, a.facts);
-  const health = healthRefusal({ healthcare: a.facts.healthcare, listed: a.facts.aiClient ?? null, brandNames: a.facts.brandNames ?? [], industry: a.facts.industry ?? [], services,
+  // The allowlist gates only AI wording: reused wording is raised for every client as before.
+  const noAi = healthRefusal({ healthcare: a.facts.healthcare, listed: a.facts.aiClient ?? null, brandNames: a.facts.brandNames ?? [], industry: a.facts.industry ?? [], services,
     adTexts: runningTexts(ads), otherTexts: (a.facts.pages ?? []).flatMap((p) => p.texts ?? []) });
-  if (health) {
-    for (const f of rows) f.evidence = { ...f.evidence, notes: [`New ad copy for this client is written by a person: ${health}.`] } as DerivedFinding["evidence"];
-    return;
+  if (noAi && a.facts.aiClient) {
+    for (const f of rows) f.evidence = { ...f.evidence, notes: [`AI wording is not asked for: ${noAi}.`] } as DerivedFinding["evidence"];
   }
   const done = new Set<string>();
   for (const f of rows) {
@@ -259,7 +259,7 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
       const mine = running.filter((x) => proof.includes(x));
       const ownHeadlines = notOurs(mine.flatMap((x) => x.headlines), a.facts);
       const ownDescriptions = notOurs(mine.flatMap((x) => x.descriptions), a.facts);
-      if (a.facts.aiAdNames != null && asked.length < MAX_COPY_REQUESTS) {
+      if (!noAi && a.facts.aiAdNames != null && asked.length < MAX_COPY_REQUESTS) {
         asked.push({ adGroupResourceName: group, adGroupName: row.adGroupName, finalUrl,
           adTexts: notOurs(splitAds(mine.map((x) => [...x.headlines, ...x.descriptions])).quotable, a.facts).slice(0, 100),
           pageTexts: pageTextsFor(finalUrl, a.facts.pages).slice(0, 40), why: thin ? "thin" : "weak",

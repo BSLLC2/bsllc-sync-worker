@@ -96,6 +96,24 @@ export const REVIEW2: Bad[] = [
   service("Roof Repair from Our Team", "roof repair"), service("Roof Repair by Our Team", "roof repair"),
 ];
 
+/** The third review: two services are joined only by "and", "or" or a comma, and a denial supports nothing. */
+export const REVIEW3: Bad[] = [
+  service("Complimentary Tasting for Catering", "complimentary tasting", "catering"),
+  service("Express Shipping for Engines", "express shipping", "engines"),
+  service("OEM Parts for Turbo Rebuilds", "OEM parts", "turbo rebuilds"),
+  ...["with", "on", "from", "at", "-", "."].map((w) => service(`Tasting ${w} Catering`, "tasting", "catering")),
+  service("Tasting Catering", "tasting", "catering"),
+  { line: "Catering for Homes", with: { services: ["catering"], adTexts: ["Catering is not for homes"] } },
+  ...["Catering never serves homes", "No catering for homes", "Catering for all except homes", "Catering, excluding homes", "Catering without homes", "We don't do catering for homes"]
+    .map((denial): Bad => ({ line: "Catering for Homes", with: { services: ["catering"], otherTexts: [denial], adTexts: ["Serving homes"] } })),
+];
+export const ALLOWED3: [string, Partial<GroundedFacts>][] = [
+  ["Tasting and Catering", { services: ["tasting", "catering"] }], ["Tasting or Catering", { services: ["tasting", "catering"] }],
+  ["Tasting, Catering", { services: ["tasting", "catering"] }], ["Tasting & Catering", { services: ["tasting", "catering"] }],
+  ["Mobile Catering in Austin", { services: ["mobile catering"] }], ["Spring Cleaning in Austin", { services: ["spring cleaning"] }],
+  ["Mobile Catering in Mobile", { services: ["mobile catering"], locations: ["Mobile, AL"] }],
+];
+
 /** Words that mean a person writes, list or no list. */
 export const HEALTH_WORDS = ["LASIK", "oncology", "dialysis", "suboxone", "opioid", "substance abuse", "inpatient", "med-spa", "medspa", "orthodontics", "braces"];
 export const NOT_HEALTH_WORDS = ["hospitality", "healthy boxed lunches", "healthcare marketing"];
@@ -104,6 +122,7 @@ export const NOT_HEALTH_WORDS = ["hospitality", "healthy boxed lunches", "health
 export const LIMITED_ADS = [
   ["New Customers Only", "Free Roof Inspection"], ["Free Roof Inspection", "Requires annual plan"],
   ["Half Off Gutters", "Minimum $500 purchase required"], ["Serving Austin Homes", "Serving Dallas exclusively"],
+  ...["Ends Friday", "Ends 12/31", "Sale Ends January 5", "Orders over $500 qualify", "While supplies last", "Expires June 30", "Limited time"].map((l): [string, string] => ["Free Roof Inspection", l]),
 ];
 
 /** Other trades and lines of work, with selling points made up for the test: a composed draft for each must make an ad. */

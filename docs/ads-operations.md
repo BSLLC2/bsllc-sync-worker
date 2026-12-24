@@ -50,9 +50,9 @@ The model call is in the app (`server/ads-copy-writer.ts`); this repo has no mod
 
 `src/ads/ops/ad-copy-rules.ts` is byte for byte the app's `shared/ad-copy-rules.ts`: parameters and checks. Change both, raise `version`, and update the hash pinned in `verify-ads-create-rsa` and the app's `tests/pure/ad-copy-rules.test.ts`.
 
-- Only clients on `AI_COPY_CLIENTS` (in the rules file: id, name, basis, recordedBy, date, sellingPoints) are sent to the model or get any new ad. Adding a client or a selling point needs a person's approval; an agent never fills `sellingPoints`.
+- Only clients on `AI_COPY_CLIENTS` (in the rules file: id, name, basis, recordedBy, date, sellingPoints) get AI-written wording, at the writer and at apply. Reused, person-approved and hand-run wording is unchanged for every client. Adding a client or a selling point needs a person's approval; an agent never fills `sellingPoints`.
 - A line is quoted whole (a selling point, or a running line of the SAME ad group) or composed of whole services, places, the client's name and neutral phrases. Never both. Page text supplies no words.
-- Two services never share a sentence that carries a claim word; "home"/"business" only where a fact about that service says so.
+- Two services in one statement are joined only by "and", "or" or a comma, and not at all where it carries a claim word; a fact that denies something supports no home, business or place; "home"/"business" only where a fact about that service says so.
 - Where anything recorded limits an area or a service, no place, home or business is put beside a service; nor a place beside a service naming another place (known places: US states, larger cities, the client's own; a small town not listed is not caught).
 - An ad with any limiting line (only, new customers, requires, minimum, exclusively, terms) is never quoted.
 - An ad needs 2 headlines and 1 description that give a reason (selling points or the group's own lines), else there is none.

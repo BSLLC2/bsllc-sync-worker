@@ -87,14 +87,26 @@ async function main() {
   lots.facts = facts({ pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20" }] });
   await detectOps(lots);
   ok("no more ad groups are asked for than the app reads", (lots.findings[0]!.evidence as any).copy.groups.length <= 5);
-  const unlisted = thin();
-  unlisted.facts = facts({ aiClient: null });
-  await detectOps(unlisted);
-  ok("a client not on the list gets no ad copy", unlisted.findings[0]!.changePayload === null && /not on the list/.test(notes(unlisted.findings[0]!)));
-  const sick = thin();
-  sick.facts = facts({ industry: ["Dental clinic"] });
-  await detectOps(sick);
-  ok("a record that reads like healthcare gets no ad copy", sick.findings[0]!.changePayload === null && /written by a person/.test(notes(sick.findings[0]!)));
+  // The allowlist gates only AI wording: an unlisted client still gets the reused ad.
+  const reusable = (over: Parameters<typeof facts>[0]) => {
+    const x = args({ findings: [finding({ findingType: "thin_ad_group", entityId: "x" })] });
+    const full = rsa("1", "Roof Repair Experts");
+    full.ad_group_ad.ad.responsive_search_ad = { headlines: ["Roof Repair Experts", "Serving Austin Homes", "Same Week Visits"].map((text) => ({ text })), descriptions: ["Roof repair for Austin homes.", "Call us today."].map((text) => ({ text })) } as any;
+    x.customer = fakeCustomer({ ad_group_ad: [full] }).customer;
+    x.input.ads = [{ adGroupId: "55", adGroupName: "Gutter", adStrength: "GOOD" }] as any;
+    x.facts = facts({ pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20" }], ...over });
+    return x;
+  };
+  for (const [who, over, asks] of [
+    ["an unlisted client", { aiClient: null }, false], ["an unlisted client that reads like healthcare by its words", { aiClient: null, industry: ["Dental clinic"] }, false],
+    ["an unlisted client whose AI records are unread", { aiClient: null, aiAdNames: null }, false], ["a listed client with thin facts", {}, true],
+    ["a listed client that reads like healthcare", { industry: ["Dental clinic"] }, false],
+  ] as const) {
+    const x = reusable(over as Parameters<typeof facts>[0]);
+    await detectOps(x);
+    const body = (x.findings[0]!.changePayload?.body ?? []) as any[];
+    ok(`${who} gets the reused ad, labelled reused`, body.length === 1 && body[0].copySource === "reused" && !!(x.findings[0]!.evidence as any).copy === asks);
+  }
   const dark = await detectOps(args({ findings: [], organic: null }));
   ok("a failed Search Console read keeps keyword gap rows from being closed", dark.unreadTypes.has("keyword_gap"));
   ok("a read that worked holds nothing back", !(await detectOps(args({ findings: [] }))).unreadTypes.has("keyword_gap"));

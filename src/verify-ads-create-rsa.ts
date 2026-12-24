@@ -5,7 +5,7 @@ import { validateAdCopy, unsupported, factsWriter, HEADLINES, type CopyFacts } f
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { aiCopyRefusals, aiCopyClient, healthRefusal, lineRefusal, pickCopy, splitAds, AD_COPY_PARAMS, AI_COPY_CLIENTS } from "./ads/ops/ad-copy-rules.js";
-import { BAD, REVIEW, REVIEW2, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
+import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
 import { CID, rn, facts, fakeCustomer, ok, refused, finish, type Fake } from "./verify-ads-ops-fake.js";
 import type { OpsFacts } from "./ads/ops/common.js";
 
@@ -24,7 +24,7 @@ const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true)
   applyChangeSet(f.customer, CID, { client: "t", createRsa: body as any }, { apply, onLog: () => {}, facts: facts(over) });
 
 /** The app's tests pin the same hash: change both copies and both pins together. */
-const RULES_SHA = "9f40eee08091d95c99541297629421d1243d4f7810e6e2cbca0ae22008858be0";
+const RULES_SHA = "9efd757a95b132d1740c570c14aa32cd99a0c33b20888a721e66bb7843e23dd3";
 
 async function written_by_ai() {
   const sha = createHash("sha256").update(readFileSync(new URL("./ads/ops/ad-copy-rules.ts", import.meta.url))).digest("hex");
@@ -34,7 +34,11 @@ async function written_by_ai() {
   for (const word of NOT_HEALTH_WORDS) ok(`a listed client is not blocked on ${word}`, healthRefusal(grounded({ adTexts: [word], industry: [word] })) == null);
   for (const [a, b] of LIMITED_ADS) ok(`nothing is quoted from an ad with ${a} / ${b}`, splitAds([[a!, b!]]).quotable.length === 0);
   ok("three clients are listed, none with selling points", AI_COPY_CLIENTS.length === 3 && AI_COPY_CLIENTS.every((c) => !c.sellingPoints.length) && aiCopyClient("lbl-law") === null);
-  for (const [list, make] of [[REVIEW, base], [REVIEW2, base], [BAD, grounded]] as const) {
+  ok("each client has its own frozen list", new Set(AI_COPY_CLIENTS.map((c) => c.sellingPoints)).size === 3 && AI_COPY_CLIENTS.every((c) => Object.isFrozen(c.sellingPoints)));
+  const filled = AI_COPY_CLIENTS.map((c, n) => (n === 0 ? { ...c, sellingPoints: [...c.sellingPoints, "A line"] } : c));
+  ok("filling one does not change the others", filled.slice(1).every((c) => !c.sellingPoints.length));
+  for (const [line, f] of ALLOWED3) ok(`allowed: ${line}`, lineRefusal(line, "headline", base(f)) == null, lineRefusal(line, "headline", base(f)) ?? "");
+  for (const [list, make] of [[REVIEW, base], [REVIEW2, base], [REVIEW3, base], [BAD, grounded]] as const) {
     for (const x of list) ok(`AI line refused: ${x.line}`, lineRefusal(x.line, x.kind ?? "headline", make(x.with)) != null);
   }
   for (const b of OTHERS) ok(`a composed draft makes an ad: ${b.facts.brandNames[0]}`, pickCopy(b.draft, b.theme, b.facts).copy != null);
@@ -70,7 +74,15 @@ async function written_by_ai() {
     f = acct();
     await refused(`AI copy at apply: ${name}`, f, () => run(f, [ai], { ...over, ...(change as Partial<OpsFacts>) }), why);
   }
-  await refused("reused copy for a client not on the list", acct(), () => run(acct(), [item()], { aiClient: null }), /not on the list/);
+  for (const [who, over] of [["an unlisted client", { aiClient: null }], ["an unlisted client with health words on record", { aiClient: null, industry: ["Dental clinic"] }],
+    ["an unlisted client with nothing on industry", { aiClient: null, industry: [], aiAdNames: null }]] as const) {
+    for (const i of [item(), item({ copySource: "reused" })]) {
+      const x = account();
+      ok(`reused and unmarked wording is added for ${who} as before`, (await run(x, [i], over as Partial<OpsFacts>)).priorValues.length === 1 && x.tables.ad_group_ad!.length === 2);
+    }
+  }
+  const un = acct();
+  await refused("AI copy for an unlisted client", un, () => run(un, [ai], { ...over, aiClient: null }), /not on the list/);
   // Only the ad group's own lines are quoted: another group's offer never travels.
   const other = { ad_group: { resource_name: rn("adGroups", "66") }, ad_group_ad: { ...live("8", ["Starting at $99"]).ad_group_ad, resource_name: rn("adGroupAds", "66~8") } };
   const two = acct([other]);

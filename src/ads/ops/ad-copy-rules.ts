@@ -48,12 +48,14 @@ export interface AiCopyClient {
   /** Whole lines a person approved for use in ads. Never edited, never filled in by an agent without that approval. */
   sellingPoints: readonly string[];
 }
-const LISTED = { recordedBy: "Owner's growth client list, 2026-12-23", date: "2026-12-24", sellingPoints: [] as string[] };
-/** The only clients AI copy is written for, or new ads added to. Kept by hand. */
+const LISTED = { recordedBy: "Owner's growth client list, 2026-12-23", date: "2026-12-24" };
+/** Each client's own list: filling one never fills another. */
+const none = (): readonly string[] => Object.freeze([] as string[]);
+/** The only clients AI copy is written for. Kept by hand. Other wording is not gated by it. */
 export const AI_COPY_CLIENTS: readonly AiCopyClient[] = [
-  { id: "4294a47d-10d5-4a91-b0bc-ad5d6c4e4876", name: "BS LLC (internal)", basis: "marketing agency", ...LISTED },
-  { id: "acf75ff3-fa2c-42ae-9b05-6f40e8c47a8b", name: "Diesel Power Group", basis: "diesel engine parts", ...LISTED },
-  { id: "01c61562-a890-492c-88db-d658dce4d466", name: "Tablespoon", basis: "catering", ...LISTED },
+  { id: "4294a47d-10d5-4a91-b0bc-ad5d6c4e4876", name: "BS LLC (internal)", basis: "marketing agency", ...LISTED, sellingPoints: none() },
+  { id: "acf75ff3-fa2c-42ae-9b05-6f40e8c47a8b", name: "Diesel Power Group", basis: "diesel engine parts", ...LISTED, sellingPoints: none() },
+  { id: "01c61562-a890-492c-88db-d658dce4d466", name: "Tablespoon", basis: "catering", ...LISTED, sellingPoints: none() },
 ];
 export const aiCopyClient = (id: string): AiCopyClient | null => AI_COPY_CLIENTS.find((c) => c.id === id) ?? null;
 
@@ -129,7 +131,7 @@ export function healthRefusal(f: Pick<GroundedFacts, "healthcare" | "listed" | "
 
 /** A line that limits an offer: nothing else in its ad is quoted without it. */
 const QUALIFIER_START = /^\s*(with|when|if|after|on (orders|any|select)|for new|some|subject|valid|up to|offer|plus|\*|\()/i;
-const QUALIFIER = /[*†‡]|\b(terms|conditions|restrictions|only|exclusive\w*|requires?|required|minimum|apply|applies|excl\w+|except|limited|when you|new customers?|first.time|with (any|a|purchase|every))\b/i;
+const QUALIFIER = /[*†‡]|\b(terms|conditions|restrictions|only|exclusive\w*|requires?|required|minimum|apply|applies|excl\w+|except|limited|limited time|while supplies last|expir\w*|orders? over|qualif(y|ies|ying)|when you|new customers?|first.time|with (any|a|purchase|every))\b|\bends? +(on +|this +)?(\d|today|tonight|tomorrow|soon|midnight|week|month|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
 
 /** Each ad is its headlines then its descriptions. The platform mixes them, so one limiting line holds back the whole ad. */
 export function splitAds(ads: readonly (readonly string[])[]): { quotable: string[]; other: string[] } {
@@ -145,6 +147,10 @@ export function splitAds(ads: readonly (readonly string[])[]): { quotable: strin
 
 const TOKEN = new RegExp("[$£€]?\\d+(?:[.,:/]\\d+)*%?|[\\p{L}\\p{N}']+|[$%£€]", "gu");
 export const tokens = (s: string): string[] => s.toLowerCase().replace(/’/g, "'").replace(/&/g, " and ").match(TOKEN) ?? [];
+/** A fact that denies something supports no homes, businesses or places. */
+const DENIES = /\b(no|not|never|without|cannot|except|excluding)\b|n['’]t\b/i;
+/** All that may stand between two confirmed services in one statement. */
+const SERVICE_JOIN = /^(\s*,\s*((and|or)\s+)?|\s+(and|or)\s+)$/;
 /** A whole line as quoted: case and a closing stop aside, every mark kept. */
 export const quoted = (s: string) => s.toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ").trim().replace(/[.!]+$/, "");
 const stem = (w: string) => (w.length > 4 && w.endsWith("ies") ? `${w.slice(0, -3)}y` : w.length > 4 && /(s|x|ch|sh)es$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
@@ -161,13 +167,13 @@ export function factList(f: GroundedFacts): Fact[] {
 
 interface Piece { words: string[]; kind: "service" | "place" | "name" | "phrase" | "joiner" | "home" | "business"; text: string }
 function pieces(f: GroundedFacts): Piece[] {
-  const said = [...f.services, ...f.adTexts, ...(f.listed?.sellingPoints ?? [])];
+  const said = [...f.services, ...f.adTexts, ...(f.listed?.sellingPoints ?? [])].filter((t) => !DENIES.test(t));
   const make = (kind: Piece["kind"], list: readonly string[]) => list.map((text) => ({ kind, text, words: tokens(text) })).filter((p) => p.words.length);
   return [
     ...make("service", f.services.filter((s) => !NEGATION.test(s))),
     // A note to ourselves in brackets is not part of the name.
     ...make("name", f.brandNames.map((n) => n.replace(/\(.*?\)/g, "").trim())),
-    ...make("place", f.locations.flatMap((l) => [l, l.split(",")[0]!])),
+    ...make("place", f.locations.filter((l) => !DENIES.test(l)).flatMap((l) => [l, l.split(",")[0]!])),
     ...make("phrase", NEUTRAL_PHRASES),
     ...make("joiner", JOINERS),
     ...(said.some((t) => SAYS_HOMES.test(t)) ? make("home", HOMES) : []),
@@ -175,13 +181,29 @@ function pieces(f: GroundedFacts): Piece[] {
   ].sort((a, b) => b.words.length - a.words.length);
 }
 
-/** Places a service name might carry. Not every town: see docs/ads-operations.md. */
+/** Places a service name might carry. Not every town (see docs/ads-operations.md), and not names that are ordinary words
+ *  (mobile, spring): those count where the client records them as a location. */
 const PLACES: readonly (readonly string[])[] = ("alabama alaska arizona arkansas california colorado connecticut delaware florida georgia hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada new_hampshire new_jersey new_mexico new_york north_carolina north_dakota ohio oklahoma oregon pennsylvania rhode_island south_carolina south_dakota tennessee texas utah vermont virginia washington west_virginia wisconsin wyoming "
-  + "albuquerque amarillo anaheim anchorage arlington atlanta aurora austin bakersfield baltimore baton_rouge birmingham boise boston brooklyn brownsville bryan buffalo cedar_park chandler charlotte chattanooga chesapeake chicago chula_vista cincinnati cleveland college_station colorado_springs columbus conroe corpus_christi dallas dayton denton denver des_moines detroit durham el_paso fayetteville fort_lauderdale fort_wayne fort_worth fremont fresno frisco fullerton garland georgetown gilbert glendale grand_prairie greensboro henderson hialeah honolulu houston indianapolis irvine irving jacksonville jersey_city kansas_city katy killeen knoxville lakeland laredo las_vegas leander lexington lincoln little_rock long_beach los_angeles louisville lubbock madison manhattan mcallen mckinney memphis mesa miami midland milwaukee minneapolis mobile modesto montgomery nashville new_braunfels new_orleans newark norfolk oakland odessa oklahoma_city omaha orlando oxnard pasadena pearland pflugerville philadelphia phoenix pittsburgh plano portland providence queens raleigh reno richmond riverside rochester round_rock sacramento saint_louis saint_paul salem salt_lake_city san_antonio san_bernardino san_diego san_francisco san_jose san_marcos santa_ana scottsdale seattle shreveport spokane spring stockton sugar_land tacoma tallahassee tampa temple toledo tucson tulsa tyler virginia_beach waco wichita winston_salem woodlands yonkers").split(" ").map((p) => p.split("_"));
+  + "albuquerque amarillo anaheim anchorage arlington atlanta aurora austin bakersfield baltimore baton_rouge birmingham boise boston brooklyn brownsville bryan buffalo cedar_park chandler charlotte chattanooga chesapeake chicago chula_vista cincinnati cleveland college_station colorado_springs columbus conroe corpus_christi dallas dayton denton denver des_moines detroit durham el_paso fayetteville fort_lauderdale fort_wayne fort_worth fremont fresno frisco fullerton garland georgetown gilbert glendale grand_prairie greensboro henderson hialeah honolulu houston indianapolis irvine irving jacksonville jersey_city kansas_city katy killeen knoxville lakeland laredo las_vegas leander lexington lincoln little_rock long_beach los_angeles louisville lubbock madison manhattan mcallen mckinney memphis mesa miami midland milwaukee minneapolis modesto montgomery nashville new_braunfels new_orleans newark norfolk oakland odessa oklahoma_city omaha orlando oxnard pasadena pearland pflugerville philadelphia phoenix pittsburgh plano portland providence queens raleigh reno richmond riverside rochester round_rock sacramento saint_louis saint_paul salem salt_lake_city san_antonio san_bernardino san_diego san_francisco san_jose san_marcos santa_ana scottsdale seattle shreveport spokane stockton sugar_land tacoma tallahassee tampa temple toledo tucson tulsa tyler virginia_beach waco wichita winston_salem woodlands yonkers").split(" ").map((p) => p.split("_"));
 const holds = (words: readonly string[], run: readonly string[]) => words.some((_, i) => run.every((w, k) => words[i + k] === w));
 /** The service names a place that is not the one put beside it. */
 const namesAnotherPlace = (service: Piece, places: readonly Piece[], f: GroundedFacts) =>
   [...PLACES, ...f.locations.map((l) => tokens(l.split(",")[0]!))].some((p) => holds(service.words, p) && !places.some((x) => holds(x.words, p)));
+
+/** True where every two services in the text are joined by "and", "or" or a comma alone. */
+function servicesJoinedPlainly(text: string, used: readonly Piece[]): boolean {
+  const norm = text.toLowerCase().replace(/’/g, "'").replace(/&/g, " and ");
+  const at = Array.from(norm.matchAll(TOKEN));
+  let i = 0, last = -1;
+  for (const p of used) {
+    if (p.kind === "service") {
+      if (last >= 0 && !SERVICE_JOIN.test(norm.slice(last, at[i]!.index))) return false;
+      last = at[i + p.words.length - 1]!.index! + at[i + p.words.length - 1]![0].length;
+    }
+    i += p.words.length;
+  }
+  return true;
+}
 
 /** The words cut wholly into pieces, or how far it got. */
 function compose(words: string[], all: readonly Piece[]): { used: Piece[] } | { stuck: string } {
@@ -232,6 +254,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   const all = pieces(f);
   const limited = [...f.services, ...f.adTexts, ...f.otherTexts].some((t) => LIMITS.test(t));
   const facts = [...f.services, ...f.adTexts, ...(f.listed?.sellingPoints ?? [])];
+  const denials = [...facts, ...f.otherTexts].filter((t) => DENIES.test(t));
   const uses = new Set<string>();
   // A headline is read as one statement; a description sentence by sentence.
   const used: Piece[] = [];
@@ -243,6 +266,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
     const unit = kind === "headline" ? used : got.used;
     const services = unit.filter((p) => p.kind === "service");
     if (services.length > 1 && claims(kind === "headline" ? line : s)) return no("joins two services where one of them carries a claim");
+    if (!servicesJoinedPlainly(kind === "headline" ? line : s, unit)) return no('joins two services with something other than "and", "or" or a comma');
   }
   const has = (k: Piece["kind"]) => used.some((p) => p.kind === k);
   const services = used.filter((p) => p.kind === "service");
@@ -251,7 +275,8 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   if (places.length && services.some((x) => namesAnotherPlace(x, places, f))) return no("puts a place beside a service that names another place");
   for (const [k, says] of [["home", SAYS_HOMES], ["business", SAYS_BUSINESS]] as const) {
     // The fact about THAT service has to say so.
-    if (has(k) && (!services.length || !services.every((x) => facts.some((t) => holds(tokens(t), x.words) && says.test(t))))) {
+    const about = (list: readonly string[], x: Piece) => list.some((t) => holds(tokens(t), x.words) && says.test(t));
+    if (has(k) && (!services.length || !services.every((x) => about(facts.filter((t) => !DENIES.test(t)), x) && !about(denials, x)))) {
       return no(`nothing recorded says that service is for ${k === "home" ? "homes" : "businesses"}`);
     }
   }
