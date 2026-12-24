@@ -7,7 +7,7 @@
 import { enums } from "google-ads-api";
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
 import { validateAdCopy, type CopyFacts } from "./ad-copy.js";
-import { aiCopyRefusals, type GroundedFacts } from "./ad-copy-rules.js";
+import { aiCopyRefusals, healthRefusal, splitAds, type GroundedFacts } from "./ad-copy-rules.js";
 import { checkRn, emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
@@ -56,13 +56,19 @@ export function pageRefusal(url: string, pages: readonly { url: string; ok: bool
 export const pageTextsFor = (url: string, pages: OpsFacts["pages"]) =>
   Array.from(new Set((pages ?? []).filter((p) => p.ok && pageKey(p.url) === pageKey(url)).flatMap((p) => p.texts ?? [])));
 
-/** What AI-written wording is judged on. An ad a model wrote proves nothing. */
+/** Ads a model wrote are never proof. Where which ones those are could not be read, no ad is. */
+export const provableAds = (ads: readonly LiveAd[], facts: OpsFacts): LiveAd[] => {
+  const ours = facts.aiAdNames;
+  return ours == null ? [] : ads.filter((a) => !ours.includes(a.resourceName));
+};
+
+/** What AI-written wording, and whether this is healthcare, is judged on. */
 export function groundedFacts(facts: OpsFacts, ads: readonly LiveAd[], finalUrl: string): GroundedFacts {
-  const own = facts.aiAdNames;
+  const { quotable, other } = splitAds(provableAds(ads, facts).filter((a) => a.status === "ENABLED" && a.approved).map((a) => [...a.headlines, ...a.descriptions]));
   return {
-    healthcare: facts.healthcare, adTexts: own == null ? [] : runningTexts(ads.filter((a) => !own.includes(a.resourceName))),
+    healthcare: facts.healthcare, adTexts: quotable, otherTexts: [...other, ...pageTextsFor(finalUrl, facts.pages)],
     services: (facts.services ?? []).map((s) => s.name), locations: facts.locations ?? [], brandNames: facts.brandNames ?? [],
-    pageTexts: pageTextsFor(finalUrl, facts.pages), competitorNames: facts.recordedCompetitors ?? null,
+    industry: facts.industry ?? [], competitorNames: facts.recordedCompetitors ?? null,
   };
 }
 
@@ -96,7 +102,7 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
   const list = items<RsaItem>(body, MAX_RSA_ITEMS, "new ad");
   const ads = await readAds(ctx.customer);
   const copyFacts: CopyFacts = {
-    healthcare: facts.healthcare, adTexts: runningTexts(ads),
+    healthcare: facts.healthcare, adTexts: runningTexts(provableAds(ads, facts)),
     services: (facts.services ?? []).map((s) => s.name), competitorNames: facts.competitorNames,
   };
   const payload: any[] = [];
@@ -107,7 +113,10 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     seen.add(group);
     const ai = i.copySource === "ai_written";
     if (ai && !["launch", "active"].includes(String(facts.clientStatus))) refuse("this client is paused or not live, so no written ad is added.");
-    const problems = ai ? aiCopyRefusals(i, groundedFacts(facts, ads, i.finalUrl)) : validateAdCopy(i, copyFacts);
+    const grounded = groundedFacts(facts, ads, i.finalUrl);
+    const health = healthRefusal(grounded);
+    if (health) refuse(`${health}.`);
+    const problems = ai ? aiCopyRefusals(i, grounded) : validateAdCopy(i, copyFacts);
     if (problems.length) refuse(`the copy is not supported: ${problems.slice(0, 3).join("; ")}.`);
     const g = await ctx.customer.query(`
       SELECT ad_group.resource_name, ad_group.status, campaign.status

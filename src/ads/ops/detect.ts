@@ -20,11 +20,13 @@ import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
 import { factsWriter, validateAdCopy, type AdCopyRequests, type AdCopyWriter } from "./ad-copy.js";
-import { AD_COPY_PARAMS } from "./ad-copy-rules.js";
-import { pageRefusal, pageTextsFor, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
+import { AD_COPY_PARAMS, healthRefusal, splitAds } from "./ad-copy-rules.js";
+import { pageRefusal, pageTextsFor, provableAds, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
 import type { OpsFacts } from "./common.js";
 
+/** Ad groups a finding asks the app to write for. The app reads no more. */
+export const MAX_COPY_REQUESTS = 5;
 export const PHRASE_FINDING_TYPE = "phrase_negative_term";
 export const BID_STEP = 0.15;
 export const TARGET_STEP = 0.1;
@@ -228,9 +230,15 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
   const writer = a.writer ?? factsWriter;
   const ads = await readAds(a.customer);
   const services = (a.facts.services ?? []).map((s) => s.name);
-  // An unread list of the ads a model wrote means none can be told apart, so nothing is asked of it.
-  const ours = a.facts.aiAdNames;
-  const provable = ours == null ? [] : Array.from(new Set(runningTexts(ads.filter((x) => !ours.includes(x.resourceName)))));
+  // An ad a model wrote is never proof; an unread list of them leaves nothing provable.
+  const proof = provableAds(ads, a.facts);
+  const { quotable, other } = splitAds(proof.filter((x) => x.status === "ENABLED" && x.approved).map((x) => [...x.headlines, ...x.descriptions]));
+  const health = healthRefusal({ healthcare: a.facts.healthcare, brandNames: a.facts.brandNames ?? [], industry: a.facts.industry ?? [], services,
+    adTexts: runningTexts(ads), otherTexts: (a.facts.pages ?? []).flatMap((p) => p.texts ?? []) });
+  if (health) {
+    for (const f of rows) f.evidence = { ...f.evidence, notes: [`New ad copy for this client is written by a person: ${health}.`] } as DerivedFinding["evidence"];
+    return;
+  }
   const done = new Set<string>();
   for (const f of rows) {
     const thin = f.findingType === "thin_ad_group";
@@ -249,20 +257,21 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
       const running = own.filter((x) => x.status === "ENABLED" && x.approved);
       const finalUrl = running[0]?.finalUrls[0];
       if (!finalUrl || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
-      const ownHeadlines = running.flatMap((x) => x.headlines);
-      const ownDescriptions = running.flatMap((x) => x.descriptions);
-      if (ours != null) {
-        asked.push({ adGroupResourceName: group, adGroupName: row.adGroupName, finalUrl, ownHeadlines, ownDescriptions,
+      const mine = running.filter((x) => proof.includes(x));
+      const ownHeadlines = mine.flatMap((x) => x.headlines);
+      const ownDescriptions = mine.flatMap((x) => x.descriptions);
+      if (a.facts.aiAdNames != null && asked.length < MAX_COPY_REQUESTS) {
+        asked.push({ adGroupResourceName: group, adGroupName: row.adGroupName, finalUrl,
           pageTexts: pageTextsFor(finalUrl, a.facts.pages).slice(0, 40), why: thin ? "thin" : "weak",
           keywords: Array.from(new Set((a.input.existingKeywords ?? []).filter((k) => k.criterionResourceName?.includes(`/adGroupCriteria/${row.adGroupId}~`)).map((k) => k.text))).slice(0, 30) });
       }
       const copy = await writer.write({ adGroupName: row.adGroupName, services, ownHeadlines, ownDescriptions });
       if (!copy) continue;
-      if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: runningTexts(ads), services, competitorNames: a.facts.competitorNames }).length) continue;
+      if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: runningTexts(proof), services, competitorNames: a.facts.competitorNames }).length) continue;
       list.push({ adGroupResourceName: group, ...copy, finalUrl, copySource: "reused", reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
     }
     if (asked.length) {
-      f.evidence = { ...f.evidence, copy: { paramsVersion: AD_COPY_PARAMS.version, adTexts: provable.slice(0, 200), services,
+      f.evidence = { ...f.evidence, copy: { paramsVersion: AD_COPY_PARAMS.version, adTexts: quotable.slice(0, 200), otherTexts: other.slice(0, 200), services,
         locations: [...(a.facts.locations ?? [])], brandNames: [...(a.facts.brandNames ?? [])], groups: asked } };
     }
     if (list.length) {

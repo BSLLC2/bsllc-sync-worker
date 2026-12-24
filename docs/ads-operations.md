@@ -44,14 +44,16 @@ No finding proposes pausing an ad or pausing/enabling an ad group (the op accept
 
 ## AI-written ad wording (owner, 2026-12-24)
 The model call is in the app (`server/ads-copy-writer.ts`); this repo has no model key.
-1. The findings run puts `evidence.copy` on each `thin_ad_group` and `weak_ad_strength` finding: per ad group its name, keywords, running lines, final URL and the page's stored title and headings; account-wide the approved running lines, confirmed services, `clients.seo_location` and the client's names.
-2. Before deciding (11:30 UTC and Run now), the app writes lines, drops what the rules refuse, has a second call check the rest, and puts them on the payload as `copySource: "ai_written"`. A failed call leaves the reused wording. One answer per ad group per facts version.
+1. The findings run puts `evidence.copy` on each `thin_ad_group` and `weak_ad_strength` finding (at most 5 ad groups): name, keywords, final URL, page title and headings, the running lines that may be quoted and those that may not, confirmed services, `clients.seo_location`, the client's names.
+2. Before deciding (11:30 UTC and Run now), the app asks the model for lines built only from services, places, the name and the reviewed neutral phrases (the model sees nothing else), adds the quotable running lines, drops what the rules refuse, has a second call check the built lines, and puts the ad on the payload as `copySource: "ai_written"`. A failed call leaves the reused wording. One answer per ad group per facts version.
 3. `createRsa` judges an `ai_written` item again with `aiCopyRefusals` on live facts.
 
 `src/ads/ops/ad-copy-rules.ts` is byte for byte the app's `shared/ad-copy-rules.ts`: parameters and checks. Change both, raise `version`, and update the hash pinned in `verify-ads-create-rsa` and the app's `tests/pure/ad-copy-rules.test.ts`.
 
-- Never an ad a model wrote as proof: `rollback_json` marks each created ad with `copySource`.
-- No recorded competitor names (`clients.ads_competitor_terms` null): no AI wording.
-- Page text supplies words, never a claim. Numbers, prices, guarantees, superlatives, credentials, time promises, scope words and outcomes need a whole running line or confirmed service.
-- Healthcare: never written, never sent.
+- A written line is composed, never paraphrased: one whole running line, or whole services, whole places, the client's name and neutral phrases. Page text supplies no words.
+- A running line qualified by a later line of its ad, or by terms, is never quoted.
+- Where anything recorded limits an area or a service, no place, home or business is put beside a service.
+- Never an ad a model wrote as proof, for written or reused wording: `rollback_json` marks each created ad with `copySource`.
+- No recorded competitor names (null or empty): no AI wording.
+- Healthcare (every new ad, reused too): the flag, or health words in the name, company industry, services, ads or page text; no industry or service recorded also refuses.
 - Order: this repo first (the app writes nothing until `evidence.copy` exists), then the app.

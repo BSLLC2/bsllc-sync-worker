@@ -14,7 +14,7 @@ export const NOW = new Date("2026-12-22T12:00:00Z");
 export function facts(over: Partial<OpsFacts> = {}): OpsFacts {
   return {
     clientStatus: "active", healthcare: false, protectedPatterns: ["northgate"], brandPatterns: ["northgate"], competitorNames: ["kinetic"],
-    services: [{ name: "roof repair", note: null }, { name: "gutter cleaning", note: null }], seoTargets: [], leads: [], pausedByUs: [], applied: [], personSets: [],
+    services: [{ name: "roof repair", note: null }, { name: "gutter cleaning", note: null }], aiAdNames: [], seoTargets: [], leads: [], pausedByUs: [], applied: [], personSets: [],
     pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20" }],
     automation: false, now: NOW, ...over,
   };

@@ -85,13 +85,15 @@ export interface AdCopyRequest {
 export interface AdCopyRequests {
   paramsVersion: number;
   /** Account-wide facts, never ads a model wrote. */
+  /** Running lines that may be quoted alone, and those that may not. */
   adTexts: string[];
+  otherTexts: string[];
   services: string[];
   locations: string[];
   brandNames: string[];
   groups: {
     adGroupResourceName: string; adGroupName: string; keywords: string[]; finalUrl: string;
-    ownHeadlines: string[]; ownDescriptions: string[]; pageTexts: string[]; why: "thin" | "weak";
+    pageTexts: string[]; why: "thin" | "weak";
   }[];
 }
 

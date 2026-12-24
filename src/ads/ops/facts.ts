@@ -62,8 +62,11 @@ export async function gatherOpsFacts(
     return (rows as any[]).flatMap((r) => (JSON.parse(r.rollback_json) as any[])
       .filter((p) => p?.kind === "entity_status" && p.to === "PAUSED").map((p) => String(p.resourceName)));
   });
+  const industry = await orNull(async () => (await c.query(
+    `SELECT industry FROM companies WHERE client_id = $1 AND industry IS NOT NULL`, [args.clientId])).rows.map((r: any) => String(r.industry)));
   return {
     clientStatus: row?.status ?? null,
+    industry: industry ?? [],
     healthcare: typeof row?.healthcare === "boolean" ? row.healthcare : null,
     protectedPatterns: row ? Array.from(new Set([...(brand ?? []), ...list(row.ads_protected_terms)])) : null,
     brandPatterns: brand,

@@ -36,6 +36,8 @@ export interface OpsFacts {
   recordedCompetitors?: readonly string[] | null;
   locations?: readonly string[];
   brandNames?: readonly string[];
+  /** Recorded industry, from the client's company records. */
+  industry?: readonly string[];
   /** Ads a model wrote: never proof for the next one. Null = unread. */
   aiAdNames?: readonly string[] | null;
   /** Resource names this system paused and has not undone. */
