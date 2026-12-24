@@ -7,7 +7,8 @@
 import { enums } from "google-ads-api";
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
 import { validateAdCopy, type CopyFacts } from "./ad-copy.js";
-import { checkRn, emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult } from "./common.js";
+import { aiCopyRefusals, type GroundedFacts } from "./ad-copy-rules.js";
+import { checkRn, emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
 export const MAX_RSA_ITEMS = 3;
@@ -20,6 +21,8 @@ export interface RsaItem {
   descriptions: string[];
   finalUrl: string;
   reason: string;
+  /** Unset reads as "reused", the stricter wording rule. */
+  copySource?: "ai_written" | "reused";
 }
 
 const isRsa = (t: unknown) => t === "RESPONSIVE_SEARCH_AD" || String(t) === "15";
@@ -47,6 +50,20 @@ export function pageRefusal(url: string, pages: readonly { url: string; ok: bool
   const good = pages.some((p) => p.ok && pageKey(p.url) === pageKey(url)
     && (now.getTime() - Date.parse(`${p.readAt}T00:00:00Z`)) / 86_400_000 <= PAGE_MAX_AGE_DAYS);
   return good ? null : `the landing page has not been read as working in the last ${PAGE_MAX_AGE_DAYS} days`;
+}
+
+/** How old a page read may be is checked above; this is what a read page says. */
+export const pageTextsFor = (url: string, pages: OpsFacts["pages"]) =>
+  Array.from(new Set((pages ?? []).filter((p) => p.ok && pageKey(p.url) === pageKey(url)).flatMap((p) => p.texts ?? [])));
+
+/** What AI-written wording is judged on. An ad a model wrote proves nothing. */
+export function groundedFacts(facts: OpsFacts, ads: readonly LiveAd[], finalUrl: string): GroundedFacts {
+  const own = facts.aiAdNames;
+  return {
+    healthcare: facts.healthcare, adTexts: own == null ? [] : runningTexts(ads.filter((a) => !own.includes(a.resourceName))),
+    services: (facts.services ?? []).map((s) => s.name), locations: facts.locations ?? [], brandNames: facts.brandNames ?? [],
+    pageTexts: pageTextsFor(finalUrl, facts.pages), competitorNames: facts.recordedCompetitors ?? null,
+  };
 }
 
 /** Every ad on the account that is not removed. */
@@ -88,7 +105,9 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     const group = checkRn(i.adGroupResourceName, ctx.customerId, "adGroups");
     if (seen.has(group)) refuse("one new ad per ad group.");
     seen.add(group);
-    const problems = validateAdCopy(i, copyFacts);
+    const ai = i.copySource === "ai_written";
+    if (ai && !["launch", "active"].includes(String(facts.clientStatus))) refuse("this client is paused or not live, so no written ad is added.");
+    const problems = ai ? aiCopyRefusals(i, groundedFacts(facts, ads, i.finalUrl)) : validateAdCopy(i, copyFacts);
     if (problems.length) refuse(`the copy is not supported: ${problems.slice(0, 3).join("; ")}.`);
     const g = await ctx.customer.query(`
       SELECT ad_group.resource_name, ad_group.status, campaign.status
@@ -121,7 +140,7 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
   const names: string[] = (res?.results ?? []).map((r: any) => r.resource_name).filter(Boolean);
   if (names.length) {
     out.priorValues = [{ kind: "ads_created", resourceNames: names,
-      created: list.map((i) => ({ headlines: i.headlines, descriptions: i.descriptions, finalUrl: i.finalUrl })) }];
+      created: list.map((i) => ({ headlines: i.headlines, descriptions: i.descriptions, finalUrl: i.finalUrl, copySource: i.copySource ?? "reused" })) }];
     out.rollback = names.map((n) => `new ad: pause ${n}`);
     out.results = [{ op: "createRsa", detail: res }];
     const after = await readAds(ctx.customer).catch(() => [] as LiveAd[]);

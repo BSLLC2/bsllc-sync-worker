@@ -31,7 +31,13 @@ export interface OpsFacts {
   /** When a person last edited a bid or target, from the stored history. */
   personSets: readonly PersonSet[];
   /** Fetched pages and whether each answered. Null = unread. */
-  pages: readonly { url: string; ok: boolean; readAt: string }[] | null;
+  pages: readonly { url: string; ok: boolean; readAt: string; texts?: readonly string[] }[] | null;
+  /** For AI-written ads. Competitor names are null where none is recorded. */
+  recordedCompetitors?: readonly string[] | null;
+  locations?: readonly string[];
+  brandNames?: readonly string[];
+  /** Ads a model wrote: never proof for the next one. Null = unread. */
+  aiAdNames?: readonly string[] | null;
   /** Resource names this system paused and has not undone. */
   pausedByUs: readonly string[] | null;
   /** True where no person pressed Approve. */

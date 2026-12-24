@@ -1,6 +1,10 @@
 /** OP createRsa and the copy validator: apply, read back, undo, every refusal. Fake account.   npm run verify-ads-create-rsa */
 import { applyChangeSet, rollbackChangeSet } from "./apply-ads-changes.js";
-import { validateAdCopy, unsupported, factsWriter, type CopyFacts } from "./ads/ops/ad-copy.js";
+import { validateAdCopy, unsupported, factsWriter, HEADLINES, type CopyFacts } from "./ads/ops/ad-copy.js";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { aiCopyRefusals, lineRefusal, pickCopy, AD_COPY_PARAMS } from "./ads/ops/ad-copy-rules.js";
+import { BAD, GOOD, THEME, facts as grounded } from "./verify-ad-copy-fixtures.js";
 import { CID, rn, facts, fakeCustomer, ok, refused, finish, type Fake } from "./verify-ads-ops-fake.js";
 import type { OpsFacts } from "./ads/ops/common.js";
 
@@ -17,6 +21,53 @@ const account = (ads: any[] = [ad("1")]) => fakeCustomer({ ad_group: [{ ad_group
 const item = (over: Record<string, unknown> = {}) => ({ adGroupResourceName: AG, headlines: ["Roof Repair", "Gutter Cleaning", "Serving Austin Homes"], descriptions: ["Roof repair for Austin homes. Call today.", "Gutter cleaning. Request a quote."], finalUrl: URL_, reason: "test", ...over });
 const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true) =>
   applyChangeSet(f.customer, CID, { client: "t", createRsa: body as any }, { apply, onLog: () => {}, facts: facts(over) });
+
+/** The app's tests pin the same hash: change both copies and both pins together. */
+const RULES_SHA = "46230dedd45239cf8af9fbe98b1f86bff81e8fcb007888d5a4b57554c7a72d8e";
+
+async function written_by_ai() {
+  const sha = createHash("sha256").update(readFileSync(new URL("./ads/ops/ad-copy-rules.ts", import.meta.url))).digest("hex");
+  ok("the rules file is the one the app has", sha === RULES_SHA, sha);
+  ok("the parameters are the agreed ones", AD_COPY_PARAMS.headlines.join() === "8,15" && AD_COPY_PARAMS.descriptions.join() === "3,4" && HEADLINES.join() === "3,15");
+  for (const b of BAD) {
+    const why = lineRefusal(b.line, b.kind, grounded());
+    ok(`AI line refused: ${b.line}`, why != null && b.because.test(why), why ?? "accepted");
+  }
+  const picked = pickCopy(GOOD, THEME, grounded()).copy!;
+  ok("a grounded draft makes an ad", !!picked && aiCopyRefusals(picked, grounded(), THEME).length === 0);
+
+  const G = "customers/" + CID;
+  const live = (id: string, lines: string[]) => ({ ad_group: { resource_name: AG }, ad_group_ad: { resource_name: rn("adGroupAds", `55~${id}`), status: 2, policy_summary: { approval_status: 4 },
+    ad: { type: 15, final_urls: [URL_], responsive_search_ad: { headlines: lines.map((text) => ({ text })), descriptions: [] } } } });
+  const g = grounded();
+  const acct = (extra: any[] = []) => account([live("1", [...g.adTexts]), ...extra]);
+  const over: Partial<OpsFacts> = {
+    services: g.services.map((name) => ({ name, note: null })), recordedCompetitors: g.competitorNames, locations: g.locations, brandNames: g.brandNames,
+    aiAdNames: [], pages: [{ url: URL_, ok: true, readAt: "2026-12-20", texts: g.pageTexts }],
+  };
+  const ai = { adGroupResourceName: AG, ...picked, finalUrl: URL_, reason: "test", copySource: "ai_written" };
+  ok("it names this account", G.endsWith(CID));
+  let f = acct();
+  const out = await run(f, [ai], over);
+  ok("an AI-written ad is added and marked as such", f.tables.ad_group_ad!.length === 2 && JSON.stringify(out.priorValues).includes('"copySource":"ai_written"'));
+  await refused("the same wording without the AI mark is held to the reuse rule", acct(), () => run(acct(), [{ ...ai, copySource: "reused" }], over), /not supported/);
+  for (const [name, change, why] of [
+    ["a service since removed", { services: [{ name: "roof repair", note: null }] }, /not supported/],
+    ["competitors no longer recorded", { recordedCompetitors: null }, /no competitor names/],
+    ["a competitor since recorded", { recordedCompetitors: ["northgate"] }, /competitor/],
+    ["the page's words gone", { pages: [{ url: URL_, ok: true, readAt: "2026-12-20", texts: [] }] }, /not supported/],
+    ["the list of our own ads unread", { aiAdNames: null }, /not supported/],
+    ["a paused client", { clientStatus: "paused" }, /paused/],
+    ["healthcare", { healthcare: true }, /LegitScript/],
+  ] as const) {
+    f = acct();
+    await refused(`AI copy at apply: ${name}`, f, () => run(f, [ai], { ...over, ...(change as Partial<OpsFacts>) }), why);
+  }
+  const gone = account([live("1", ["Northgate Roofing"])]);
+  await refused("the running ads it was built from are gone", gone, () => run(gone, [ai], over), /not supported/);
+  const only = account([live("1", ["Northgate Roofing"]), live("9", [...g.adTexts])]);
+  await refused("an ad a model wrote proves nothing for the next", only, () => run(only, [ai], { ...over, aiAdNames: [rn("adGroupAds", "55~9")] }), /not supported/);
+}
 
 async function main() {
   let f = account();
@@ -78,6 +129,7 @@ async function main() {
   ok("the no-model writer only adds a matching service", written?.headlines[0] === "Gutter Cleaning" && written.headlines.length === 4
     && validateAdCopy(written, { ...cf, services: ["gutter cleaning"] }).length === 0);
   ok("and writes nothing when it has nothing new", (await factsWriter.write({ adGroupName: "Boilers", ownHeadlines: HEAD, ownDescriptions: DESC, services: ["gutter cleaning"] })) === null);
+  await written_by_ai();
   finish("ad copy");
 }
 main().catch((e) => { console.error(e); process.exit(1); });

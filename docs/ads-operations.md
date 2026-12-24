@@ -10,7 +10,7 @@ Common to every op below: the client's records are required (the hand-run CLI re
 | `entityStatus` | `entity_status` | `entity: keyword\|ad\|adGroup, resourceName, action: pause\|enable, fromStatus, label, reason` | `entity_status`: exact prior status | `dead_keyword` (pause) |
 | `addKeywords` | `add_keyword` | `campaignId, term, source: search_term\|keyword_gap\|search_console, adGroupResourceName?, dataDate?, reason` | `keywords_added`: removes the recorded criteria only | `converting_search_term`, `keyword_gap` |
 | `phraseNegatives` | `phrase_negative` | `campaignId, phrase, reason` | `negatives_added` | `phrase_negative_term` (new) |
-| `createRsa` | `create_rsa` | `adGroupResourceName, headlines[], descriptions[], finalUrl, reason` | `ads_created`: pauses the ad | `thin_ad_group`, `weak_ad_strength` |
+| `createRsa` | `create_rsa` | `adGroupResourceName, headlines[], descriptions[], finalUrl, reason, copySource: reused\|ai_written` | `ads_created`: pauses the ad | `thin_ad_group`, `weak_ad_strength` |
 | `bidTargets` | `bid_target` | `campaignResourceName, campaignName, field: targetCpaMicros\|targetRoas, from, to, reason, loosenPermission?` | `bid_target`: prior figure | `cpa_above_target` (tighten 10%) |
 
 Undo leaves alone (and reports as manual) a bid, status or target that changed after we set it.
@@ -36,11 +36,22 @@ Only applied, verifying, won and lost findings count as already raised; one with
 - entityStatus: keyword pause refuses any lifetime conversion or tied lead; ad pause refuses the last enabled, approved ad; ad group pause refuses conversions or leads; only ad groups are enabled, and only where we recorded the pause AND change history shows the last status change was that API pause. So a pause older than 29 days is never reversed automatically.
 - addKeywords: exact, no bid, no budget; max 5 per account per run; protected, brand and competitor terms refused; must be a confirmed service or on `seo_targets`; no existing keyword; no negative on the campaign, ad group, shared list or account. `search_term` needs 2 conversions in 90 days. The other two need data under 30 days old, no live phrase or broad keyword already covering it, and one clearly fitting ad group.
 - phraseNegatives: refused where the phrase would block a search converted in 365 days, a lead-tied search (90 days), any keyword, the brand, a protected term, a confirmed service, or a competitor campaign's target. A single word needs 4 letters.
-- createRsa: see `src/ads/ops/ad-copy.ts`. 3-15 headlines of 30, 2-4 descriptions of 90, under 3 enabled RSAs in the group, final URL already used there and read as working by the page reader in the last 35 days; a group with pinned lines is refused. Healthcare always refused.
+- createRsa: see `src/ads/ops/ad-copy.ts`. Reused wording: 3-15 headlines of 30, 2-4 descriptions of 90. AI-written: 8-15 and 3-4 (`ad-copy-rules.ts`). Both: under 3 enabled RSAs in the group, final URL already used there and read as working by the page reader in the last 35 days; a group with pinned lines is refused. Healthcare always refused.
 - bidTargets: existing target on the campaign's own (not shared) strategy; any state but ENABLED or LIMITED (learning, multiple, misconfigured, unknown, unread) refuses; 20% or more looser needs the marker.
 
 ## Not built
 No finding proposes pausing an ad or pausing/enabling an ad group (the op accepts them). No Meta or Microsoft. `fittingAdGroup` restates the app's `chooseAdGroup`; it is not mirrored, so the two can drift.
 
-## A model writer for ad copy (not wired)
-`AdCopyWriter.write` in `ad-copy.ts`; today `factsWriter` recombines the ad group's running lines with a matching service. A model writer needs: secret `ANTHROPIC_API_KEY` on the findings job, host `api.anthropic.com`, and would send the ad group name, its running headlines and descriptions and the confirmed service names. No search terms, leads or patient data. It is a new third-party call, so it needs the owner's sign-off. Its output goes through the same validator, which only passes wording already in the facts, so a model adds little unless that rule is relaxed for a person-approved path.
+## AI-written ad wording (owner, 2026-12-24)
+The model call is in the app (`server/ads-copy-writer.ts`); this repo has no model key.
+1. The findings run puts `evidence.copy` on each `thin_ad_group` and `weak_ad_strength` finding: per ad group its name, keywords, running lines, final URL and the page's stored title and headings; account-wide the approved running lines, confirmed services, `clients.seo_location` and the client's names.
+2. Before deciding (11:30 UTC and Run now), the app writes lines, drops what the rules refuse, has a second call check the rest, and puts them on the payload as `copySource: "ai_written"`. A failed call leaves the reused wording. One answer per ad group per facts version.
+3. `createRsa` judges an `ai_written` item again with `aiCopyRefusals` on live facts.
+
+`src/ads/ops/ad-copy-rules.ts` is byte for byte the app's `shared/ad-copy-rules.ts`: parameters and checks. Change both, raise `version`, and update the hash pinned in `verify-ads-create-rsa` and the app's `tests/pure/ad-copy-rules.test.ts`.
+
+- Never an ad a model wrote as proof: `rollback_json` marks each created ad with `copySource`.
+- No recorded competitor names (`clients.ads_competitor_terms` null): no AI wording.
+- Page text supplies words, never a claim. Numbers, prices, guarantees, superlatives, credentials, time promises, scope words and outcomes need a whole running line or confirmed service.
+- Healthcare: never written, never sent.
+- Order: this repo first (the app writes nothing until `evidence.copy` exists), then the app.

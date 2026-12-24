@@ -374,10 +374,10 @@ function adCopy(r: AcceptanceRows, go: number): Verdict {
     return ["not_yet", health ? "No new ad applied. Healthcare ad wording is written by a person." : "No new ad applied since go-live."];
   }
   if (applied.every((f) => readBack(r, f.id) === "mismatched")) return ["fail", `${applied.length} new ad finding(s) applied, none confirmed by the read-back.`];
-  const sources = applied.map((f) => {
+  const sources = applied.flatMap((f) => {
     const p = payloadOf(f);
-    const s = Array.isArray(p?.body) ? (p!.body as any[]).map((i) => i?.copySource).filter(Boolean) : [];
-    return s.length ? String(s[0]) : "not recorded";
+    const items = Array.isArray(p?.body) ? (p!.body as any[]) : [];
+    return items.length ? items.map((i) => (typeof i?.copySource === "string" ? i.copySource : "not recorded")) : ["not recorded"];
   });
   return ["pass", `${applied.length} new ad finding(s) applied. Reused or newly written: ${count(sources)}.`];
 }

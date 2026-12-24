@@ -65,6 +65,21 @@ async function main() {
   a = args({ findings: [finding({ findingType: "thin_ad_group", entityId: "x" })], healthcare: true });
   await detectOps(a);
   ok("healthcare gets no ad copy", a.findings[0]!.changePayload === null && /written by a person/.test(notes(a.findings[0]!)));
+  // A thin ad group leaves the app's writer what it needs, and never a model-written line as proof.
+  const rsa = (id: string, line: string) => ({ ad_group: { resource_name: AG }, ad_group_ad: { resource_name: rn("adGroupAds", `55~${id}`), status: 2, policy_summary: { approval_status: 4 },
+    ad: { type: 15, final_urls: ["https://example.com/roof"], responsive_search_ad: { headlines: [{ text: line }], descriptions: [] } } } });
+  const thin = () => {
+    const x = args({ findings: [finding({ findingType: "thin_ad_group", entityId: "x" })] });
+    x.customer = fakeCustomer({ ad_group_ad: [rsa("1", "Roof Repair Experts"), rsa("2", "Written Last Month")] }).customer;
+    x.input.ads = [{ adGroupId: "55", adGroupName: "Roof Repair", adStrength: "GOOD" }] as any;
+    x.facts = facts({ aiAdNames: [rn("adGroupAds", "55~2")], locations: ["Austin, TX"] });
+    return x;
+  };
+  a = thin();
+  await detectOps(a);
+  const copy = (a.findings[0]!.evidence as any).copy;
+  ok("a thin ad group asks for wording with its facts", copy?.groups.length === 1 && copy.groups[0].finalUrl === "https://example.com/roof" && copy.groups[0].keywords.join() === "roof repair" && copy.locations.join() === "Austin, TX");
+  ok("an ad a model wrote is not offered as a fact", copy.adTexts.join() === "Roof Repair Experts");
   const dark = await detectOps(args({ findings: [], organic: null }));
   ok("a failed Search Console read keeps keyword gap rows from being closed", dark.unreadTypes.has("keyword_gap"));
   ok("a read that worked holds nothing back", !(await detectOps(args({ findings: [] }))).unreadTypes.has("keyword_gap"));

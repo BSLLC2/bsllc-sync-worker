@@ -1,7 +1,10 @@
 /**
- * Automatic ad copy: what may be said, and who writes it. PURE. No model call.
+ * Automatic ad copy: what may be said. PURE. No model call here.
  *
- * A line is accepted only where every part of it is supported by a confirmed
+ * Two sorts of wording, marked `copySource` on the payload: "ai_written" (the
+ * app's writer; rules in ad-copy-rules.ts) and "reused" (below).
+ *
+ * A reused line is accepted only where every part of it is supported by a confirmed
  * fact: an ad already running in the account, or a confirmed service. A part is
  * a stock call to action, or words that appear together, in that order, in one
  * fact. A part carrying a number, a price, a guarantee, a superlative or an
@@ -9,6 +12,9 @@
  * Healthcare copy is never automatic (LegitScript): it goes to a person.
  */
 import { matchesRecordedName } from "../competitor-names.js";
+import { AD_COPY_PARAMS, NEEDS_WHOLE, NEGATION, STOCK_CTAS } from "./ad-copy-rules.js";
+
+export { STOCK_CTAS };
 
 export interface AdCopy { headlines: string[]; descriptions: string[] }
 export interface CopyFacts {
@@ -19,19 +25,10 @@ export interface CopyFacts {
   competitorNames: readonly string[] | null;
 }
 
-export const HEADLINE_MAX = 30;
-export const DESCRIPTION_MAX = 90;
-export const HEADLINES: readonly [number, number] = [3, 15];
-export const DESCRIPTIONS: readonly [number, number] = [2, 4];
-
-/** Says nothing that could be untrue of a business that advertises. */
-export const STOCK_CTAS = new Set([
-  "call today", "call now", "call us today", "contact us", "contact us today", "get in touch", "get in touch today",
-  "learn more", "find out more", "request a quote", "get a quote",
-]);
-
-const NEEDS_WHOLE = /[0-9$%£€]|\b(best|top|number one|leading|fastest|cheapest|lowest|most|only|first|premier|guarantee[ds]?|guaranteed|warranty|risk|free|always|never|proven|certified|licensed|insured|accredited|award|cure[ds]?|heal\w*|treat\w*|recover\w*|relief|safe|safely|pain|results?|success\w*|save[sd]?|savings?|win|wins|trusted|approved|same day|24)\b/i;
-const NEGATION = /\b(no|not|never|without|cannot)\b|n't\b/i;
+export const HEADLINE_MAX = AD_COPY_PARAMS.headlineMax;
+export const DESCRIPTION_MAX = AD_COPY_PARAMS.descriptionMax;
+export const HEADLINES = AD_COPY_PARAMS.reused.headlines;
+export const DESCRIPTIONS = AD_COPY_PARAMS.reused.descriptions;
 
 const words = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}$%£€']+/gu, " ").trim()} `;
 
@@ -83,8 +80,23 @@ export interface AdCopyRequest {
   services: readonly string[];
 }
 
-/** Whatever writes copy. Its output is always put through `validateAdCopy`.
- *  A model writer would implement this; none is wired (docs/ads-operations.md). */
+/** Stored on a new-ad finding as `evidence.copy`, for the app's writer (server/ads-copy-writer.ts).
+ *  The app writes; `createRsa` checks again against live facts, so nothing here is trusted later. */
+export interface AdCopyRequests {
+  paramsVersion: number;
+  /** Account-wide facts, never ads a model wrote. */
+  adTexts: string[];
+  services: string[];
+  locations: string[];
+  brandNames: string[];
+  groups: {
+    adGroupResourceName: string; adGroupName: string; keywords: string[]; finalUrl: string;
+    ownHeadlines: string[]; ownDescriptions: string[]; pageTexts: string[]; why: "thin" | "weak";
+  }[];
+}
+
+/** Whatever reuses copy. Its output is always put through `validateAdCopy`. A
+ *  model writes in the app instead (docs/ads-operations.md). */
 export interface AdCopyWriter { write(req: AdCopyRequest): Promise<AdCopy | null> }
 
 /** No model: the ad group's own lines plus the services its name carries. Null

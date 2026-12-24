@@ -19,8 +19,9 @@ import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, oneWordRefusal, termRefusal, t
 import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
-import { factsWriter, validateAdCopy, type AdCopyWriter } from "./ad-copy.js";
-import { pageRefusal, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
+import { factsWriter, validateAdCopy, type AdCopyRequests, type AdCopyWriter } from "./ad-copy.js";
+import { AD_COPY_PARAMS } from "./ad-copy-rules.js";
+import { pageRefusal, pageTextsFor, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
 import type { OpsFacts } from "./common.js";
 
@@ -227,10 +228,14 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
   const writer = a.writer ?? factsWriter;
   const ads = await readAds(a.customer);
   const services = (a.facts.services ?? []).map((s) => s.name);
+  // An unread list of the ads a model wrote means none can be told apart, so nothing is asked of it.
+  const ours = a.facts.aiAdNames;
+  const provable = ours == null ? [] : Array.from(new Set(runningTexts(ads.filter((x) => !ours.includes(x.resourceName)))));
   const done = new Set<string>();
   for (const f of rows) {
     const thin = f.findingType === "thin_ad_group";
     const list: RsaItem[] = [];
+    const asked: AdCopyRequests["groups"] = [];
     for (const row of a.input.ads) {
       if (list.length >= MAX_RSA_ITEMS) break;
       if (!thin && !["POOR", "AVERAGE"].includes(String(row.adStrength ?? "").toUpperCase())) continue;
@@ -243,11 +248,22 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
       if (own.filter((x) => x.rsa && x.status === "ENABLED").length >= MAX_RSAS_PER_GROUP) continue;
       const running = own.filter((x) => x.status === "ENABLED" && x.approved);
       const finalUrl = running[0]?.finalUrls[0];
-      const copy = finalUrl && await writer.write({ adGroupName: row.adGroupName, services,
-        ownHeadlines: running.flatMap((x) => x.headlines), ownDescriptions: running.flatMap((x) => x.descriptions) });
-      if (!finalUrl || !copy || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
+      if (!finalUrl || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
+      const ownHeadlines = running.flatMap((x) => x.headlines);
+      const ownDescriptions = running.flatMap((x) => x.descriptions);
+      if (ours != null) {
+        asked.push({ adGroupResourceName: group, adGroupName: row.adGroupName, finalUrl, ownHeadlines, ownDescriptions,
+          pageTexts: pageTextsFor(finalUrl, a.facts.pages).slice(0, 40), why: thin ? "thin" : "weak",
+          keywords: Array.from(new Set((a.input.existingKeywords ?? []).filter((k) => k.criterionResourceName?.includes(`/adGroupCriteria/${row.adGroupId}~`)).map((k) => k.text))).slice(0, 30) });
+      }
+      const copy = await writer.write({ adGroupName: row.adGroupName, services, ownHeadlines, ownDescriptions });
+      if (!copy) continue;
       if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: runningTexts(ads), services, competitorNames: a.facts.competitorNames }).length) continue;
-      list.push({ adGroupResourceName: group, ...copy, finalUrl, reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
+      list.push({ adGroupResourceName: group, ...copy, finalUrl, copySource: "reused", reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
+    }
+    if (asked.length) {
+      f.evidence = { ...f.evidence, copy: { paramsVersion: AD_COPY_PARAMS.version, adTexts: provable.slice(0, 200), services,
+        locations: [...(a.facts.locations ?? [])], brandNames: [...(a.facts.brandNames ?? [])], groups: asked } };
     }
     if (list.length) {
       attach(f, "create_rsa", "createRsa", list, `Add one responsive search ad to ${list.length} ad group(s), alongside what runs.`,

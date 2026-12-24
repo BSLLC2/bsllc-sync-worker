@@ -1533,6 +1533,8 @@ export interface DerivedFinding {
      * search listed there would be counted as one. Absent where nothing was held.
      */
     notes?: string[];
+    /** New-ad rows: what the app's writer needs (ops/ad-copy.ts AdCopyRequests). */
+    copy?: import("./ops/ad-copy.js").AdCopyRequests;
     /**
      * The campaign's daily budget, by id, on a row whose subject is a campaign
      * that has one. Beside the metrics rather than in them on purpose: the
