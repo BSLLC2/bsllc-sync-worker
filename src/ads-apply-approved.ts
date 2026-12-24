@@ -12,7 +12,7 @@ import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
 import { isAutomationApproval } from "./ads/autonomy/recheck.js";
 import { gatherOpsFacts } from "./ads/ops/facts.js";
-import { settleRollback, UNDO_NEEDS_PERSON } from "./ads/ops/rollback-settle.js";
+import { OPEN_ROLLBACKS_SQL, settleRollback, UNDO_NEEDS_PERSON } from "./ads/ops/rollback-settle.js";
 import { matchedWindows } from "./ads/matched-windows.js";
 import { readApplyBaseline } from "./ads/apply-baseline.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
@@ -102,20 +102,7 @@ async function main() {
     // A person asking to undo something is more urgent than a person asking to
     // do something new, and doing rollbacks first means a bad apply from this
     // same run can be reversed on the next one without queueing behind it.
-    const { rows: rollbacks } = await c.query<Pending>(
-      `SELECT f.id, f.client_id, f.platform, f.account_id, f.entity_type, f.entity_id, f.title,
-              f.change_payload_json, f.rollback_json, f.approved_by
-         FROM ads_findings f
-        WHERE f.status IN ('applied','verifying','won','lost')
-          AND f.rollback_json IS NOT NULL
-          AND EXISTS (
-            SELECT 1 FROM ads_finding_events e
-             WHERE e.finding_id = f.id AND e.action = 'rollback_requested'
-               AND e.at > COALESCE((SELECT max(e2.at) FROM ads_finding_events e2
-                                     WHERE e2.finding_id = f.id AND (e2.action = 'rolled_back'
-                                       OR (e2.action = 'apply_failed' AND starts_with(e2.note, $1))), 'epoch'::timestamptz))`,
-      [UNDO_NEEDS_PERSON],
-    );
+    const { rows: rollbacks } = await c.query<Pending>(OPEN_ROLLBACKS_SQL, [UNDO_NEEDS_PERSON]);
     for (const r of rollbacks) {
       const adapter = adapterFor(r.platform);
       const accountId = r.platform === "google_ads" ? digitsOnly(r.account_id) : r.account_id;

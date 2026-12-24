@@ -38,9 +38,10 @@ export async function readCommercialLevels(
   const leadSql = `SELECT count(*)::text AS n FROM web_inquiries
                     WHERE client_slug = $1 AND submitted_at >= $2::date AND submitted_at < ($3::date + 1)
                       AND ${COUNTED_LEAD_SQL}`;
+  // won_on is text, 'YYYY-MM-DD': compared as text, because text >= date is an error in Postgres.
   const wonSql = `SELECT count(*)::text AS n FROM lead_attributions
                    WHERE client_id = $1 AND stage = 'won' AND NOT is_sample
-                     AND won_on >= $2::date AND won_on <= $3::date`;
+                     AND left(won_on, 10) BETWEEN $2 AND $3`;
   const leadsB = await count(leadSql, [slug, w.beforeStart, w.beforeEnd]);
   const leadsA = await count(leadSql, [slug, w.afterStart, w.afterEnd]);
   const wonB = await count(wonSql, [clientId, w.beforeStart, w.beforeEnd]);
