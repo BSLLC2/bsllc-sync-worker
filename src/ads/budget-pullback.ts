@@ -8,7 +8,11 @@ import type { DerivedFinding } from "./rules.js";
 
 export const PULLBACK_KIND = "budget_pullback";
 export const PULLBACK_TYPE = "budget_return";
+export const RESTORE_KIND = "budget_restore";
 export const FLOOR_SHARE = 0.5;
+/** The apply step's own step limits (apply-ads-changes.ts), which a restore stays inside and finishes over several days. */
+const STEP_MICROS = 100_000_000;
+const STEP_FACTOR = 2;
 export const MIN_OVERRUN_SHARE = 0.02;
 export const MIN_CHANGE_MICROS = 1_000_000;
 export const PERSON_DAYS = 7;
@@ -36,6 +40,22 @@ export interface PullbackInput {
   firstCutPrior: Record<string, number> | null;
   /** Budgets a person changed in the last PERSON_DAYS. */
   personChanged: string[] | null;
+  /** Budget resource name -> last month's cut. null = could not be read; absent = none. */
+  lastMonthCuts?: Record<string, CutRecord> | null;
+}
+
+/** A budget the system lowered last month. */
+export interface CutRecord {
+  /** Before the first cut. */
+  priorMicros: number;
+  /** What the system last wrote; anything else live means somebody else moved it. */
+  lastWrittenMicros: number;
+  /** Real spend a day before the cut. */
+  preCutAvgMicros: number | null;
+  /** A restore has reached its target. */
+  restored: boolean;
+  /** A person changed it since the first cut. */
+  personSince: boolean;
 }
 
 export interface Projection {
@@ -117,13 +137,139 @@ function ranked(budgets: readonly PullbackBudget[], days: readonly SpendDay[], t
 const stop = (state: PullbackPlan["state"], why: string, projection: Projection | null = null): PullbackPlan =>
   ({ state, why, projection, items: [], remainingOverCents: null, skipped: [] });
 
-export function planPullback(x: PullbackInput): PullbackPlan {
+/** Last month's cut where nothing has happened to the budget since. */
+const carried = (x: PullbackInput, b: PullbackBudget): CutRecord | null => {
+  const c = x.lastMonthCuts?.[b.budgetResourceName];
+  return c && !c.restored && !c.personSince && Math.abs(b.dailyMicros - c.lastWrittenMicros) <= CENT ? c : null;
+};
+
+export interface RestoreItem {
+  accountId: string;
+  budgetResourceName: string;
+  campaigns: { id: string; name: string }[];
+  priorBudgetMicros: number;
+  preCutAvgMicros: number;
+  fromDailyMicros: number;
+  toDailyMicros: number;
+  /** Where this restore ends; `toDailyMicros` is one step toward it. */
+  targetMicros: number;
+  final: boolean;
+}
+export interface RestorePlan { why: string; items: RestoreItem[]; left: { budgetResourceName: string; why: string }[]; monthToDateCents: number | null }
+
+/** R215: in a new month, what the system lowered last month goes back, as far as the approved month allows. */
+export function planRestore(x: PullbackInput): RestorePlan {
+  const none = (why: string, left: RestorePlan["left"] = []): RestorePlan => ({ why, items: [], left, monthToDateCents: null });
+  if (x.lastMonthCuts === null) return none("Could not read last month's cuts.");
+  const cuts = x.lastMonthCuts ?? {};
+  const open = Object.keys(cuts).filter((rn) => !cuts[rn]!.restored && !(rn in (x.firstCutPrior ?? {})));
+  if (!open.length) return none("Nothing from last month is waiting to be restored.");
+  const all = (why: string) => none(why, open.map((budgetResourceName) => ({ budgetResourceName, why })));
+  if (x.approvedCents === undefined) return all("Could not read the approved budget.");
+  if (x.approvedCents === null || !(x.approvedCents > 0)) return all("No approved monthly ad budget is recorded.");
+  if (!x.days || !x.avgDaily || !x.budgets || !x.firstCutPrior) return all("Could not read this month's spend and budgets in full.");
+  const left: RestorePlan["left"] = [];
+  const eligible: (PullbackBudget & { cut: CutRecord })[] = [];
+  for (const rn of open) {
+    const cut = cuts[rn]!, b = x.budgets.find((y) => y.budgetResourceName === rn);
+    const skip = (why: string) => left.push({ budgetResourceName: rn, why });
+    if (!b) skip("No running campaign uses this budget.");
+    else if (cut.personSince || Math.abs(b.dailyMicros - cut.lastWrittenMicros) > CENT) skip("A person changed this budget since it was lowered.");
+    else if (cut.preCutAvgMicros == null) skip("What it spent before the cut is not recorded.");
+    else if (cut.priorMicros - b.dailyMicros < MIN_CHANGE_MICROS) skip("It is already back.");
+    else eligible.push({ ...b, cut });
+  }
+  if (!eligible.length) return none("Nothing to restore.", left);
+
+  const p = project({ today: x.today, approvedCents: x.approvedCents, days: x.days, budgets: x.budgets, avgDaily: x.avgDaily });
+  const at = (b: PullbackBudget & { cut: CutRecord }, f: number) => b.dailyMicros + f * (b.cut.priorMicros - b.dailyMicros);
+  const projected = (f: number) => p.monthToDateCents + Math.round((sum(x.budgets!, (b) => {
+    const mine = eligible.find((e) => e.budgetResourceName === b.budgetResourceName);
+    const cut = cuts[b.budgetResourceName];
+    // A budget lowered last month is expected to spend what it did before the cut, never more than its budget.
+    if (cut?.preCutAvgMicros != null) return Math.min(mine ? at(mine, f) : b.dailyMicros, cut.preCutAvgMicros);
+    return Math.min(b.dailyMicros, sum(b.campaigns, (c) => x.avgDaily![key(b.accountId, c.id)] ?? 0));
+  }) * p.daysLeft) / CENT);
+  let factor = 1;
+  if (projected(1) > x.approvedCents) {
+    let low = 0, high = 1;
+    for (let n = 0; n < 40; n++) { const mid = (low + high) / 2; if (projected(mid) <= x.approvedCents) low = mid; else high = mid; }
+    factor = low;
+  }
+  const items: RestoreItem[] = [];
+  for (const b of eligible) {
+    const targetMicros = Math.min(b.cut.priorMicros, Math.floor(at(b, factor) / CENT) * CENT);
+    const to = Math.min(targetMicros, b.dailyMicros + STEP_MICROS, b.dailyMicros * STEP_FACTOR);
+    if (to - b.dailyMicros < MIN_CHANGE_MICROS) { left.push({ budgetResourceName: b.budgetResourceName, why: "The approved month has no room to raise it." }); continue; }
+    items.push({
+      accountId: b.accountId, budgetResourceName: b.budgetResourceName, campaigns: b.campaigns, priorBudgetMicros: b.cut.priorMicros,
+      preCutAvgMicros: b.cut.preCutAvgMicros!, fromDailyMicros: b.dailyMicros, toDailyMicros: to, targetMicros, final: to >= targetMicros,
+    });
+  }
+  return { why: items.length ? "Restoring what was lowered last month." : "Nothing to restore.", items, left, monthToDateCents: p.monthToDateCents };
+}
+
+export function restoreFinding(plan: RestorePlan, i: RestoreItem, x: { today: string; approvedCents: number }): DerivedFinding {
+  const c = i.campaigns[0]!;
+  return {
+    entityType: "campaign", entityId: `${c.id}:restore:${x.today}`, entityName: c.name, campaignId: c.id,
+    findingType: PULLBACK_TYPE, severity: "medium", riskLevel: "low", applicability: "api",
+    title: `Put the daily budget on "${c.name}" back from ${usd(i.fromDailyMicros)} to ${usd(i.toDailyMicros)}`,
+    summary: `It was lowered to stay within last month's approved budget. A new month has started.`,
+    evidence: {
+      kind: RESTORE_KIND, operation: PULLBACK_TYPE, campaignId: c.id, campaignIds: i.campaigns.map((y) => y.id),
+      metrics: {
+        approvedCents: x.approvedCents, monthToDateCents: plan.monthToDateCents ?? 0, priorBudgetMicros: i.priorBudgetMicros,
+        preCutAvgMicros: i.preCutAvgMicros, targetMicros: i.targetMicros,
+      },
+      // The whole run's targets, so each restore is checked against them together.
+      restore: { today: x.today, targets: plan.items.map((y) => ({ campaignId: y.campaigns[0]!.id, toDailyMicros: y.toDailyMicros })), ...i },
+      windowStart: addDays(x.today, -AVERAGE_DAYS), windowEnd: addDays(x.today, -1),
+      lines: [
+        `Before last month's cut: ${usd(i.priorBudgetMicros)} a day, spending ${usd(i.preCutAvgMicros)}. Approved for this month: ${money(x.approvedCents)}.`,
+        ...(i.targetMicros < i.priorBudgetMicros - CENT ? [`It goes back only to ${usd(i.targetMicros)} a day, so the restored budgets fit the approved month.`] : []),
+        ...(i.final ? [] : [`It goes back in steps of no more than ${usd(STEP_MICROS)} a day.`]),
+      ],
+    },
+    estImpactCents: 0, impactUnit: "usd_month", impactAssumption: "No gain is claimed: this undoes the system's own cut.",
+    changePayload: {
+      op: "budgets", plainEnglish: `Set the daily budget on "${c.name}" to ${usd(i.toDailyMicros)}.`,
+      guard: "Never above the budget before the cut or past the approved month. Refused if the budget moved or a person changed it.",
+      body: [{ campaign: c.name, newDailyUsd: i.toDailyMicros / 1_000_000, fromDailyMicros: i.fromDailyMicros, reason: "Undoes last month's cut within the approved budget." }],
+    },
+    guardNote: "An undo of the system's own cut, not a raise on performance.",
+  };
+}
+
+export const isRestore = (evidenceJson: string | null | undefined): boolean => {
+  try { return JSON.parse(evidenceJson ?? "null")?.kind === RESTORE_KIND; } catch { return false; }
+};
+
+/** At apply, on a fresh read: the restore is worked out again from the recorded cuts, whatever the finding says. */
+export function restoreApplyRefusal(x: PullbackInput, body: unknown, evidenceJson: string | null | undefined): string | null {
+  const no = (why: string) => `${why} Nothing was changed.`;
+  let budget: string | undefined;
+  try { budget = JSON.parse(evidenceJson ?? "null")?.restore?.budgetResourceName; } catch { /* refused below */ }
+  const item = Array.isArray(body) && body.length === 1 ? (body[0] as { fromDailyMicros?: number; newDailyUsd?: number }) : null;
+  if (!budget || !item) return no("The record of this budget change could not be read.");
+  if (!x.personChanged || !x.lastMonthCuts) return no("Could not read the change history and last month's cuts.");
+  const plan = planRestore(x);
+  const now = plan.items.find((i) => i.budgetResourceName === budget);
+  if (!now) return no(plan.left.find((l) => l.budgetResourceName === budget)?.why ?? plan.why);
+  const to = Math.round(Number(item.newDailyUsd) * 1_000_000);
+  if (Math.abs(now.fromDailyMicros - Number(item.fromDailyMicros)) > CENT) return no("The budget is not what it was when this was worked out.");
+  if (x.personChanged.includes(budget)) return no("A person changed this budget in the last 7 days.");
+  return to > now.fromDailyMicros && to <= now.toDailyMicros + 5 * CENT ? null : no("This is more than the approved month now allows.");
+}
+
+export function planPullback(x: PullbackInput, restoring: readonly string[] = []): PullbackPlan {
   if (x.approvedCents === undefined) return stop("unread", "Could not read the approved budget.");
   if (x.approvedCents === null || !(x.approvedCents > 0)) return stop("no_budget", "No approved monthly ad budget is recorded.");
   if (!x.days || !x.avgDaily) return stop("unread", "Could not read this month's spend in full.");
   if (!x.budgets) return stop("unread", "Could not read the live budgets.");
   if (!x.firstCutPrior) return stop("unread", "Could not read the earlier cuts.");
   if (!x.personChanged) return stop("unread", "Could not read the change history.");
+  if (x.lastMonthCuts === null) return stop("unread", "Could not read last month's cuts.");
   const p = project({ today: x.today, approvedCents: x.approvedCents, days: x.days, budgets: x.budgets, avgDaily: x.avgDaily });
   const over = p.projectionCents - p.approvedCents;
   if (over <= 0) return stop("within", "The month projects within the approved budget.", p);
@@ -137,11 +283,13 @@ export function planPullback(x: PullbackInput): PullbackPlan {
   for (const b of ranked(x.budgets, x.days, x.today)) {
     if (need < CENT) break;
     const skip = (why: string) => skipped.push({ budgetResourceName: b.budgetResourceName, why });
+    if (restoring.includes(b.budgetResourceName)) { skip("It is being put back after last month's cut."); continue; }
     if (person.has(b.budgetResourceName)) { skip("A person changed this budget in the last 7 days."); continue; }
     const campaigns = b.campaigns.map((c) => ({ ...c, avgDailyMicros: Math.round(avg[key(b.accountId, c.id)] ?? 0) }));
     const spend = sum(campaigns, (c) => c.avgDailyMicros);
     const rate = Math.min(b.dailyMicros, spend);
-    const prior = x.firstCutPrior[b.budgetResourceName] ?? b.dailyMicros;
+    // A cut of last month that was never restored still sets the floor.
+    const prior = x.firstCutPrior[b.budgetResourceName] ?? carried(x, b)?.priorMicros ?? b.dailyMicros;
     const floor = Math.max(CENT, Math.ceil((prior * FLOOR_SHARE) / CENT) * CENT);
     if (rate <= floor) { skip("Lowering it to half would save nothing."); continue; }
     // Below what it really spends: a budget above that saves nothing.
@@ -213,7 +361,7 @@ export function pullbackApplyRefusal(x: PullbackInput, body: unknown, evidenceJs
   if (!live || Math.abs(live.dailyMicros - Number(item.fromDailyMicros)) > CENT) return no("The budget is not what it was when this was worked out.");
   if (x.personChanged.includes(budget)) return no("A person changed this budget in the last 7 days.");
   const to = Math.round(Number(item.newDailyUsd) * 1_000_000);
-  const floor = (x.firstCutPrior[budget] ?? live.dailyMicros) * FLOOR_SHARE;
+  const floor = (x.firstCutPrior[budget] ?? carried(x, live)?.priorMicros ?? live.dailyMicros) * FLOOR_SHARE;
   if (!(to > 0) || to < floor || to >= live.dailyMicros) return no("The new budget is not a reduction that stays at or above half of where it started.");
   const p = project({ today: x.today, approvedCents: x.approvedCents, days: x.days, budgets: x.budgets, avgDaily: x.avgDaily });
   return p.projectionCents > p.approvedCents ? null : no("The month no longer projects over the approved budget.");

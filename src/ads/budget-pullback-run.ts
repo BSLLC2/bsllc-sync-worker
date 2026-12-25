@@ -7,8 +7,8 @@ import { mappedAccounts, upsertFinding, supersedeFindings } from "./store.js";
 import { recentChanges, changesTo } from "./ops/common.js";
 import { readDailySpend } from "./budget-move.js";
 import {
-  PERSON_DAYS, PULLBACK_TYPE, RANK_DAYS, AVERAGE_DAYS, planPullback, pullbackEntityId, pullbackFinding,
-  type PullbackBudget, type PullbackInput, type SpendDay,
+  PERSON_DAYS, PULLBACK_TYPE, RANK_DAYS, AVERAGE_DAYS, planPullback, planRestore, pullbackFinding, restoreFinding,
+  type CutRecord, type PullbackBudget, type PullbackInput, type SpendDay,
 } from "./budget-pullback.js";
 
 const PLATFORM = "google_ads";
@@ -57,6 +57,7 @@ export async function readPullbackInput(
     return out;
   });
   const personChanged: string[] = [];
+  const personEdits: { budget: string; day: string }[] = [];
   let historyRead = true;
   const budgets = await orNull(async (): Promise<PullbackBudget[] | null> => {
     const out = new Map<string, PullbackBudget>();
@@ -77,24 +78,53 @@ export async function readPullbackInput(
       const since = addDays(today, -PERSON_DAYS);
       for (const b of out.values()) {
         if (b.accountId !== accountId) continue;
-        if (changesTo(events, b.budgetResourceName, "amount_micros").some((e) => e.actorKind !== "api" && e.changedAt.slice(0, 10) >= since)) personChanged.push(b.budgetResourceName);
+        const edits = changesTo(events, b.budgetResourceName, "amount_micros").filter((e) => e.actorKind !== "api");
+        for (const e of edits) personEdits.push({ budget: b.budgetResourceName, day: e.changedAt.slice(0, 10) });
+        if (edits.some((e) => e.changedAt.slice(0, 10) >= since)) personChanged.push(b.budgetResourceName);
       }
     }
     return Array.from(out.values());
   });
-  const firstCutPrior = await orNull(async () => {
-    const rows = (await c.query(`SELECT rollback_json FROM ads_findings WHERE client_id = $1 AND platform = $2 AND finding_type = $3
-        AND entity_id LIKE '%:pullback:%' AND rollback_json IS NOT NULL AND applied_at >= $4 ORDER BY applied_at`,
-      [args.clientId, PLATFORM, PULLBACK_TYPE, first])).rows;
-    const out: Record<string, number> = {};
+  const cuts = await orNull(async () => {
+    const lastFirst = `${addDays(first, -1).slice(0, 7)}-01`;
+    const rows = (await c.query(`SELECT entity_id, rollback_json, change_payload_json, evidence_json, applied_at FROM ads_findings
+        WHERE client_id = $1 AND platform = $2 AND finding_type = $3 AND (entity_id LIKE '%:pullback:%' OR entity_id LIKE '%:restore:%')
+          AND rollback_json IS NOT NULL AND applied_at >= $4 ORDER BY applied_at`,
+      [args.clientId, PLATFORM, PULLBACK_TYPE, lastFirst])).rows;
+    const thisMonth: Record<string, number> = {};
+    const last: Record<string, CutRecord & { since: string }> = {};
     for (const r of rows) {
+      const day = clientDay(new Date(r.applied_at));
+      const restore = String(r.entity_id).includes(":restore:");
+      const wrote = Math.round(Number(JSON.parse(r.change_payload_json).body[0].newDailyUsd) * 1_000_000);
+      const evidence = JSON.parse(r.evidence_json);
       for (const p of JSON.parse(r.rollback_json) as any[]) {
-        if (p?.kind === "budget") out[p.budgetResourceName] ??= Number(p.amountMicros);
+        if (p?.kind !== "budget") continue;
+        const rn = String(p.budgetResourceName);
+        if (restore) {
+          const cut = last[rn];
+          if (cut && day >= first) { cut.lastWrittenMicros = wrote; cut.restored = evidence?.restore?.final === true; }
+        } else if (day >= first) {
+          thisMonth[rn] ??= Number(p.amountMicros);
+        } else {
+          const avg = evidence?.pullback?.avgDailyMicros;
+          last[rn] ??= { priorMicros: Number(p.amountMicros), lastWrittenMicros: wrote, preCutAvgMicros: typeof avg === "number" ? avg : null, restored: false, personSince: false, since: day };
+          last[rn]!.lastWrittenMicros = wrote;
+        }
       }
     }
-    return out;
+    return { thisMonth, last };
   });
-  return { today, approvedCents: approved ? approved.cents : undefined, days, avgDaily, budgets, firstCutPrior, personChanged: budgets && historyRead ? personChanged : null };
+  // A person's change since the first cut, not only in the last week.
+  if (cuts && budgets && historyRead) {
+    for (const [rn, cut] of Object.entries(cuts.last)) {
+      cut.personSince = personEdits.some((e) => e.budget === rn && e.day >= cut.since);
+    }
+  }
+  return {
+    today, approvedCents: approved ? approved.cents : undefined, days, avgDaily, budgets,
+    firstCutPrior: cuts?.thisMonth ?? null, lastMonthCuts: cuts?.last ?? null, personChanged: budgets && historyRead ? personChanged : null,
+  };
 }
 
 /** File today's pull-backs for every client, and close earlier unapplied ones. Never fatal for another client. */
@@ -110,18 +140,26 @@ export async function filePullbacks(
     const name = mine[0]!.clientName;
     try {
       const input = await readPullbackInput(c, { clientId, accountIds: mine.map((t) => t.accountId), customerFor: args.customerFor, now: args.now });
-      const plan = planPullback(input);
+      const restore = planRestore(input);
+      const plan = planPullback(input, restore.items.map((i) => i.budgetResourceName));
+      if (restore.items.length || restore.left.length) {
+        log(`  budget restore · ${name}: ${restore.why} ${restore.items.length} to put back${restore.left.map((l) => ` · left: ${l.why}`).join("")}`);
+      }
       log(`  budget pull-back · ${name}: ${plan.why}${plan.items.length ? ` ${plan.items.length} budget(s) to lower.` : ""}`);
       // Unread changes nothing, today's or earlier: the app and the apply job re-check every figure.
       if (args.dryRun || plan.state === "unread") continue;
       const present = new Set<string>();
-      for (const i of plan.items) {
+      const findings = [
+        ...plan.items.map((i) => ({ i, f: pullbackFinding(plan, i, input.today) })),
+        ...restore.items.map((i) => ({ i, f: restoreFinding(restore, i, { today: input.today, approvedCents: input.approvedCents! }) })),
+      ];
+      for (const { i, f } of findings) {
         const accountId = mine.find((t) => digits(t.accountId) === i.accountId)!.accountId;
-        await upsertFinding(c, clientId, PLATFORM, accountId, pullbackFinding(plan, i, input.today), args.actor);
-        present.add(`${accountId}|${pullbackEntityId(i, input.today)}`);
+        await upsertFinding(c, clientId, PLATFORM, accountId, f, args.actor);
+        present.add(`${accountId}|${f.entityId}`);
       }
       const open = (await c.query(`SELECT account_id, entity_id FROM ads_findings WHERE client_id = $1 AND platform = $2 AND finding_type = $3
-          AND status IN ('open','proposed') AND entity_id LIKE '%:pullback:%'`, [clientId, PLATFORM, PULLBACK_TYPE])).rows;
+          AND status IN ('open','proposed') AND (entity_id LIKE '%:pullback:%' OR entity_id LIKE '%:restore:%')`, [clientId, PLATFORM, PULLBACK_TYPE])).rows;
       for (const r of open) {
         if (present.has(`${r.account_id}|${r.entity_id}`)) continue;
         await supersedeFindings(c, clientId, PLATFORM, r.account_id, [{ entityId: r.entity_id, findingType: PULLBACK_TYPE, reason: "Replaced by today's reading of the month." }], args.actor);

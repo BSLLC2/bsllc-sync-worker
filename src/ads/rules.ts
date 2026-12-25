@@ -1556,6 +1556,7 @@ export interface DerivedFinding {
     campaignId?: string;
     campaignIds?: string[];
     pullback?: Record<string, unknown>;
+    restore?: Record<string, unknown>;
   };
   /** Monthly impact in CENTS (or leads × 100 when impactUnit is leads_month). */
   estImpactCents: number;

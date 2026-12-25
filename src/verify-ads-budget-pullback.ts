@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import {
-  planPullback, pullbackApplyRefusal, pullbackFinding, type PullbackBudget, type PullbackInput, type SpendDay,
+  planPullback, planRestore, pullbackApplyRefusal, pullbackFinding, restoreApplyRefusal, restoreFinding, type CutRecord, type PullbackBudget, type PullbackInput, type SpendDay,
 } from "./ads/budget-pullback.js";
 import { filePullbacks, readPullbackInput } from "./ads/budget-pullback-run.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
@@ -154,8 +154,22 @@ const to = (x: PullbackInput) => planPullback(x).items.map((i) => [i.budgetResou
     assert.equal((await read(db({ scans: [] }))).days, null);
   });
   await t("the first cut's prior budget is read from the undo record", async () => {
-    const x = await read(db({ priors: [{ rollback_json: JSON.stringify([{ kind: "budget", budgetResourceName: rn("1"), amountMicros: $(160) }]) }] }));
+    const x = await read(db({ priors: [{ entity_id: "1:pullback:2026-12-20", applied_at: new Date("2026-12-20T16:00:00Z"), change_payload_json: JSON.stringify({ body: [{ newDailyUsd: 100 }] }),
+      evidence_json: "{}", rollback_json: JSON.stringify([{ kind: "budget", budgetResourceName: rn("1"), amountMicros: $(160) }]) }] }));
     assert.equal(x.firstCutPrior![rn("1")], $(160));
+  });
+  await t("last month's cut and this month's restore are read from the undo records", async () => {
+    const rec = (entity: string, at: string, wrote: number, prior: number, evidence: object) => ({
+      entity_id: entity, applied_at: new Date(at), change_payload_json: JSON.stringify({ body: [{ newDailyUsd: wrote }] }), evidence_json: JSON.stringify(evidence),
+      rollback_json: JSON.stringify([{ kind: "budget", budgetResourceName: rn("1"), amountMicros: $(prior) }]),
+    });
+    const priors = [rec("1:pullback:2026-12-24", "2026-12-24T16:00:00Z", 100, 160, { pullback: { avgDailyMicros: $(150) } })];
+    const one = await read(db({ priors }));
+    assert.deepEqual(one.lastMonthCuts, {});
+    const janRead = await read(db({ priors, scans: [{ ...scan, covered_to: "2027-01-01", last_scan_at: new Date("2027-01-02T09:00:00Z") }] }), "2027-01-02T10:00:00Z");
+    assert.deepEqual([janRead.lastMonthCuts![rn("1")]!.priorMicros, janRead.lastMonthCuts![rn("1")]!.preCutAvgMicros, janRead.lastMonthCuts![rn("1")]!.restored], [$(160), $(150), false]);
+    const done = await read(db({ priors: [...priors, rec("1:restore:2027-01-01", "2027-01-01T16:00:00Z", 160, 100, { restore: { final: true } })] }), "2027-01-02T10:00:00Z");
+    assert.equal(done.lastMonthCuts![rn("1")]!.restored, true);
   });
   await t("filing is skipped for a client whose read failed, and nothing is thrown", async () => {
     const log: string[] = [];
@@ -164,10 +178,69 @@ const to = (x: PullbackInput) => planPullback(x).items.map((i) => [i.budgetResou
     assert.match(log[0]!, /Could not read/);
   });
 
+  // Restore on the 1st. December cut: A from $102.48 to $51.24, B from $199.24 to $159.75.
+  const cut = (prior: number, to: number, o: Partial<CutRecord> = {}): CutRecord =>
+    ({ priorMicros: $(prior), lastWrittenMicros: $(to), preCutAvgMicros: $(prior), restored: false, personSince: false, ...o });
+  const jan = (approved: number, budgets: PullbackBudget[], cuts: Record<string, CutRecord>, o: Partial<PullbackInput> = {}): PullbackInput => ({
+    today: "2027-01-01", approvedCents: approved, days: [], avgDaily: Object.fromEntries(budgets.map((b) => [`999:${b.campaigns[0]!.id}`, b.dailyMicros])),
+    budgets, firstCutPrior: {}, personChanged: [], lastMonthCuts: cuts, ...o,
+  });
+  const back = (x: PullbackInput) => planRestore(x).items.map((i) => [i.toDailyMicros / 1e6, i.targetMicros / 1e6, i.final]);
+  const a = () => jan(250_000, [budget("1", 51.24)], { [rn("1")]: cut(102.48, 51.24) });
+  const b = () => jan(590_000, [budget("1", 159.75)], { [rn("1")]: cut(199.24, 159.75) });
+  await t("a December cut is restored on January 1, within the approved month", () => {
+    assert.deepEqual(back(a()), [[80.64, 80.64, true]]);
+    assert.deepEqual(back(b()), [[190.32, 190.32, true]]);
+  });
+  await t("with room it goes back to what it was, never above, and the 1st may be missed", () => {
+    assert.deepEqual(back({ ...a(), approvedCents: 400_000 }), [[102.48, 102.48, true]]);
+    assert.deepEqual(back({ ...a(), approvedCents: 400_000, today: "2027-01-09" }), [[102.48, 102.48, true]]);
+  });
+  await t("several budgets are restored proportionally so they fit together", () => {
+    const x = jan(400_000, [budget("1", 50), budget("2", 25)], { [rn("1")]: cut(100, 50), [rn("2")]: cut(50, 25) });
+    assert.deepEqual(back(x), [[86.02, 86.02, true], [43.01, 43.01, true]]);
+  });
+  await t("a big restore goes in steps the apply limits allow, then stops when done", () => {
+    const x = jan(3_000_000, [budget("1", 300)], { [rn("1")]: cut(600, 300) });
+    assert.deepEqual(back(x), [[400, 600, false]]);
+    assert.deepEqual(back({ ...x, lastMonthCuts: { [rn("1")]: cut(600, 600, { restored: true }) } }), []);
+  });
+  await t("left alone: a person since, a different live budget, no approval, unread, or cut again this month", () => {
+    const x = a();
+    for (const y of [
+      { ...x, lastMonthCuts: { [rn("1")]: cut(102.48, 51.24, { personSince: true }) } }, { ...x, budgets: [budget("1", 70)] },
+      { ...x, approvedCents: null }, { ...x, approvedCents: undefined }, { ...x, days: null }, { ...x, lastMonthCuts: null }, { ...x, firstCutPrior: { [rn("1")]: $(51.24) } },
+    ]) assert.deepEqual(back(y), []);
+    assert.match(planRestore({ ...x, approvedCents: null }).left[0]!.why, /No approved monthly ad budget/);
+  });
+  await t("while it is put back it is not cut; unrestored, the floor stays half of the original", () => {
+    const hot = { ...a(), approvedCents: 100_000 };
+    assert.deepEqual(back(hot), []);
+    assert.equal(planPullback(hot).state, "nothing_to_cut");
+    assert.equal(planPullback(a(), [rn("1")]).items.length, 0);
+  });
+  await t("apply: the restore is worked out again from the recorded cuts", () => {
+    const x = a();
+    const plan = planRestore(x);
+    const found = restoreFinding(plan, plan.items[0]!, { today: x.today, approvedCents: x.approvedCents! });
+    const body = (found.changePayload as { body: any[] }).body;
+    const ev = JSON.stringify(found.evidence);
+    assert.equal(restoreApplyRefusal(x, body, ev), null);
+    for (const y of [{ ...x, lastMonthCuts: {} }, { ...x, approvedCents: 200_000 }, { ...x, budgets: [budget("1", 60)] }, { ...x, personChanged: [rn("1")] }]) {
+      assert.match(restoreApplyRefusal(y, body, ev) ?? "(passed)", /Nothing was changed\.$/);
+    }
+    assert.match(restoreApplyRefusal(x, [{ ...body[0], newDailyUsd: 100 }], ev) ?? "(passed)", /more than the approved month/);
+  });
+
   // The contract with the app: what the real functions produce, byte for byte.
   const sampleInput = two(560_000);
   const sp = planPullback(sampleInput);
-  const sample = JSON.stringify({ input: sampleInput, findings: sp.items.map((i) => pullbackFinding(sp, i, TODAY)) }, null, 2) + "\n";
+  const restoreInput = jan(400_000, [budget("1", 50), budget("2", 25)], { [rn("1")]: cut(100, 50), [rn("2")]: cut(50, 25) });
+  const rp = planRestore(restoreInput);
+  const sample = JSON.stringify({
+    input: sampleInput, findings: sp.items.map((i) => pullbackFinding(sp, i, TODAY)),
+    restore: { input: restoreInput, findings: rp.items.map((i) => restoreFinding(rp, i, { today: restoreInput.today, approvedCents: 400_000 })) },
+  }, null, 2) + "\n";
   const path = new URL("../fixtures/budget-pullback-sample.json", import.meta.url);
   if (process.argv.includes("--write")) writeFileSync(path, sample);
   await t("the committed contract sample is what the worker produces", () => assert.equal(readFileSync(path, "utf8"), sample));

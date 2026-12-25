@@ -29,9 +29,10 @@ export const ADDED_OPERATION_KEYS: Record<string, string> = {
   addKeywords: "add_keyword",
 };
 
-const isMove = (evidenceJson?: string | null) => {
-  try { return JSON.parse(evidenceJson || "null")?.kind === "budget_move"; } catch { return false; }
+const kindOf = (evidenceJson?: string | null): unknown => {
+  try { return JSON.parse(evidenceJson || "null")?.kind; } catch { return null; }
 };
+const isMove = (evidenceJson?: string | null) => kindOf(evidenceJson) === "budget_move";
 
 /** Which registered operation a change is. Anything not plainly one of them is
  *  'unregistered', which no automation permission covers. */
@@ -83,10 +84,12 @@ export async function applyRefusal(db: Db, x: ChangeToCheck, now: Date = new Dat
   } catch (e) {
     if (automation || (e as { code?: string })?.code !== "42P01") return couldNot("the stop switches");
   }
-  // A move is a raise and a pull-back at once: either switch stops it.
+  // A move is a raise and a pull-back at once: either switch stops it. So is a restore of the system's own cut.
   const both = isMove(x.evidenceJson) && operation === "budget_raise";
+  const restore = operation === "budget_return" && kindOf(x.evidenceJson) === "budget_restore";
   const stopped = switchRefusal(switches, { clientId: x.clientId, operation, automation })
-    ?? (both ? switchRefusal(switches, { clientId: x.clientId, operation: "budget_return", automation }) : null);
+    ?? (both ? switchRefusal(switches, { clientId: x.clientId, operation: "budget_return", automation }) : null)
+    ?? (restore ? switchRefusal(switches, { clientId: x.clientId, operation: "budget_raise", automation }) : null);
   if (stopped || !automation) return stopped;
 
   let what = "the automation mode";

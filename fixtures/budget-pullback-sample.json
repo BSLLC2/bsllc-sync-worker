@@ -530,5 +530,214 @@
       },
       "guardNote": "Never below half of the budget before the first cut this month. Never paused. Undo restores the earlier budget."
     }
-  ]
+  ],
+  "restore": {
+    "input": {
+      "today": "2027-01-01",
+      "approvedCents": 400000,
+      "days": [],
+      "avgDaily": {
+        "999:1": 50000000,
+        "999:2": 25000000
+      },
+      "budgets": [
+        {
+          "accountId": "999",
+          "budgetResourceName": "customers/999/campaignBudgets/1",
+          "dailyMicros": 50000000,
+          "campaigns": [
+            {
+              "id": "1",
+              "name": "Campaign 1"
+            }
+          ]
+        },
+        {
+          "accountId": "999",
+          "budgetResourceName": "customers/999/campaignBudgets/2",
+          "dailyMicros": 25000000,
+          "campaigns": [
+            {
+              "id": "2",
+              "name": "Campaign 2"
+            }
+          ]
+        }
+      ],
+      "firstCutPrior": {},
+      "personChanged": [],
+      "lastMonthCuts": {
+        "customers/999/campaignBudgets/1": {
+          "priorMicros": 100000000,
+          "lastWrittenMicros": 50000000,
+          "preCutAvgMicros": 100000000,
+          "restored": false,
+          "personSince": false
+        },
+        "customers/999/campaignBudgets/2": {
+          "priorMicros": 50000000,
+          "lastWrittenMicros": 25000000,
+          "preCutAvgMicros": 50000000,
+          "restored": false,
+          "personSince": false
+        }
+      }
+    },
+    "findings": [
+      {
+        "entityType": "campaign",
+        "entityId": "1:restore:2027-01-01",
+        "entityName": "Campaign 1",
+        "campaignId": "1",
+        "findingType": "budget_return",
+        "severity": "medium",
+        "riskLevel": "low",
+        "applicability": "api",
+        "title": "Put the daily budget on \"Campaign 1\" back from $50.00 to $86.02",
+        "summary": "It was lowered to stay within last month's approved budget. A new month has started.",
+        "evidence": {
+          "kind": "budget_restore",
+          "operation": "budget_return",
+          "campaignId": "1",
+          "campaignIds": [
+            "1"
+          ],
+          "metrics": {
+            "approvedCents": 400000,
+            "monthToDateCents": 0,
+            "priorBudgetMicros": 100000000,
+            "preCutAvgMicros": 100000000,
+            "targetMicros": 86020000
+          },
+          "restore": {
+            "today": "2027-01-01",
+            "targets": [
+              {
+                "campaignId": "1",
+                "toDailyMicros": 86020000
+              },
+              {
+                "campaignId": "2",
+                "toDailyMicros": 43010000
+              }
+            ],
+            "accountId": "999",
+            "budgetResourceName": "customers/999/campaignBudgets/1",
+            "campaigns": [
+              {
+                "id": "1",
+                "name": "Campaign 1"
+              }
+            ],
+            "priorBudgetMicros": 100000000,
+            "preCutAvgMicros": 100000000,
+            "fromDailyMicros": 50000000,
+            "toDailyMicros": 86020000,
+            "targetMicros": 86020000,
+            "final": true
+          },
+          "windowStart": "2026-12-25",
+          "windowEnd": "2026-12-31",
+          "lines": [
+            "Before last month's cut: $100.00 a day, spending $100.00. Approved for this month: $4000.00.",
+            "It goes back only to $86.02 a day, so the restored budgets fit the approved month."
+          ]
+        },
+        "estImpactCents": 0,
+        "impactUnit": "usd_month",
+        "impactAssumption": "No gain is claimed: this undoes the system's own cut.",
+        "changePayload": {
+          "op": "budgets",
+          "plainEnglish": "Set the daily budget on \"Campaign 1\" to $86.02.",
+          "guard": "Never above the budget before the cut or past the approved month. Refused if the budget moved or a person changed it.",
+          "body": [
+            {
+              "campaign": "Campaign 1",
+              "newDailyUsd": 86.02,
+              "fromDailyMicros": 50000000,
+              "reason": "Undoes last month's cut within the approved budget."
+            }
+          ]
+        },
+        "guardNote": "An undo of the system's own cut, not a raise on performance."
+      },
+      {
+        "entityType": "campaign",
+        "entityId": "2:restore:2027-01-01",
+        "entityName": "Campaign 2",
+        "campaignId": "2",
+        "findingType": "budget_return",
+        "severity": "medium",
+        "riskLevel": "low",
+        "applicability": "api",
+        "title": "Put the daily budget on \"Campaign 2\" back from $25.00 to $43.01",
+        "summary": "It was lowered to stay within last month's approved budget. A new month has started.",
+        "evidence": {
+          "kind": "budget_restore",
+          "operation": "budget_return",
+          "campaignId": "2",
+          "campaignIds": [
+            "2"
+          ],
+          "metrics": {
+            "approvedCents": 400000,
+            "monthToDateCents": 0,
+            "priorBudgetMicros": 50000000,
+            "preCutAvgMicros": 50000000,
+            "targetMicros": 43010000
+          },
+          "restore": {
+            "today": "2027-01-01",
+            "targets": [
+              {
+                "campaignId": "1",
+                "toDailyMicros": 86020000
+              },
+              {
+                "campaignId": "2",
+                "toDailyMicros": 43010000
+              }
+            ],
+            "accountId": "999",
+            "budgetResourceName": "customers/999/campaignBudgets/2",
+            "campaigns": [
+              {
+                "id": "2",
+                "name": "Campaign 2"
+              }
+            ],
+            "priorBudgetMicros": 50000000,
+            "preCutAvgMicros": 50000000,
+            "fromDailyMicros": 25000000,
+            "toDailyMicros": 43010000,
+            "targetMicros": 43010000,
+            "final": true
+          },
+          "windowStart": "2026-12-25",
+          "windowEnd": "2026-12-31",
+          "lines": [
+            "Before last month's cut: $50.00 a day, spending $50.00. Approved for this month: $4000.00.",
+            "It goes back only to $43.01 a day, so the restored budgets fit the approved month."
+          ]
+        },
+        "estImpactCents": 0,
+        "impactUnit": "usd_month",
+        "impactAssumption": "No gain is claimed: this undoes the system's own cut.",
+        "changePayload": {
+          "op": "budgets",
+          "plainEnglish": "Set the daily budget on \"Campaign 2\" to $43.01.",
+          "guard": "Never above the budget before the cut or past the approved month. Refused if the budget moved or a person changed it.",
+          "body": [
+            {
+              "campaign": "Campaign 2",
+              "newDailyUsd": 43.01,
+              "fromDailyMicros": 25000000,
+              "reason": "Undoes last month's cut within the approved budget."
+            }
+          ]
+        },
+        "guardNote": "An undo of the system's own cut, not a raise on performance."
+      }
+    ]
+  }
 }
