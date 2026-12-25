@@ -12,7 +12,7 @@ import {
   buildIngestBody, chunk, validationAllows, actionFault, tallyBatch, scrub,
   type DmRow, type DmDestination, type DmAnswer, type IngestTally,
 } from "./data-manager.js";
-import { planCrmDeals, crmCountsLine, dealKey, type DealFact } from "./crm-deals.js";
+import { planCrmDeals, crmCountsLine, dealKey, CRM_DEALS_SLUG, type DealFact } from "./crm-deals.js";
 import { hashedIdentifiers, identifierGate, identifierCounts, identifierSummary, identifierRecord, identifierRecordKey } from "./user-identifiers.js";
 
 export interface Db { query(sql: string, params?: unknown[]): Promise<{ rows: any[] }> }
@@ -32,6 +32,8 @@ export interface RunDeps {
   /** Opened lazily: dry runs never need Google credentials. Used only to read the conversion action. */
   openCustomer: (accountId: string) => Promise<AdsCustomer>;
   dm: DmCalls;
+  /** The daily CRM run (R213): only deals with a click id in window are sent; no hashed contact details ride. */
+  clickOnly?: boolean;
 }
 export interface ClientOutcome { slug: string; status: "stopped" | "dry" | "validated" | "sent"; stop: string | null; ready: number; accepted: number; rejected: number }
 
@@ -82,6 +84,8 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
   const clientId = client[0]!.id;
 
   const crm = entry.source === "crm_deals";
+  // The deals table is BS LLC's own CRM. Under any other name its deals would land in another client's ad account.
+  if (crm && slug !== CRM_DEALS_SLUG) return stop(`The CRM deals are ${CRM_DEALS_SLUG}'s own, so they are sent for no other client.`);
   const sentRows = (await d.db.query(`SELECT gclid, admission_date FROM offline_conversion_uploads WHERE client_slug = $1`, [slug])).rows as { gclid: string; admission_date: string }[];
   const sent = new Set(sentRows.map((r) => `${r.gclid}|${String(r.admission_date).slice(0, 10)}`));
   // One shape for both sources: the key recorded as sent, the closed day, the value, the order id, the ad identifiers and,
@@ -90,7 +94,7 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
   if (crm) {
     const deals = await crmDeals(d.db);
     if (!deals) return stop("The CRM deals could not be read.");
-    const gate0 = identifierGate(slug, mode === "send", d.env);
+    const gate0 = d.clickOnly ? { include: false, switchOn: false, reason: "click id only on the daily run" } : identifierGate(slug, mode === "send", d.env);
     const cp = planCrmDeals(deals, d.today, sent, gate0.include);
     d.log(crmCountsLine(cp.counts));
     items = cp.rows.map((r) => ({ key: dealKey(r.dealId), closed: r.closed, valueCents: r.valueCents, transactionId: r.dealId, gclid: r.gclid, gbraid: r.gbraid, wbraid: r.wbraid, ids: r.userIdentifiers, matchedBy: "crm_deal+data_manager" }));
@@ -129,7 +133,7 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
   if (fault) return stop(fault);
 
   // Phone and email come from the web_inquiries row of this client with the same click id. No row, no identifier.
-  const gate = identifierGate(slug, mode === "send", d.env);
+  const gate = d.clickOnly ? { include: false, switchOn: false, reason: "click id only on the daily run" } : identifierGate(slug, mode === "send", d.env);
   const contacts = new Map<string, { phone: unknown; email: unknown }>();
   if (gate.include && !crm) {
     const clickIds = items.map((r) => r.gclid!);

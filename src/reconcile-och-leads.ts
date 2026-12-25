@@ -5,6 +5,7 @@ import pg from "pg";
 import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig } from "./config.js";
 import { ochSheetId } from "./och-sheet-target.js";
+import { CALL_VIEW_GAQL } from "./ads/call-view.js";
 
 /**
  * READ-ONLY. Does Google Ads' lead count survive contact with the business?
@@ -82,11 +83,8 @@ async function main() {
 
   // ── B. The calls themselves ───────────────────────────────────────────────
   hr("B. EVERY CALL GOOGLE LOGGED, BY DURATION");
-  // call_view rejects segments.date in this API version. Pull the resource plain
-  // and window it client-side on its own start_call_date_time instead, so the
-  // range is still honest rather than "whatever Google felt like returning".
-  const raw = await q(`SELECT call_view.call_duration_seconds, call_view.call_status,
-      call_view.type, call_view.start_call_date_time, campaign.name FROM call_view`);
+  // Windowed here on start_call_date_time (see src/ads/call-view.ts).
+  const raw = await q(CALL_VIEW_GAQL);
   const inWindow = (r: any) => {
     const t = String(r.call_view?.start_call_date_time ?? "").slice(0, 10);
     return t >= W.from && t <= W.to;

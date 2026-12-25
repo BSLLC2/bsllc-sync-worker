@@ -16,6 +16,9 @@ import { GOOGLE_CLICK_WINDOW_DAYS, MAX_VALUE_CAP_CENTS } from "./offline-upload.
 import { hashedIdentifiers, type UserIdentifier } from "./user-identifiers.js";
 
 export const CRM_DEALS_SOURCE = "crm_deals";
+export const CRM_DEALS_SLUG = "bs-llc-internal";
+/** The conversion action the daily run looks up by name (never by a typed id). `CRM_DEALS_ACTION` overrides it. */
+export const CRM_DEALS_DEFAULT_ACTION = "Closed deal (offline)";
 /** The key stored in offline_conversion_uploads.gclid for a deal: it is the idempotency key, not a click id. */
 export const dealKey = (dealId: string): string => `deal:${dealId}`;
 
