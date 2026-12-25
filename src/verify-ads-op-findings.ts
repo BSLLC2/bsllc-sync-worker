@@ -70,8 +70,13 @@ async function main() {
   const skippedOrganic = skipTally();
   addKeywordPayloads(a, skippedOrganic);
   ok("organic searches passed over are counted by reason", skippedOrganic.organic.size === 1);
+  a = args({ terms: [gapTerm("flat roof repair"), gapTerm("gutter cleaning prices"), gapTerm("metal roof repair", 20)] });
+  const skippedResearch = skipTally();
+  addKeywordPayloads(a, skippedResearch);
+  ok("SEO-research keywords passed over are counted by reason", Array.from(skippedResearch.research.values()).join() === "1,1", skipLine("x", skippedResearch.research));
   const ran = await detectOps(args());
   const printed = ran.log.join(" ");
+  ok("the SEO-research line is in the run log", /SEO-research keywords not added: \d+ because/.test(printed), printed);
   ok("the run log counts by reason and names no search", /converting searches not added: 1 because/.test(printed) && !/flights|roof/.test(printed), printed);
   ok("the line reads as counts", skipLine("x", new Map([["a", 2], ["b", 1]])) === "x not added: 2 because a · 1 because b");
 

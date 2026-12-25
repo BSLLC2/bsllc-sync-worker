@@ -50,6 +50,9 @@ const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString()}`;
 /** Mirrors shared/schema.ts clientSlug(): web_inquiries is keyed by it. */
 /** A phrase finding's title quotes words people searched, which the run log never prints. */
 const logTitle = (f: { findingType: string; title: string }) => (f.findingType === "phrase_negative_term" ? f.title.replace(/"[^"]*" in/, "a phrase in") : f.title);
+/** A `leads_month` impact is enquiries x 100, so it is never printed as money. */
+const impactPerMonth = (f: { estImpactCents: number; impactUnit: string }) =>
+  (f.impactUnit === "leads_month" ? `${(f.estImpactCents / 100).toFixed(1)} enquiries/mo` : `${usd(f.estImpactCents)}/mo`);
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 function ninetyDayWindow(): { start: string; end: string } {
@@ -284,7 +287,7 @@ async function auditOne(
   const upserts: { id: string; title: string; outcome: "created" | "refreshed" | "reopened" | "left_dismissed" | "left_in_flight" }[] = [];
   let created = 0, reopened = 0;
   for (const f of findings) {
-    const impact = f.estImpactCents ? ` (${usd(f.estImpactCents)}/mo)` : "";
+    const impact = f.estImpactCents ? ` (${impactPerMonth(f)})` : "";
     if (dryRun) {
       console.log(`    · [${f.findingType}] ${logTitle(f)}${impact}`);
       continue;
@@ -523,7 +526,7 @@ async function main() {
           totalClosed += r.summary.counts.closedCleared + r.summary.counts.closedRuleUpdate + r.summary.counts.closedReplaced;
           for (const f of r.findings) {
             if (f.estImpactCents >= DIGEST_FLOOR_CENTS) {
-              digest.push(`${t.clientName} · ${usd(f.estImpactCents)}/mo · ${f.title}`);
+              digest.push(`${t.clientName} · ${impactPerMonth(f)} · ${f.title}`);
             }
           }
           if (!dryRun) {
