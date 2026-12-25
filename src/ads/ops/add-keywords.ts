@@ -4,6 +4,7 @@
  * search from Search Console. No bid is ever set, so it starts at the ad
  * group's own bid, and no budget is touched.
  */
+import { meaningful, nearWord, wordsOf } from "./wasted-words.js";
 import { ENTITY_STATUS, enumName, readNegativeRules } from "../google-ads-adapter.js";
 import { PROMOTE_MIN_CONVERSIONS } from "../query-promotion.js";
 import { serviceBlockVerdict, type ConfirmedService } from "../service-relevance.js";
@@ -34,6 +35,8 @@ export interface AddKeywordItem {
 const MATCH: Record<string, NegativeMatchType> = { "2": "EXACT", "3": "PHRASE", "4": "BROAD", EXACT: "EXACT", PHRASE: "PHRASE", BROAD: "BROAD" };
 const matchOf = (v: unknown): NegativeMatchType => MATCH[String(v ?? "")] ?? "UNKNOWN";
 
+export const NOT_COVERED = "no confirmed service or chosen SEO keyword covers it";
+
 /** Why this text may not be a keyword for this client, or null. Shared with the
  *  findings run, so a finding and its apply judge a term the same way. */
 export function termRefusal(term: string, facts: Pick<OpsFacts, "protectedPatterns" | "services" | "seoTargets" | "competitorNames">): string | null {
@@ -46,7 +49,7 @@ export function termRefusal(term: string, facts: Pick<OpsFacts, "protectedPatter
   const chosen = facts.seoTargets?.some((s) => norm(s) === t);
   if (chosen) return null;
   if (facts.services == null) return "the confirmed services could not be read, or none is confirmed";
-  if (!serviceBlockVerdict(term, facts.services as ConfirmedService[])) return "no confirmed service or chosen SEO keyword covers it";
+  if (!serviceBlockVerdict(term, facts.services as ConfirmedService[])) return NOT_COVERED;
   return null;
 }
 
@@ -90,6 +93,31 @@ async function provenAdGroup(customer: any, campaignId: string, term: string, no
   return Array.from(by).sort((a, b) => b[1] - a[1])[0]![0];
 }
 
+/**
+ * The one way past `NOT_COVERED`: a search that converted 2 or more times, every
+ * meaningful word of which is in one keyword already converting in the ad group
+ * it would join. So it brings no new word, and no other business's name.
+ * Brand, competitor and protected terms were refused before this is asked.
+ */
+export async function provenRefusal(customer: any, campaignId: string, term: string, now: Date): Promise<string | null> {
+  const vague = oneWordRefusal(term);
+  if (vague) return vague;
+  if (!/^\d+$/.test(campaignId)) return "it names no campaign";
+  const group = await provenAdGroup(customer, campaignId, term, now);
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const rows = await customer.query(`
+    SELECT ad_group_criterion.keyword.text, metrics.conversions
+      FROM keyword_view
+     WHERE segments.date BETWEEN '${day(now.getTime() - 90 * 86_400_000)}' AND '${day(now.getTime())}'
+       AND ad_group.resource_name = ${gaqlString(group)} AND metrics.conversions > 0`);
+  const words = wordsOf(term).filter(meaningful);
+  const vouched = words.length > 0 && rows.some((r: any) => {
+    const kw = wordsOf(String(r.ad_group_criterion?.keyword?.text ?? ""));
+    return Number(r.metrics?.conversions) > 0 && words.every((w) => kw.some((k) => nearWord(w, k)));
+  });
+  return vouched ? null : "no keyword that converts in its ad group carries all its words";
+}
+
 export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpResult> {
   const facts = requireClient(ctx.facts);
   const list = items<AddKeywordItem>(body, MAX_NEW_KEYWORDS, "new keyword");
@@ -104,7 +132,10 @@ export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpRes
   const payload: { ad_group: string; status: "ENABLED"; keyword: { text: string; match_type: "EXACT" } }[] = [];
   const added = new Set<string>();
   const place = async (i: AddKeywordItem) => {
-    const why = termRefusal(i.term, facts);
+    let why = termRefusal(i.term, facts);
+    // Anything short of proof, an unread account included, leaves the first refusal standing.
+    if (why === NOT_COVERED && i.source === "search_term"
+      && !(await provenRefusal(ctx.customer, String(i.campaignId), i.term, facts.now).catch(() => "unread"))) why = null;
     if (why) refuse(`"${i.term}" is not added: ${why}.`);
     if (!/^\d+$/.test(String(i.campaignId))) refuse(`"${i.term}" names no campaign.`);
     const t = norm(i.term);

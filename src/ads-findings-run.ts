@@ -48,6 +48,8 @@ const URGENT_FLOOR_CENTS = 100_000;     // $1,000/month
 
 const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString()}`;
 /** Mirrors shared/schema.ts clientSlug(): web_inquiries is keyed by it. */
+/** A phrase finding's title quotes words people searched, which the run log never prints. */
+const logTitle = (f: { findingType: string; title: string }) => (f.findingType === "phrase_negative_term" ? f.title.replace(/"[^"]*" in/, "a phrase in") : f.title);
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 function ninetyDayWindow(): { start: string; end: string } {
@@ -283,7 +285,7 @@ async function auditOne(
   for (const f of findings) {
     const impact = f.estImpactCents ? ` (${usd(f.estImpactCents)}/mo)` : "";
     if (dryRun) {
-      console.log(`    · [${f.findingType}] ${f.title}${impact}`);
+      console.log(`    · [${f.findingType}] ${logTitle(f)}${impact}`);
       continue;
     }
     const r = await upsertFinding(c, clientId, platform, accountId, f, ACTOR);
@@ -293,7 +295,7 @@ async function auditOne(
     upserts.push({ id: r.id, title: f.title, outcome: r.outcome });
     if (r.outcome === "created") created++;
     if (r.outcome === "reopened") reopened++;
-    console.log(`    · ${r.outcome.padEnd(16)} [${f.findingType}] ${f.title}${impact}`);
+    console.log(`    · ${r.outcome.padEnd(16)} [${f.findingType}] ${logTitle(f)}${impact}`);
     if (engine !== "rules") {
       await c.query(`UPDATE ads_findings SET narrative_engine = $2 WHERE id = $1`, [r.id, engine]);
     }
