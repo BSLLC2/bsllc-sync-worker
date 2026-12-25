@@ -83,6 +83,11 @@ export function accountingLines(a: AuditAccounting): string[] {
     out.push(`${name}: ${rows.length} keyword${rows.length === 1 ? "" : "s"} with no spend for over two weeks, kept as a low row with no saving claimed (the newest took spend on ${newest}).`);
   }
 
+  const held = a.keywordsHeldBack;
+  if (held && (held.thin || held.noRate)) {
+    out.push(`Keywords with spend and no conversion left switched on: ${held.thin} without enough clicks or spend yet, ${held.noRate} in a campaign with no conversion rate to judge against.`);
+  }
+
   // 8. Campaigns the platform calls limited by search volume (ruleset 12), and
   //    the ones this run could not check. Silence about a campaign it could not
   //    read would look like a campaign that is fine.

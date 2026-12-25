@@ -13,6 +13,7 @@
  * it goes stale slower.
  */
 
+import { readDailySpend } from "./budget-move.js";
 import { GoogleAdsApi } from "google-ads-api";
 import {
   applyChangeSet, rollbackChangeSet, openCustomer,
@@ -391,7 +392,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
              campaign.target_cpa.target_cpa_micros, campaign.target_roas.target_roas,
              campaign.maximize_conversions.target_cpa_micros,
              campaign.maximize_conversion_value.target_roas,
-             campaign_budget.resource_name, campaign_budget.amount_micros,
+             campaign_budget.resource_name, campaign_budget.amount_micros, campaign_budget.explicitly_shared,
              metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions,
              metrics.search_impression_share, metrics.search_budget_lost_impression_share,
              metrics.search_rank_lost_impression_share
@@ -480,6 +481,8 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       return hit == null ? null : hit;
     };
 
+    // Null = unread, so no budget is moved off anything.
+    const dailySpend = await readDailySpend(customer, new Date()).catch(() => null);
     const campaigns: CampaignRow[] = campaignRows.map((r: any) => ({
       id: String(r.campaign?.id ?? ""),
       name: String(r.campaign?.name ?? ""),
@@ -490,6 +493,8 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       channelType: enumName(ADVERTISING_CHANNEL_TYPE, r.campaign?.advertising_channel_type),
       dailyBudgetMicros: Number(r.campaign_budget?.amount_micros ?? 0),
       budgetResourceName: r.campaign_budget?.resource_name ?? null,
+      dailySpend: dailySpend?.get(String(r.campaign?.id ?? "")) ?? null,
+      budgetShared: r.campaign_budget?.explicitly_shared == null ? null : Boolean(r.campaign_budget.explicitly_shared),
       costMicros: Number(r.metrics?.cost_micros ?? 0),
       clicks: Number(r.metrics?.clicks ?? 0),
       impressions: Number(r.metrics?.impressions ?? 0),

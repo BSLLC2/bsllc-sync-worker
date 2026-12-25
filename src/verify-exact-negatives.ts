@@ -1,6 +1,7 @@
 /** R208 operation `exact_negative`: every block reason, the thresholds, the reads and the rollback. No database, no ad platform.   npm run verify-exact-negatives */
 import { candidates, verify, payloadFor, rollbackFor, DEFAULT_CLICK_TO_LEAD_DAYS, type ExactNegLive, type ExactNegInput, type ExactNegTerm, type BlockReason } from "./ads/ops/exact-negatives.js";
 import { tiedTerms, clickToLeadDays, gatherExactNegatives, type TermDay, type Lead } from "./ads/ops/exact-negatives-read.js";
+import { facts as opsFacts, fakeCustomer as opsAccount } from "./verify-ads-ops-fake.js";
 import { applyChangeSet, rollbackChangeSet } from "./apply-ads-changes.js";
 
 let failures = 0;
@@ -66,10 +67,23 @@ ok("past the default it is mature", one({ ...noDelay, searchTerms: [term({ first
 ok("a term nobody clicked is not a candidate", candidates(input({ searchTerms: [term({ clicks: 0 })] })).length === 0);
 
 // ── No fixed dollar or click floor ───────────────────────────────────────
-ok("1 click past the share and past the delay is eligible", one({ searchTerms: [term({ clicks: 1, costMicros: 101_000_000 })] }).blockedBy.length === 0);
+ok("1 click past the share is one person, not a pattern", one({ searchTerms: [term({ clicks: 1, costMicros: 101_000_000 })] }).blockedBy.join() === "too_few_clicks");
+ok("2 clicks past the share and past the delay is eligible", one({ searchTerms: [term({ clicks: 2, costMicros: 101_000_000 })] }).blockedBy.length === 0);
 ok("$30 and 5 clicks under the share is blocked", one({ searchTerms: [term({ clicks: 5, costMicros: 30_000_000 })] }).blockedBy.join() === "below_spend_share");
 ok("the threshold follows the cut value: a $50 lead makes $30 eligible", one({ searchTerms: [term({ costMicros: 30_000_000 })], economics: { customerValueCents: null, closeRatePct: null, clickToLeadDays: 14, cutValueCents: 5_000 } }).blockedBy.length === 0);
 ok("the threshold follows the delay: 60 days blocks what 14 allowed", one({ economics: { customerValueCents: 200_000, closeRatePct: 10, clickToLeadDays: 90, cutValueCents: null } }).blockedBy.join() === "not_mature");
+
+// ── The approved cost-per-lead ceiling ───────────────────────────────────
+const econ = (over: Partial<ExactNegInput["economics"]>) => ({ economics: { customerValueCents: 200_000, closeRatePct: 10, clickToLeadDays: 14, cutValueCents: null, ...over } });
+const spent = (micros: number, over: Partial<ExactNegInput["economics"]>) => one({ searchTerms: [term({ costMicros: micros })], ...econ(over) });
+const low = spent(60_000_000, { cplCeilingCents: 5_000 });
+ok("a ceiling under half a lead's value sets the threshold", low.blockedBy.length === 0 && low.thresholdsUsed.spendBasis === "cpl_ceiling" && low.thresholdsUsed.spendThresholdMicros === 50_000_000);
+const high = spent(120_000_000, { cplCeilingCents: 90_000 });
+ok("a ceiling over half a lead's value leaves the lead value", high.thresholdsUsed.spendBasis === "lead_value" && high.thresholdsUsed.spendThresholdMicros === 100_000_000);
+ok("with no close rate the ceiling is enough", spent(60_000_000, { closeRatePct: null, cplCeilingCents: 5_000 }).blockedBy.length === 0);
+ok("neither recorded is economics_unknown", spent(60_000_000, { closeRatePct: null, cplCeilingCents: null }).blockedBy.join() === "economics_unknown");
+ok("a zero ceiling is unrecorded, never a threshold of nothing", spent(60_000_000, { closeRatePct: null, cplCeilingCents: 0 }).blockedBy.join() === "economics_unknown");
+ok("spend at the ceiling is not past it", spent(50_000_000, { cplCeilingCents: 5_000 }).blockedBy.join() === "below_spend_share");
 
 // ── Recorded names, and what the client targets on purpose ───────────────
 const named = candidates(input({ searchTerms: [term({ term: "kinetic marketing agency", costMicros: 41_000_000 }), term({ term: "Empower marketing", costMicros: 41_000_000 })], competitorNames: ["Kinetic"], otherClientNames: ["empower"] }));
@@ -182,8 +196,29 @@ await applyChangeSet(ads, "9", cs, { apply: false, onLog: () => {} });
 ok("a dry run writes nothing", account.length === 0);
 const applied = await applyChangeSet(ads, "9", cs, quiet);
 ok("apply writes one exact negative", account.length === 1 && account[0]!.type === "EXACT");
+ok("the negative is read back", applied.log.some((l) => l.includes("APPLIED and read back")));
+const blindAds = (answer: () => unknown[]) => {
+  let written = false;
+  return {
+    query: async (q: string) => (written && /FROM campaign_criterion/.test(q) ? answer() : ads.query(q)),
+    campaignCriteria: { create: async (p: any[], o?: { validate_only?: boolean }) => { if (!o?.validate_only) written = true; return o?.validate_only ? {} : { results: p.map(() => ({ resource_name: "customers/9/campaignCriteria/1~700" })) }; } },
+  };
+};
+const twice = async (answer: () => unknown[]) => { account.length = 0; const r = await applyChangeSet(blindAds(answer), "9", cs, quiet); account.length = 0; return r.log.join("\n"); };
+ok("a criterion that is not there reads as not confirmed", /but the read-back did not find/.test(await twice(() => [])));
+ok("a failed read-back is said to be unread, not confirmed", /could not be read/.test(await twice(() => { throw new Error("down"); })));
+account.length = 0;
+const budgetAds = (held: number) => ({
+  query: async (q: string) => (/FROM campaign_budget/.test(q) ? [{ campaign_budget: { resource_name: "customers/9/campaignBudgets/1", amount_micros: held } }]
+    : [{ campaign: { id: 1, name: "Search" }, campaign_budget: { resource_name: "customers/9/campaignBudgets/1", amount_micros: 100_000_000 } }]),
+  campaignBudgets: { update: async () => ({}) },
+});
+const raise = { client: "x", budgets: [{ campaign: "Search", newDailyUsd: 110, fromDailyMicros: 100_000_000, reason: "r" }] };
+ok("a budget is read back", (await applyChangeSet(budgetAds(110_000_000), "9", raise, quiet)).log.some((l) => l.includes("APPLIED and read back")));
+ok("a budget that did not land says so", (await applyChangeSet(budgetAds(100_000_000), "9", raise, quiet)).log.some((l) => l.includes("but the read-back did not")));
+const again = await applyChangeSet(ads, "9", cs, quiet);
 account.push({ rn: "customers/9/campaignCriteria/1~99", text: "cheap widget repair", type: "PHRASE" });
-await rollbackChangeSet(ads, applied.priorValues, quiet);
+await rollbackChangeSet(ads, again.priorValues, quiet);
 ok("rollback removes only the criterion apply recorded", account.length === 1 && account[0]!.type === "PHRASE");
 account.push({ rn: "customers/9/campaignCriteria/1~100", text: "cheap widget repair", type: "EXACT" });
 await applyChangeSet(ads, "9", { client: "x", removeCampaignNegatives: clean.rollback.body }, quiet);
@@ -208,6 +243,49 @@ const unreadAccount = await gatherExactNegatives({
   platformInput: { ...platformInput, negativeRules: { byCampaign: new Map(), account: [], unread: ["account-level negatives"] } },
 });
 ok("account-level negatives unread: inputs_unread, nothing filed", unreadAccount.findings.length === 0 && unreadAccount.candidates[0]!.blockedBy.includes("inputs_unread"));
+
+// ── Looked at again just before the write ────────────────────────────────
+const TERM = "cheap widget repair";
+const world = (o: { converting?: string[]; terms?: string[]; keyword?: string; negative?: string; changes?: any[]; unreadable?: string[] } = {}) => {
+  const f = opsAccount({
+    campaign: [{ campaign: { id: 1, name: "Search", status: 2, resource_name: "customers/1234567890/campaigns/1" } }],
+    ad_group_criterion: o.keyword ? [{ ad_group_criterion: { resource_name: "customers/1234567890/adGroupCriteria/7~1", keyword: { text: o.keyword, match_type: 2 }, status: 2 }, ad_group: { status: 2 }, campaign: { id: 1, status: 2 } }] : [],
+    campaign_criterion: o.negative ? [{ campaign: { id: 1 }, campaign_criterion: { resource_name: "customers/1234567890/campaignCriteria/1~5", keyword: { text: o.negative, match_type: 3 } } }] : [],
+    change_event: o.changes ?? [],
+  }, o.unreadable ?? []);
+  const query = f.customer.query;
+  f.customer.query = async (q: string) => {
+    if (!/FROM search_term_view/.test(q)) return query(q);
+    if (o.unreadable?.includes("search_term_view")) throw new Error("down");
+    return /all_conversions > 0/.test(q) ? (o.converting ?? []).map((t) => ({ search_term_view: { search_term: t }, metrics: { all_conversions: 1 } }))
+      : (o.terms ?? []).map((t) => ({ search_term_view: { search_term: t }, campaign: { id: 1 }, ad_group: { id: 7 }, segments: { date: "2026-12-01" }, metrics: { clicks: 1 } }));
+  };
+  return f;
+};
+const write = (f: ReturnType<typeof world>, matchType: string, over: Parameters<typeof opsFacts>[0] = {}) => applyChangeSet(f.customer, "1234567890",
+  { client: "x", campaignNegatives: [{ campaign: "Search", matchType, reason: "r", keywords: [TERM] }] }, { apply: true, onLog: () => {}, facts: opsFacts(over) });
+const lead1 = { submittedOn: "2026-12-01", utmTerm: TERM, disqualified: false, click: null };
+for (const type of ["EXACT", "PHRASE"]) {
+  const still = world();
+  await write(still, type);
+  ok(`${type}: nothing changed since, so it is written`, still.writes.length === 1);
+  for (const [name, f, want, over] of [
+    ["converted since", world({ converting: [TERM] }), /converted/, {}],
+    ["tied to a lead since", world(), /lead/, { leads: [lead1] }],
+    ["now a live keyword", world({ keyword: TERM }), /keyword/, {}],
+    ["already negated", world({ negative: "widget repair" }), /already blocks/, {}],
+    ["unread leads", world(), /could not be read/, { leads: null }],
+    ["unread searches", world({ unreadable: ["search_term_view"] }), /down/, {}],
+    ["unread keywords", world({ unreadable: ["ad_group_criterion"] }), /could not read/, {}],
+    ["unread negatives", world({ unreadable: ["campaign_criterion"] }), /could not read/, {}],
+    ["churned", world(), /churned/, { clientStatus: "churned" }],
+  ] as const) {
+    const said = await write(f, type, over as Parameters<typeof opsFacts>[0]).then(() => "written", (e) => String(e.message));
+    ok(`${type}: refused, ${name}`, f.writes.length === 0 && want.test(said), said);
+  }
+}
+const noHistory = world({ unreadable: ["change_event"] });
+ok("EXACT: an unread change history refuses", await write(noHistory, "EXACT").then(() => false, () => noHistory.writes.length === 0));
 
 if (failures) process.exit(1);
 console.log("\nAll checks passed.");

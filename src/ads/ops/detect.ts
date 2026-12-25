@@ -20,9 +20,11 @@ import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
 import { factsWriter, validateAdCopy, type AdCopyWriter } from "./ad-copy.js";
-import { pageRefusal, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
+import { nearCopy, pageRefusal, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
-import type { OpsFacts } from "./common.js";
+import { EXACT_MATCH, leadTied, ownKeywordRefusal } from "./entity-status.js";
+import { ENTITY_STATUS } from "../google-ads-adapter.js";
+import { gaqlString, recentChanges, type OpsFacts } from "./common.js";
 
 export const PHRASE_FINDING_TYPE = "phrase_negative_term";
 export const BID_STEP = 0.15;
@@ -79,8 +81,21 @@ function placeIdea(a: DetectArgs, term: string): { item: Pick<AddKeywordItem, "c
 
 const ageDays = (now: Date, ymd: string | null | undefined) => (ymd ? (now.getTime() - Date.parse(`${ymd}T00:00:00Z`)) / 86_400_000 : NaN);
 
+/** Why searches were passed over, by reason. Reasons only, never a search: one client is healthcare. */
+export interface SkipTally { converted: Map<string, number>; organic: Map<string, number> }
+export const skipTally = (): SkipTally => ({ converted: new Map(), organic: new Map() });
+const bump = (m: Map<string, number>, why: string) => m.set(why, (m.get(why) ?? 0) + 1);
+export const skipLine = (what: string, m: Map<string, number>) =>
+  `${what} not added: ${Array.from(m).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${n} because ${why}`).join(" · ")}`;
+const NO_ROOM = `the limit of ${MAX_NEW_KEYWORDS} new keywords a run was reached`;
+const ALREADY_PROPOSED = "it is already proposed in this run";
+
+function note(f: DerivedFinding, notes: string[]) {
+  if (notes.length) f.evidence = { ...f.evidence, notes: [...((f.evidence as { notes?: string[] }).notes ?? []), ...notes.slice(0, 10)] } as DerivedFinding["evidence"];
+}
+
 /** Converted searches, then stored research, then organic searches, five a run in all. */
-export function addKeywordPayloads(a: DetectArgs): DerivedFinding[] {
+export function addKeywordPayloads(a: DetectArgs, skipped: SkipTally = skipTally()): DerivedFinding[] {
   let room = MAX_NEW_KEYWORDS;
   const taken = new Set<string>();
   const put = (f: DerivedFinding, list: AddKeywordItem[]) => {
@@ -92,12 +107,19 @@ export function addKeywordPayloads(a: DetectArgs): DerivedFinding[] {
     const f = a.findings.find((x) => x.findingType === "converting_search_term" && x.entityId === `${cp.campaignId}:promote_terms`);
     if (!f) continue;
     const list: AddKeywordItem[] = [];
+    const notes: string[] = [];
     for (const q of cp.queries) {
-      if (room <= 0 || taken.has(norm(q.term)) || termRefusal(q.term, a.facts)) continue;
+      const why = termRefusal(q.term, a.facts) ?? (taken.has(norm(q.term)) ? ALREADY_PROPOSED : room <= 0 ? NO_ROOM : null);
+      if (why) {
+        bump(skipped.converted, why);
+        notes.push(`"${q.term}" not added: ${why}.`);
+        continue;
+      }
       list.push({ campaignId: cp.campaignId, term: q.term, source: "search_term", reason: `Converted ${q.conversions} times and is not a keyword.` });
       taken.add(norm(q.term));
       room--;
     }
+    note(f, notes);
     put(f, list);
   }
 
@@ -121,7 +143,7 @@ export function addKeywordPayloads(a: DetectArgs): DerivedFinding[] {
         room--;
       }
     }
-    f.evidence = { ...f.evidence, notes: [...((f.evidence as { notes?: string[] }).notes ?? []), ...notes.slice(0, 10)] } as DerivedFinding["evidence"];
+    note(f, notes);
     put(f, list);
   }
 
@@ -137,7 +159,7 @@ export function addKeywordPayloads(a: DetectArgs): DerivedFinding[] {
     if (Math.max(volumes.get(norm(q.query)) ?? 0, q.impressions) < GAP_MIN_TERM_VOLUME) continue;
     if (!(ageDays(a.facts.now, q.readOn) <= MAX_RESEARCH_AGE_DAYS)) continue;
     const p = placeIdea(a, q.query);
-    if ("why" in p) continue;
+    if ("why" in p) { bump(skipped.organic, p.why); continue; }
     list.push({ ...p.item, campaignId: p.item.campaignId, term: q.query, source: "search_console", dataDate: q.readOn, reason: `${q.impressions} organic impressions, ${q.clicks} clicks, and nothing bids on it.` });
     taken.add(norm(q.query));
     room--;
@@ -166,6 +188,60 @@ export function pausePayloads(a: DetectArgs): void {
       [{ entity: "keyword", resourceName: f.entityId, action: "pause", fromStatus: "ENABLED", label: f.entityName, reason: "Spent with no conversions." }],
       `Pause the keyword "${f.entityName}".`, "Refused if it ever converted or has a lead tied to it. Undo switches it back on.");
   }
+}
+
+const OWN_GUARD = "Only a keyword this system added and nobody has touched. Refused if it ever converted or has a lead tied to it. Undo switches it back on.";
+
+/**
+ * A keyword the automation added that it would refuse today (one unproven word),
+ * filed as a `dead_keyword` pause for the normal approver. `unjudged` = how many
+ * could not be judged because a read was missing.
+ */
+export async function ownKeywordFindings(a: DetectArgs): Promise<{ added: DerivedFinding[]; unjudged: number }> {
+  const own = a.facts.ownKeywords;
+  const added: DerivedFinding[] = [];
+  if (own === null) return { added, unjudged: 1 };
+  const names = Array.from(new Set((own ?? []).filter((k) => oneWordRefusal(k.term)).map((k) => k.resourceName)))
+    .filter((n) => !a.findings.some((f) => f.findingType === "dead_keyword" && f.entityId === n));
+  if (!names.length) return { added, unjudged: 0 };
+  if (a.facts.leads == null || a.facts.protectedPatterns == null) return { added, unjudged: names.length };
+  const events = await recentChanges(a.customer, a.facts.now);
+  let unjudged = 0;
+  for (const resourceName of names) {
+    if (events == null || own!.some((k) => k.resourceName === resourceName && k.untouched === null)) { unjudged++; continue; }
+    // No date filter: whether it ever converted is a lifetime question.
+    const r = (await a.customer.query(`
+      SELECT ad_group_criterion.resource_name, ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type,
+             ad_group_criterion.status, ad_group_criterion.cpc_bid_micros, ad_group_criterion.final_urls, ad_group.id, campaign.id,
+             metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.all_conversions
+        FROM keyword_view
+       WHERE ad_group_criterion.resource_name = ${gaqlString(resourceName)}`)) as any[];
+    const k = r[0]?.ad_group_criterion;
+    if (!k || r.some((x) => Number(x.metrics?.conversions ?? 0) > 0 || Number(x.metrics?.all_conversions ?? 0) > 0)) continue;
+    const text = String(k.keyword?.text ?? "");
+    if (ownKeywordRefusal(own, resourceName, {
+      text, matchType: EXACT_MATCH(k.keyword?.match_type), status: enumName(ENTITY_STATUS, k.status),
+      bidMicros: Number(k.cpc_bid_micros ?? 0), finalUrls: (k.final_urls ?? []).length,
+    }, events)) continue;
+    if (a.facts.protectedPatterns.some((p) => text.toLowerCase().includes(p.toLowerCase()))) continue;
+    if (leadTied(a.facts, String(r[0].ad_group?.id ?? ""), resourceName.split("~")[1]!, text)) continue;
+    const sum = (key: string) => r.reduce((s, x) => s + Number(x.metrics?.[key] ?? 0), 0);
+    const f: DerivedFinding = {
+      entityType: "keyword", entityId: resourceName, entityName: text, campaignId: String(r[0].campaign?.id ?? "") || null,
+      findingType: "dead_keyword", severity: "low", riskLevel: "low", applicability: "api",
+      title: `Keyword "${text}" is one unproven word this system added`,
+      summary: "It was added as a new keyword, has never converted and no lead is tied to it. One word on its own can mean something else, so it would not be added today.",
+      evidence: { metrics: { costMicros: sum("cost_micros"), clicks: sum("clicks"), conversions: 0 }, windowStart: a.input.windowStart, windowEnd: a.input.windowEnd,
+        lines: [`$${(sum("cost_micros") / 1e6).toFixed(2)} · ${sum("clicks")} clicks · 0 conversions since it was added`] },
+      estImpactCents: 0, impactUnit: "usd_month", impactAssumption: "No saving is claimed.",
+      changePayload: null, guardNote: "",
+    };
+    attach(f, "entity_status", "entityStatus",
+      [{ entity: "keyword", resourceName, action: "pause", fromStatus: "ENABLED", label: text, reason: "Added by this system as a single unproven word.", ownAdded: true }],
+      `Pause the keyword "${text}".`, OWN_GUARD);
+    added.push({ ...f, rank: rankImpact(f, [], a.input.economics, null) });
+  }
+  return { added, unjudged };
 }
 
 /** Over target: tighten a set target, or lower manual bids. Rank-limited and manual: raise proven keywords under 20%. */
@@ -231,6 +307,7 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
   for (const f of rows) {
     const thin = f.findingType === "thin_ad_group";
     const list: RsaItem[] = [];
+    const notes: string[] = [];
     for (const row of a.input.ads) {
       if (list.length >= MAX_RSA_ITEMS) break;
       if (!thin && !["POOR", "AVERAGE"].includes(String(row.adStrength ?? "").toUpperCase())) continue;
@@ -247,8 +324,13 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
         ownHeadlines: running.flatMap((x) => x.headlines), ownDescriptions: running.flatMap((x) => x.descriptions) });
       if (!finalUrl || !copy || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
       if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: runningTexts(ads), services, competitorNames: a.facts.competitorNames }).length) continue;
+      if (nearCopy(copy, own.filter((x) => x.status === "ENABLED"))) {
+        notes.push(`"${row.adGroupName}" gets no new ad: most of its headlines and descriptions already run together in one ad there.`);
+        continue;
+      }
       list.push({ adGroupResourceName: group, ...copy, finalUrl, reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
     }
+    note(f, notes);
     if (list.length) {
       attach(f, "create_rsa", "createRsa", list, `Add one responsive search ad to ${list.length} ad group(s), alongside what runs.`,
         "Nothing is edited. Every line comes from a running ad or a confirmed service. Undo pauses the new ad.");
@@ -317,21 +399,36 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
   const step = async (what: string, run: () => void | Promise<void>) => {
     try { await run(); } catch (e) { failed.push(`${what}: ${e instanceof Error ? e.message : e}`); }
   };
-  await step("new keywords", () => { added.push(...addKeywordPayloads(a)); });
+  const skipped = skipTally();
+  await step("new keywords", () => { added.push(...addKeywordPayloads(a, skipped)); });
   await step("pauses", () => pausePayloads(a));
+  let ownUnjudged = 0, ownRaised = 0;
+  await step("our own keywords", async () => {
+    const own = await ownKeywordFindings(a);
+    added.push(...own.added);
+    ownRaised = own.added.length;
+    ownUnjudged = own.unjudged;
+  });
   await step("bidding", () => biddingPayloads(a));
   await step("new ads", () => rsaPayloads(a));
   await step("phrase negatives", async () => { added.push(...await phraseFindings(a)); });
   const withPayload = [...a.findings, ...added].filter((f) => f.changePayload && f.changePayload.op !== "budgets" && f.changePayload.op !== "campaignNegatives").length;
   const unreadTypes = new Map<string, string>();
   if (failed.length || a.facts.leads == null) unreadTypes.set(PHRASE_FINDING_TYPE, `could not read: ${failed.join("; ") || "leads and clicks"}`);
+  // Our own bad keywords are dead_keyword rows too: one not judged this run is not one that cleared.
+  if (ownUnjudged || failed.some((f) => f.startsWith("our own keywords"))) unreadTypes.set("dead_keyword", "could not judge the keywords this system added");
   // The organic-search row is a keyword_gap row: a read it depends on failing is not the gap closing.
   if (a.organic == null || a.facts.brandPatterns == null || a.input.existingKeywords == null || a.input.negativeRules?.byCampaign == null || failed.some((f) => f.startsWith("new keywords"))) {
     unreadTypes.set("keyword_gap", "could not read what the organic searches are judged against");
   }
   return {
     added, unreadTypes,
-    log: [`ads operations: ${withPayload} finding(s) carry a payload${a.organic == null ? " · organic searches not read" : ""}${failed.length ? ` · ${failed.join("; ")}` : ""}`],
+    log: [
+      `ads operations: ${withPayload} finding(s) carry a payload${a.organic == null ? " · organic searches not read" : ""}${failed.length ? ` · ${failed.join("; ")}` : ""}`,
+      ...(ownRaised || ownUnjudged ? [`keywords this system added: ${ownRaised} to pause · ${ownUnjudged} could not be judged`] : []),
+      ...(skipped.converted.size ? [skipLine("converting searches", skipped.converted)] : []),
+      ...(skipped.organic.size ? [skipLine("organic searches", skipped.organic)] : []),
+    ],
   };
 }
 

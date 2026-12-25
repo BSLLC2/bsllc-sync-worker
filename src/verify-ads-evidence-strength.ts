@@ -45,6 +45,14 @@ ok("a campaign with no conversions has no rate, so nothing under it is called de
 const noConv = keywordZeroReading({ clicks: 500, campaignClicks: 400, campaignConversions: 0 });
 ok("…and 500 clicks against a campaign that never converts is still cannot-tell, not dead", !noConv.enough);
 
+// Campaign: $1,300 over 13 conversions = $100 each. $300 of spend is 3 expected.
+const byCost = (keywordCostMicros: number) => keywordZeroReading({ clicks: 5, ...camp, keywordCostMicros, campaignCostMicros: 1_300_000_000 });
+ok("5 clicks that cost three conversions' worth are enough", byCost(300_000_000).enough && (byCost(300_000_000).chanceByCost ?? 1) <= ZERO_CHANCE_MAX, byCost(300_000_000).line);
+ok("5 clicks that cost two conversions' worth are not", !byCost(200_000_000).enough);
+ok("enough clicks still count where the spend is small", keywordZeroReading({ clicks: 28, ...camp, keywordCostMicros: 1_000_000, campaignCostMicros: 1_300_000_000 }).enough);
+ok("one expensive click is one person, not a dead keyword", !keywordZeroReading({ clicks: 1, ...camp, keywordCostMicros: 900_000_000, campaignCostMicros: 1_300_000_000 }).enough);
+ok("no campaign conversion means no cost reading either", keywordZeroReading({ clicks: 5, campaignClicks: 100, campaignConversions: 0, keywordCostMicros: 9e9, campaignCostMicros: 9e9 }).chanceByCost === null);
+
 console.log("\n2. A cost target needs conversions to steer on, and tracking it can trust");
 ok("a campaign with 13 conversions is not target-ready",
   !targetReadiness({ conversions: 13, trackingTrusted: true }).ready);
@@ -111,6 +119,34 @@ const kw = (text: string, clicks: number): KeywordRow => ({
 const term = (t: string, clicks: number, costMicros: number): SearchTermRow => ({
   term: t, campaignId: "900", campaignName: "Search — Treatment", adGroupName: "Core", costMicros, clicks, conversions: 0, allConversions: 0,
 });
+
+console.log("\n7. Money moves between campaigns with no increase in the total");
+{
+  const donor = campaign({ dailySpend: { avgMicros: 49_000_000, daysWithData: 30 }, id: "901", name: "Broad", budgetResourceName: "customers/1234567890/campaignBudgets/951", budgetShared: false, costMicros: 2_000_000_000, clicks: 400, conversions: 20 });
+  const receiver = campaign({ id: "900", budgetShared: false, costMicros: 600_000_000, conversions: 20, budgetLostShare: 0.3 });
+  const moveOf = (d: CampaignRow, r: CampaignRow, over: Partial<AuditInput> = {}) => evaluate(input({ campaigns: [r, d], ...over }))
+    .find((f) => f.findingType === "budget_limited" && (f.evidence as any).kind === "budget_move");
+  const m = moveOf(donor, receiver);
+  const body = (m?.changePayload?.body ?? []) as any[];
+  const delta = body.map((b) => Math.round(b.newDailyUsd * 1e6) - b.fromDailyMicros);
+  // $50 budget lowered 15% to $42.50, spending $49: $6.50 really stops.
+  ok("a capped campaign under the ceiling takes from one above it, the reduction first", body.length === 2 && delta[0] === -7_500_000 && delta[1] === 6_500_000, JSON.stringify(delta));
+  ok("the evidence carries what the donor spends", (m?.evidence as any).donorAvgDailyMicros === 49_000_000 && (m?.evidence as any).donorSpendDays === 30
+    && m?.evidence.metrics.donorAvgDailyMicros === undefined);
+  const spends = (avgMicros: number, daysWithData = 30) => moveOf({ ...donor, dailySpend: { avgMicros, daysWithData } }, receiver);
+  ok("a donor already under its new budget gives nothing", !spends(40_000_000) && !spends(42_500_000));
+  ok("fewer than 14 days with spend gives nothing", !spends(49_000_000, 13) && !!spends(49_000_000, 14));
+  ok("unread spend gives nothing", !moveOf({ ...donor, dailySpend: null }, receiver));
+  ok("the step is within 15% of the donor and under 20% of the receiver", -delta[0]! <= 7_500_000 && delta[1]! < 10_000_000);
+  ok("the row names both campaigns", (m?.evidence as any).donorCampaignId === "901" && (m?.evidence as any).receiverCampaignId === "900");
+  ok("a shared donor gives nothing", !moveOf({ ...donor, budgetShared: true }, receiver));
+  ok("a budget not read as unshared gives nothing", !moveOf({ ...donor, budgetShared: null }, receiver));
+  ok("a donor with too few conversions gives nothing", !moveOf({ ...donor, conversions: 14 }, receiver));
+  ok("a gap inside the noise gives nothing", !moveOf({ ...donor, costMicros: 1_000_000_000 }, receiver));
+  ok("no approved ceiling, no move", !moveOf(donor, receiver, { economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: null, cplCeilingMonth: null } }));
+  ok("with no donor the capped row is as it was", evaluate(input({ campaigns: [receiver] })).find((f) => f.findingType === "budget_limited")?.changePayload?.op === "budgets"
+    && (evaluate(input({ campaigns: [receiver] })).find((f) => f.findingType === "budget_limited")!.changePayload!.body as any[]).length === 1);
+}
 
 console.log("\n5. dead_keyword: the real rule honours the click line");
 {
@@ -182,7 +218,7 @@ console.log("\n7. The wasted-search-term list leaves out one-click terms and cor
   ok("…and a one-click term is still absent", !/"one click wonder"/.test(ulines));
 }
 
-ok("the ruleset version is 12", ADS_RULESET_VERSION === 12);
+ok("the ruleset version is 13", ADS_RULESET_VERSION === 13);
 
 console.log(`\n${"─".repeat(72)}`);
 console.log(failures === 0 ? "All checks passed." : `${failures} check(s) FAILED.`);

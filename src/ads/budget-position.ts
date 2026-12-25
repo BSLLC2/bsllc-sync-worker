@@ -4,6 +4,8 @@
  * accounts, and raises approved but not applied. Anything unreadable refuses.
  */
 import type pg from "pg";
+import { isBudgetMove } from "./apply-guards.js";
+import { verifyMove } from "./budget-move.js";
 import { raiseRefusal, type RaiseConsentState } from "./budget-consent.js";
 
 const DAYS_PER_MONTH = 30.4;
@@ -34,6 +36,11 @@ export async function googleRaiseRefusal(c: pg.Client, a: RaiseRead): Promise<st
   const moves = movesOf(a.body);
   if (!moves) return "the budget change does not say what it moves from and to. Nothing was changed.";
   if (!moves.some((m) => m.to > m.from)) return null;
+  // A move proved live adds nothing to the month. Anything not proved counts its raise in full, below.
+  if (isBudgetMove(a.body)) {
+    const customer = await a.customerFor(a.accountId).catch(() => null);
+    if (customer && (await verifyMove(customer, a.body, a.now)).ok) return null;
+  }
   const unread = (what: string) => `could not read ${what}, so the budget was not raised. Nothing was changed.`;
   let what = "the approved budget";
   try {

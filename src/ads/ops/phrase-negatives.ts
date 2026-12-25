@@ -12,7 +12,7 @@ import { serviceBlockVerdict, type ConfirmedService } from "../service-relevance
 import { norm, usableAsKeyword } from "./exact-negatives.js";
 import { readTerms, tiedTerms } from "./exact-negatives-read.js";
 import { readKeywords } from "./add-keywords.js";
-import { emptyResult, items, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts } from "./common.js";
+import { emptyResult, items, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts, sayReadBack, missingCriteria } from "./common.js";
 
 export const MAX_PHRASE_ITEMS = 20;
 /** Conversions are looked for over a year, leads over ninety days. */
@@ -121,6 +121,11 @@ export async function applyPhraseNegatives(ctx: OpCtx, body: unknown): Promise<O
     out.rollback = created.map((n) => `phrase negative: remove ${n}`);
     out.results = [{ op: "phraseNegatives", detail: res }];
     ctx.say(`     APPLIED — ${created.length} criteria created`);
+    await sayReadBack(ctx.say, async () => {
+      let found = 0;
+      for (const [id] of campaigns) found += created.length - await missingCriteria(ctx.customer, id, created, created.length);
+      return payload.length - found;
+    });
   }
   return out;
 }

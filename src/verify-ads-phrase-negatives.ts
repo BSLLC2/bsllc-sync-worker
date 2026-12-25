@@ -32,6 +32,7 @@ async function main() {
   ok("a dry run writes nothing", (await run(f, [item()], {}, false)).priorValues.length === 0 && f.writes.length === 0 && f.validated === 1);
   const out = await run(f, [item()]);
   ok("a competitor's name is added as a phrase negative", count(f) === 1 && f.writes[0]!.payload[0].keyword.match_type === "PHRASE" && f.writes[0]!.payload[0].negative === true);
+  ok("and is read back", out.log.some((l) => l.includes("APPLIED and read back")), out.log.join(" | "));
   await rollbackChangeSet(f.customer, out.priorValues, { apply: true, onLog: () => {} });
   ok("undo removes it", count(f) === 0);
 

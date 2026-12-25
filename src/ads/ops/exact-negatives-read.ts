@@ -144,16 +144,20 @@ export function toFinding(c: ExactNegCandidate, windowStart: string, windowEnd: 
     summary: `${c.payload.body[0]!.reason} An exact negative stops this one search and no other.`,
     evidence: {
       operation: OPERATION,
+      // Outside `metrics`, which feed the evidence hash and would re-raise dismissed rows.
+      spendBasis: c.thresholdsUsed.spendBasis, spendThresholdMicros: c.thresholdsUsed.spendThresholdMicros,
       metrics: { costMicros: c.evidence.costMicros, clicks: c.evidence.clicks, conversions: c.evidence.conversions },
       windowStart, windowEnd,
       lines: [
         `"${c.term}" in ${campaign}: ${usd(c.evidence.costMicros)}, ${c.evidence.clicks} clicks, no conversions, first click ${c.evidence.firstSeen}`,
-        `Spend passed ${Math.round(c.thresholdsUsed.spendShare * 100)}% of the value of one lead (${usd(c.thresholdsUsed.spendThresholdMicros ?? 0)}).`,
+        c.thresholdsUsed.spendBasis === "cpl_ceiling"
+          ? `Spend passed the approved cost-per-lead ceiling (${usd(c.thresholdsUsed.spendThresholdMicros ?? 0)}).`
+          : `Spend passed ${Math.round(c.thresholdsUsed.spendShare * 100)}% of the value of one lead (${usd(c.thresholdsUsed.spendThresholdMicros ?? 0)}).`,
         c.thresholdsUsed.clickToLeadSource === "default"
           ? `How long a click takes to become a lead is not known for this client, so ${c.thresholdsUsed.clickToLeadDays} days was allowed.`
           : `A lead was allowed ${c.thresholdsUsed.clickToLeadDays} days to arrive, from this client's own record.`,
       ],
-    },
+    } as DerivedFinding["evidence"],
     estImpactCents: Math.round((c.expectedEffect.savedMicrosPer30d ?? 0) / 10_000),
     impactUnit: "usd_month",
     impactAssumption: c.expectedEffect.basis,
@@ -227,6 +231,7 @@ export async function gatherExactNegatives(args: {
       customerValueCents: p.economics?.customerValueCents ?? null,
       closeRatePct: p.economics?.closeRatePct ?? null,
       clickToLeadDays: clickToLeadDays(leads, p.conversionLag),
+      cplCeilingCents: p.economics?.cplCeilingCents ?? null,
       cutValueCents: cutValueCents({ customerValueCents: p.economics?.customerValueCents ?? null, closeRatePct: p.economics?.closeRatePct ?? null }),
     },
     humanChangeEvents: changes,

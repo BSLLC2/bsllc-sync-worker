@@ -74,6 +74,19 @@ const window = { accountId: "999", windowStart: "2026-09-22", windowEnd: "2026-1
     assert.equal(switchRefusal([sw({})], { ...me, automation: false }), null);
     refused(switchRefusal([sw({ covers: "all" })], { ...me, automation: false }), /stop switch/);
   });
+  await t("a budget move needs both budget grants and obeys both switches", async () => {
+    const body = [{ campaign: "A", fromDailyMicros: 100_000_000, newDailyUsd: 90 }, { campaign: "B", fromDailyMicros: 50_000_000, newDailyUsd: 59 }];
+    const evidenceJson = JSON.stringify({ kind: "budget_move" });
+    const moved: ChangeToCheck = { ...change, findingType: "budget_limited", payload: { op: "budgets", body }, evidenceJson };
+    assert.equal(operationKey(moved.payload, evidenceJson, "budget_limited"), "budget_raise");
+    assert.equal(operationKey(moved.payload, null, "budget_limited"), "unregistered");
+    assert.equal(operationKey({ op: "budgets", body: [body[0], { ...body[1], newDailyUsd: 99 }] }, evidenceJson, "budget_limited"), "unregistered");
+    const granted = (permissions: string[]) => ({ automation_actors: [{ enabled: true, permissions_json: JSON.stringify(permissions) }] });
+    assert.equal(await applyRefusal(db(granted(["budget_raise", "budget_return"])), moved, now), null);
+    refused(await applyRefusal(db(granted(["budget_raise"])), moved, now), /budget_return/);
+    refused(await applyRefusal(db(granted(["budget_return"])), moved, now), /budget_raise/);
+    refused(await applyRefusal(db({ ...granted(["budget_raise", "budget_return"]), ads_autonomy_switches: [sw({ scope: "action", operation: "budget_return" })] }), moved, now), /stop switch/);
+  });
   await t("switch: stops at once, with no cached read", async () => {
     const rows: SwitchRow[] = [];
     const live = db({ ads_autonomy_switches: rows });
