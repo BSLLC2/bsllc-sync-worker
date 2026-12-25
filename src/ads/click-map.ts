@@ -12,7 +12,7 @@
  *
  *  · READ-ONLY. One SELECT per account per day. Nothing is written to any ad platform.
  *  · KEEP ONLY A CLICK THAT BECAME A LEAD. The click record is every click the account received. A click is kept only when its
- *    click id is already on one of THIS client's enquiries, so the table holds no click that did not become a lead. No name,
+ *    click id is already on one of THIS client's enquiries or CRM records, so the table holds no click that did not become a lead. No name,
  *    phone, email, search text or page is read into it: the query does not ask for them.
  *  · ONE DAY AT A TIME. The platform serves the click record for a single date per query, so each day is its own SELECT.
  *  · COVERAGE IS A RECORD. `ads_click_scans` says how far the account was read in full. A lead older than `covered_from` was never
@@ -103,7 +103,7 @@ export async function ensureClickTables(c: pg.Client): Promise<void> {
 
 /**
  * The click ids already on this client's enquiries, recent enough that the platform may still hold the click.
- * With `clientId` (R24) the click ids CallTrackingMetrics stored on this client's calls (`ctm_calls.gclid`) are
+ * With `clientId` (R24) the click ids on the client's CRM rows and those CallTrackingMetrics stored on its calls (`ctm_calls.gclid`) are
  * known too, so a call ties to its campaign through the same map. A dashboard without that table reads forms only.
  */
 export async function loadKnownClickIds(c: pg.Client, clientSlug: string, today: string, clientId?: string): Promise<Set<string>> {
@@ -123,6 +123,15 @@ export async function loadKnownClickIds(c: pg.Client, clientSlug: string, today:
         [clientId, since],
       );
       for (const r of calls.rows) out.add(r.gclid);
+    }
+    // The click ids the client's CRM holds on its own inquiries and deals (src/crm-inquiries.ts). Same client only. No date
+    // cut: a CRM contact's created date is not its click date, and the platform only returns clicks inside the days read.
+    const crm = await c.query<{ ok: boolean }>(`SELECT to_regclass('lead_attributions') IS NOT NULL AS ok`);
+    if (crm.rows[0]?.ok) {
+      const ids = await c.query<{ gclid: string }>(
+        `SELECT DISTINCT btrim(gclid) AS gclid FROM lead_attributions
+          WHERE client_id = $1 AND gclid IS NOT NULL AND btrim(gclid) <> '' AND NOT is_sample`, [clientId]);
+      for (const r of ids.rows) out.add(r.gclid);
     }
   }
   return out;

@@ -30,8 +30,9 @@ export type ValueMode = (typeof VALUE_MODES)[number];
 export const MODES = ["dry", "validate", "send"] as const;
 export type RunMode = (typeof MODES)[number];
 
-/** `source` is absent for a sales sheet and "crm_deals" for the CRM (R208, src/ads/crm-deals.ts). */
-export interface AllowEntry { action: string; source?: "crm_deals" }
+/** `source` is absent for a sales sheet, "crm_deals" for BS LLC's own CRM (R208, src/ads/crm-deals.ts) and "crm_bookings" for a client's
+ *  CRM bookings already stored in lead_attributions (click id only, same value setting and 90 day rule as a sheet). */
+export interface AllowEntry { action: string; source?: "crm_deals" | "crm_bookings" }
 export interface AllowList { list: Record<string, AllowEntry>; fault: string | null }
 
 const slugOk = (s: string) => /^[a-z0-9][a-z0-9-]{1,80}$/.test(s);
@@ -49,7 +50,7 @@ export function parseAllowList(raw: string | null | undefined): AllowList {
       return { list: {}, fault: `The allow-list entry for "${slug.slice(0, 40)}" is not a client name with an action name, so no client is allowed.` };
     }
     const source = v && typeof v === "object" ? (v as { source?: unknown }).source : undefined;
-    if (source !== undefined && source !== "crm_deals") return { list: {}, fault: `The allow-list entry for "${slug.slice(0, 40)}" names a source that does not exist, so no client is allowed.` };
+    if (source !== undefined && source !== "crm_deals" && source !== "crm_bookings") return { list: {}, fault: `The allow-list entry for "${slug.slice(0, 40)}" names a source that does not exist, so no client is allowed.` };
     list[slug] = source ? { action: action.trim(), source } : { action: action.trim() };
   }
   return { list, fault: null };

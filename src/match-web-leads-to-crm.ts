@@ -7,6 +7,7 @@ import {
   fetchHubspotDealsWithContacts, hsFetchAll, HS_CONTACT_PROPS, hubspotDealStage, hubspotDealSource, resolveHubspotToken,
   ensureLeadAttributionsTable, writeAttributions, ymd,
 } from "./attribution.js";
+import { INQUIRY_RULES, CONVERSION_PROPS, addCrmInquiries, inquiryLines, isCrmOnlyInquiry, type InquiryRule } from "./crm-inquiries.js";
 import { detectSampleRecords, suspicionLine, verdictFor, type CrmRecordShape } from "./sample-detect.js";
 
 /**
@@ -32,7 +33,7 @@ const onlySlug = (argv.find((a) => a.startsWith("--client="))?.slice("--client="
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 const usd = (cents: number) => "$" + Math.round(cents / 100).toLocaleString("en-US");
 
-interface ClientRow { id: string; name: string; contract_start: string | null; sources: string[] }
+interface ClientRow { id: string; name: string; contract_start: string | null; healthcare: boolean | null; sources: string[] }
 
 // ── D365 ──
 const FTS_LABEL = new Map<number, string>(Object.entries(FTS).map(([k, v]) => [v, k.toLowerCase().replace(/_/g, " ")]));
@@ -166,7 +167,9 @@ async function d365Rows(cfg: D365Config, client: ClientRow, idx: Awaited<ReturnT
 // ── HubSpot ──
 async function hubspotRows(token: string, client: ClientRow, idx: Awaited<ReturnType<typeof loadWebInquiryIndex>>, since: string): Promise<AttributionRow[]> {
   const { deals, contactsById } = await fetchHubspotDealsWithContacts(token);
-  const contacts = await hsFetchAll(token, "contacts", HS_CONTACT_PROPS);
+  // Inquiries from the CRM itself: only a client with a written rule, and never a healthcare client (a null flag is not a "no").
+  const rule: InquiryRule | null = client.healthcare === false ? INQUIRY_RULES[client.id] ?? null : null;
+  const contacts = await hsFetchAll(token, "contacts", rule ? [...HS_CONTACT_PROPS, ...CONVERSION_PROPS] : HS_CONTACT_PROPS);
   console.log(`  HubSpot: ${deals.length} deal(s), ${contacts.length} contact(s)`);
   const rows: AttributionRow[] = [];
   const slug = slugify(client.name);
@@ -210,7 +213,10 @@ async function hubspotRows(token: string, client: ClientRow, idx: Awaited<Return
       sampleSuspect: false, sampleReason: null,
     });
   }
-  return rows;
+  if (!rule) return rows;
+  const found = addCrmInquiries(rows, contacts, deals, rule, { id: client.id, slug }, since);
+  console.log(inquiryLines(found.counts, rule));
+  return found.rows;
 }
 
 function summarize(rows: AttributionRow[], webCount: number, crm: "d365" | "hubspot"): string {
@@ -223,7 +229,7 @@ function summarize(rows: AttributionRow[], webCount: number, crm: "d365" | "hubs
   const won = rows.filter((r) => r.stage === "won" && attributed(r) && (!floor || (!!r.wonOn && r.wonOn >= floor)));
   const pipeline = rows.filter((r) => r.recordType !== "lead" && (r.stage === "open" || r.stage === "qualified") && attributed(r));
   const matched = new Set(rows.filter((r) => r.webInquiryId && !r.isSample).map((r) => r.webInquiryId)).size;
-  const leadsOurs = rows.filter((r) => r.recordType === "lead" && attributed(r)).length;
+  const leadsOurs = rows.filter((r) => r.recordType === "lead" && !isCrmOnlyInquiry(r) && attributed(r)).length;
   const unsourced = rows.filter((r) => r.stage === "won" && !r.isSample && r.bucket === "unknown" && !r.webInquiryId).length;
   // Matched, unsourced, and the record already existed when our lead arrived —
   // a repeat customer who happened to touch a tracked channel. Counted by
@@ -255,9 +261,9 @@ async function main() {
   let failures = 0;
   try {
     const { rows: clients } = await c.query<ClientRow>(
-      `SELECT c.id, c.name, c.contract_start, array_agg(cm.source) AS sources FROM clients c
+      `SELECT c.id, c.name, c.contract_start, c.healthcare, array_agg(cm.source) AS sources FROM clients c
          JOIN connector_mappings cm ON cm.client_id = c.id AND cm.enabled AND cm.source IN ('d365', 'hubspot')
-        WHERE c.status IN ('launch', 'active') GROUP BY c.id, c.name, c.contract_start ORDER BY c.name`);
+        WHERE c.status IN ('launch', 'active') GROUP BY c.id, c.name, c.contract_start, c.healthcare ORDER BY c.name`);
     const targets = clients.filter((cl) => !onlySlug || slugify(cl.name) === onlySlug);
     console.log(`match-web-leads-to-crm — ${targets.length} client(s) with a CRM connector${dryRun ? " (dry-run, nothing written)" : ""}`);
     if (!dryRun) await ensureLeadAttributionsTable(c);
