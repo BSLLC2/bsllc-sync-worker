@@ -46,7 +46,7 @@ import {
 } from "./ads/run-summary.js";
 import { ADS_RULESET_VERSION, type AuditAccounting, type DerivedFinding } from "./ads/rules.js";
 import {
-  upsertFinding, sweepResolved, sweepUnauditedAccounts, writeRunRecord, normaliseAccountId, supersedeFindings,
+  appliedListItems, upsertFinding, sweepResolved, sweepUnauditedAccounts, writeRunRecord, normaliseAccountId, supersedeFindings,
 } from "./ads/store.js";
 import { readFileSync } from "node:fs";
 
@@ -303,7 +303,7 @@ async function storeSection(url: string) {
         window_start TEXT, window_end TEXT, est_impact_cents INTEGER, impact_unit TEXT DEFAULT 'usd_month', impact_assumption TEXT,
         change_payload_json TEXT, guard_note TEXT, ruleset_version INTEGER NOT NULL DEFAULT 1, narrative_engine TEXT NOT NULL DEFAULT 'rules',
         first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(), times_seen INTEGER NOT NULL DEFAULT 1,
-        proposed_at TIMESTAMPTZ, dismissed_by TEXT, dismissed_at TIMESTAMPTZ, dismissed_reason TEXT,
+        proposed_at TIMESTAMPTZ, applied_at TIMESTAMPTZ, outcomes_json TEXT, dismissed_by TEXT, dismissed_at TIMESTAMPTZ, dismissed_reason TEXT,
         rank_cents INTEGER, rank_basis TEXT, rank_why TEXT);
       CREATE UNIQUE INDEX uq_ads_findings_key ON ads_findings (client_id, platform, account_id, entity_id, finding_type);
       CREATE TABLE ads_finding_events (id TEXT PRIMARY KEY, finding_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, note TEXT, detail_json TEXT, at TIMESTAMPTZ NOT NULL DEFAULT now());
@@ -406,6 +406,50 @@ async function storeSection(url: string) {
     const tripped = await sweepUnauditedAccounts(c, new Set(), ACTOR);
     ok("when the orphans are most of the book nothing is closed and the run says why",
       tripped.plan.refused && tripped.closedByGroup.length === 0 && (await statusOf(oRow)).status === "open");
+
+    section("8e2. An applied list change is a record; new items go to a further row");
+    const L = "7777777777";
+    const base = "900:wasted_terms";
+    const waste = (terms: string[], entityId = base) => finding("wasted_search_term", entityId, `${terms.length} terms`, {
+      evidence: { metrics: { termCount: terms.length, costMicros: terms.length * 1_000_000 }, windowStart: "2026-07-01", windowEnd: "2026-09-30", lines: terms },
+      changePayload: { op: "campaignNegatives", body: [{ campaign: "C", keywords: terms }], plainEnglish: "x", guard: "x" },
+    });
+    const up = (f: DerivedFinding) => upsertFinding(c, "L", "google_ads", L, f, ACTOR);
+    const rowOf = async (id: string) => (await c.query(`SELECT * FROM ads_findings WHERE id = $1`, [id])).rows[0];
+    const recordOf = async (id: string) => { const r = await rowOf(id); return JSON.stringify([r.status, r.evidence_json, r.evidence_hash, r.change_payload_json, r.outcomes_json, r.applied_at, r.title]); };
+    const keywordsOf = async (id: string) => JSON.parse((await rowOf(id)).change_payload_json).body[0].keywords.join(",");
+    const first = await up(waste(["alpha one"]));
+    await c.query(`UPDATE ads_findings SET status = 'approved' WHERE id = $1`, [first.id]);
+    ok("while a change is only approved the list waits", (await up(waste(["alpha one", "beta two"]))).outcome === "left_in_flight");
+    ok("an approved item counts as taken", (await appliedListItems(c, "L", "google_ads", L)).has("neg:900:alpha one"));
+    for (const status of ["applied", "verifying", "won", "lost"]) {
+      await c.query(`UPDATE ads_findings SET status = $2, applied_at = now(), outcomes_json = '[1]' WHERE id = $1`, [first.id, status]);
+      const before = await recordOf(first.id);
+      const same = await up(waste(["alpha one"]));
+      ok(`${status}: nothing new makes no row`, same.id === first.id && same.outcome === "left_in_flight");
+      const next = await up(waste(["alpha one", "beta two"]));
+      ok(`${status}: a new item is proposed on its own row`, next.id !== first.id && next.entityId === `${base}#2` && await keywordsOf(next.id) === "beta two"
+        && (await rowOf(next.id)).status === "proposed");
+      ok(`${status}: the record is unchanged`, await recordOf(first.id) === before);
+      await c.query(`DELETE FROM ads_findings WHERE id = $1`, [next.id]);
+    }
+    const second = await up(waste(["alpha one", "beta two"]));
+    const again2 = await up(waste(["alpha one", "beta two", "gamma three"]));
+    ok("the open further row is refreshed, not duplicated", again2.id === second.id && again2.outcome === "refreshed" && await keywordsOf(second.id) === "beta two,gamma three");
+    const sweptList = await sweepResolved(c, "L", "google_ads", L, new Set([pairKey(again2.entityId, "wasted_search_term")]), ACTOR, { currentRuleset: NOW });
+    ok("the sweep leaves it open on its own key", sweptList.closed.length === 0 && (await statusOf(second.id)).status === "proposed");
+    await c.query(`UPDATE ads_findings SET status = 'dismissed', dismissed_by = 'a person', dismissed_reason = 'no' WHERE id = $1`, [second.id]);
+    ok("a person's dismissal of the further row stays", (await up(waste(["alpha one", "beta two", "gamma three"]))).outcome === "left_dismissed");
+    await c.query(`UPDATE ads_findings SET status = 'reverted', applied_at = now() WHERE id = $1`, [second.id]);
+    const reverted = await recordOf(second.id);
+    const third = await up(waste(["alpha one", "beta two", "gamma three", "delta four"]));
+    ok("an undone change is not repeated and its row is kept", third.entityId === `${base}#3` && await keywordsOf(third.id) === "delta four" && await recordOf(second.id) === reverted);
+    await c.query(`UPDATE ads_findings SET status = 'applied', applied_at = now(), change_payload_json = NULL WHERE id = $1`, [third.id]);
+    ok("a record with no stored items keeps the list locked", (await up(waste(["epsilon five"]))).outcome === "left_in_flight");
+    const budget = finding("budget_limited", "900", "Budget");
+    const b1 = await up(budget);
+    await c.query(`UPDATE ads_findings SET status = 'applied', applied_at = now() WHERE id = $1`, [b1.id]);
+    ok("a finding that is not a list keeps its one row", (await up(budget)).id === b1.id);
 
     section("8f. The receipt");
     const summary = buildRunSummary({ upserts: [{ id: a.budget, title: "Brand — Core budget", outcome: "refreshed" }], closed: swept.closed, accounting: {

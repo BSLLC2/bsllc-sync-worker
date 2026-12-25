@@ -21,6 +21,7 @@ import type { ConfirmedService } from "../service-relevance.js";
 import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
+import { adKey, keywordKey } from "../list-items.js";
 import { factsWriter, validateAdCopy, type AdCopyWriter } from "./ad-copy.js";
 import { nearCopy, pageRefusal, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
@@ -84,13 +85,14 @@ function placeIdea(a: DetectArgs, term: string): { item: Pick<AddKeywordItem, "c
 const ageDays = (now: Date, ymd: string | null | undefined) => (ymd ? (now.getTime() - Date.parse(`${ymd}T00:00:00Z`)) / 86_400_000 : NaN);
 
 /** Why searches were passed over, by reason. Reasons only, never a search: one client is healthcare. */
-export interface SkipTally { converted: Map<string, number>; organic: Map<string, number> }
-export const skipTally = (): SkipTally => ({ converted: new Map(), organic: new Map() });
+export interface SkipTally { converted: Map<string, number>; organic: Map<string, number>; research: Map<string, number> }
+export const skipTally = (): SkipTally => ({ converted: new Map(), organic: new Map(), research: new Map() });
 const bump = (m: Map<string, number>, why: string) => m.set(why, (m.get(why) ?? 0) + 1);
 export const skipLine = (what: string, m: Map<string, number>) =>
   `${what} not added: ${Array.from(m).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${n} because ${why}`).join(" · ")}`;
 const NO_ROOM = `the limit of ${MAX_NEW_KEYWORDS} new keywords a run was reached`;
 const ALREADY_PROPOSED = "it is already proposed in this run";
+const ADDED_BEFORE = "an earlier change already added it";
 
 function note(f: DerivedFinding, notes: string[]) {
   if (notes.length) f.evidence = { ...f.evidence, notes: [...((f.evidence as { notes?: string[] }).notes ?? []), ...notes.slice(0, 10)] } as DerivedFinding["evidence"];
@@ -113,6 +115,7 @@ export function addKeywordPayloads(a: DetectArgs, skipped: SkipTally = skipTally
     for (const q of cp.queries) {
       let refusal = termRefusal(q.term, a.facts);
       if (refusal === NOT_COVERED && proven.has(`${cp.campaignId}|${norm(q.term)}`)) refusal = null;
+      if (a.input.appliedItems?.has(keywordKey(q.term))) refusal = ADDED_BEFORE;
       const why = refusal ?? (taken.has(norm(q.term)) ? ALREADY_PROPOSED : room <= 0 ? NO_ROOM : null);
       if (why) {
         bump(skipped.converted, why);
@@ -135,13 +138,20 @@ export function addKeywordPayloads(a: DetectArgs, skipped: SkipTally = skipTally
     if (!f) continue;
     const list: AddKeywordItem[] = [];
     const notes: string[] = [];
-    if (!fresh) notes.push(research?.ranAt ? `No keyword is proposed: the research is from ${research.ranAt}, more than ${MAX_RESEARCH_AGE_DAYS} days old.` : "No keyword is proposed: the research carries no date.");
-    else {
+    if (!fresh) {
+      notes.push(research?.ranAt ? `No keyword is proposed: the research is from ${research.ranAt}, more than ${MAX_RESEARCH_AGE_DAYS} days old.` : "No keyword is proposed: the research carries no date.");
+      for (const _ of g.terms) bump(skipped.research, research?.ranAt ? `the research is more than ${MAX_RESEARCH_AGE_DAYS} days old` : "the research carries no date");
+    } else {
       for (const t of g.terms) {
-        if (room <= 0 || taken.has(norm(t.keyword))) continue;
-        if (t.volume == null || t.volume < GAP_MIN_TERM_VOLUME) { notes.push(`"${t.keyword}" not added: under ${GAP_MIN_TERM_VOLUME} searches a month, or not reported.`); continue; }
+        const passed = a.input.appliedItems?.has(keywordKey(t.keyword)) ? ADDED_BEFORE : taken.has(norm(t.keyword)) ? ALREADY_PROPOSED : room <= 0 ? NO_ROOM : null;
+        if (passed) { bump(skipped.research, passed); continue; }
+        if (t.volume == null || t.volume < GAP_MIN_TERM_VOLUME) {
+          bump(skipped.research, `it has under ${GAP_MIN_TERM_VOLUME} searches a month, or none reported`);
+          notes.push(`"${t.keyword}" not added: under ${GAP_MIN_TERM_VOLUME} searches a month, or not reported.`);
+          continue;
+        }
         const p = placeIdea(a, t.keyword);
-        if ("why" in p) { notes.push(`"${t.keyword}" not added: ${p.why}.`); continue; }
+        if ("why" in p) { bump(skipped.research, p.why); notes.push(`"${t.keyword}" not added: ${p.why}.`); continue; }
         list.push({ ...p.item, campaignId: p.item.campaignId, term: t.keyword, source: "keyword_gap", dataDate: research!.ranAt!, reason: `${t.volume} searches a month and nothing bids on it.` });
         taken.add(norm(t.keyword));
         room--;
@@ -156,7 +166,7 @@ export function addKeywordPayloads(a: DetectArgs, skipped: SkipTally = skipTally
   const list: AddKeywordItem[] = [];
   const brand = a.facts.brandPatterns;
   for (const q of brand == null ? [] : a.organic ?? []) {
-    if (room <= 0 || taken.has(norm(q.query))) continue;
+    if (room <= 0 || taken.has(norm(q.query)) || a.input.appliedItems?.has(keywordKey(q.query))) continue;
     if (brand!.some((b) => q.query.toLowerCase().includes(b.toLowerCase()))) continue;
     if (!(q.clicks > 0 || (q.position != null && q.position >= 5 && q.position <= 20))) continue;
     // Impressions are a floor on searches, so they can stand in where research has no volume.
@@ -317,7 +327,7 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
       if (!thin && !["POOR", "AVERAGE"].includes(String(row.adStrength ?? "").toUpperCase())) continue;
       if (thin && a.input.ads.filter((x) => x.adGroupId === row.adGroupId).length >= 2) continue;
       const group = `customers/${a.accountId}/adGroups/${row.adGroupId}`;
-      if (done.has(group)) continue;
+      if (done.has(group) || a.input.appliedItems?.has(adKey(group))) continue;
       done.add(group);
       const own = ads.filter((x) => x.adGroupRn === group);
       if (own.some((x) => x.status === "ENABLED" && x.pinned)) continue;
@@ -531,6 +541,7 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
       ...(unproven.size ? [`converted searches no service covers: ${Array.from(unproven, ([w, n]) => `${n} ${w}`).join(" · ")}`] : []),
       ...(skipped.converted.size ? [skipLine("converting searches", skipped.converted)] : []),
       ...(skipped.organic.size ? [skipLine("organic searches", skipped.organic)] : []),
+      ...(skipped.research.size ? [skipLine("SEO-research keywords", skipped.research)] : []),
     ],
   };
 }

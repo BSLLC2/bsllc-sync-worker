@@ -1,4 +1,5 @@
 #!/usr/bin/env tsx
+import { enums } from "google-ads-api";
 import "dotenv/config";
 import { readFileSync } from "node:fs";
 import { CLOSURE_MARKER } from "./ads/store.js";
@@ -50,7 +51,7 @@ import {
 } from "./ads/impact-rank.js";
 import { refineNarrative } from "./ads/narrative.js";
 import { applyChangeSet, rollbackChangeSet, type ChangeSet, type PriorValue } from "./apply-ads-changes.js";
-import { enumName, CONVERSION_CATEGORY, TRACKING_STATUS, BIDDING_STRATEGY_TYPE, CONVERSION_LAG_BUCKET } from "./ads/google-ads-adapter.js";
+import { adGroupAdRow, enumName, CONVERSION_CATEGORY, TRACKING_STATUS, BIDDING_STRATEGY_TYPE, CONVERSION_LAG_BUCKET } from "./ads/google-ads-adapter.js";
 
 /**
  * Verifies the ads findings pipeline WITHOUT touching a live ad account.
@@ -417,6 +418,13 @@ async function main() {
   ok("the client's own brand term is never proposed as a negative", !negatives.some((k) => k.includes("northgate")), "protected-pattern filter at detection");
   ok("the terms that ARE over the floor are proposed", negatives.includes("emergency service near me") && negatives.includes("free service advice"), negatives.join(", "));
 
+  const wasteCampaign = wasted!.entityId.split(":")[0];
+  const later = evaluate({ ...FIXTURE, appliedItems: new Set([`neg:${wasteCampaign}:emergency service near me`]) })
+    .find((f) => f.findingType === "wasted_search_term" && f.entityId === wasted!.entityId);
+  const laterNegatives = (later?.changePayload?.body as { keywords: string[] }[] | undefined)?.[0]?.keywords ?? [];
+  ok("a negative an earlier change added is not proposed again, the others still are",
+    !laterNegatives.includes("emergency service near me") && laterNegatives.includes("free service advice")
+    && later!.evidence.metrics.termCount === wasted!.evidence.metrics.termCount! - 1, laterNegatives.join(", "));
   const budget = a.find((f) => f.findingType === "budget_limited" && f.entityName === "Search — Core Services");
   ok("a budget-capped CONVERTING campaign gets an API change", budget?.applicability === "api");
   const rank = a.find((f) => f.findingType === "rank_limited");
@@ -745,6 +753,12 @@ async function main() {
   ok("an integer nothing knows is passed through rather than guessed at",
     enumName(CONVERSION_CATEGORY, 99) === "99", "an unknown category reads as ambiguous, which is the safe direction");
   ok("nothing is decoded out of nothing", enumName(CONVERSION_CATEGORY, null) === null);
+// Ad type and strength arrive from the library as NUMBERS; compared as words they matched nothing.
+const rawAd = (strength: number | null) => adGroupAdRow({ campaign: { id: 1, name: "C" }, ad_group: { id: 2, name: "G" }, ad_group_ad: { ad: { id: 3, type: enums.AdType.RESPONSIVE_SEARCH_AD }, ad_strength: strength } });
+ok("a numeric ad strength reads as its name",
+  rawAd(enums.AdStrength.POOR).adStrength === "POOR" && rawAd(enums.AdStrength.AVERAGE).adStrength === "AVERAGE" && rawAd(enums.AdStrength.GOOD).adStrength === "GOOD");
+ok("a numeric ad type reads as its name", rawAd(4).adType === "RESPONSIVE_SEARCH_AD");
+ok("no ad strength is still nothing", rawAd(null).adStrength === null);
   const rawRow = { id: "1", name: "Contact form", actionType: "8", primaryForGoal: true, countsIntoConversionsColumn: true, conversionsInWindow: 40 };
   const rawEnum = trackingReading(
     { status: "3", actions: [{ ...rawRow, status: "2", category: "13" }] }, totals);

@@ -13,7 +13,7 @@ import { attachOpFindings, PHRASE_FINDING_TYPE } from "./ads/ops/detect.js";
 import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
 import {
-  upsertFinding, sweepResolved, supersedeFindings, mappedAccounts, writeRunRecord, sweepUnauditedAccounts, unauditedMappings, normaliseAccountId, protectedPatternsFor, brandPatternsFor, competitorNamesFor, clientEconomicsFor,
+  appliedListItems, upsertFinding, sweepResolved, supersedeFindings, mappedAccounts, writeRunRecord, sweepUnauditedAccounts, unauditedMappings, normaliseAccountId, protectedPatternsFor, brandPatternsFor, competitorNamesFor, clientEconomicsFor,
   outcomeFeedFactsFor, clientServicesFor, researchFactsFor, phoneDemandFor, seoTargetsFor,
 } from "./ads/store.js";
 import type { PlatformAdapter } from "./ads/platform.js";
@@ -50,6 +50,9 @@ const usd = (cents: number) => `$${Math.round(cents / 100).toLocaleString()}`;
 /** Mirrors shared/schema.ts clientSlug(): web_inquiries is keyed by it. */
 /** A phrase finding's title quotes words people searched, which the run log never prints. */
 const logTitle = (f: { findingType: string; title: string }) => (f.findingType === "phrase_negative_term" ? f.title.replace(/"[^"]*" in/, "a phrase in") : f.title);
+/** A `leads_month` impact is enquiries x 100, so it is never printed as money. */
+const impactPerMonth = (f: { estImpactCents: number; impactUnit: string }) =>
+  (f.impactUnit === "leads_month" ? `${(f.estImpactCents / 100).toFixed(1)} enquiries/mo` : `${usd(f.estImpactCents)}/mo`);
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 function ninetyDayWindow(): { start: string; end: string } {
@@ -147,7 +150,8 @@ async function auditOne(
   // Other providers' names somebody typed for this client; the quality-score
   // row judges a keyword on one of them on its cost instead. Null = none typed.
   const competitorNames = await competitorNamesFor(c, clientId);
-  const input = { ...platformInput, economics, outcomes, services, research, seoTargets, phone, brandPatterns, competitorNames };
+  const appliedItems = await appliedListItems(c, clientId, platform, accountId);
+  const input = { ...platformInput, appliedItems, economics, outcomes, services, research, seoTargets, phone, brandPatterns, competitorNames };
   console.log(
     `  goal: ${economics.cplCeilingCents != null ? `$${(economics.cplCeilingCents / 100).toFixed(2)} cost-per-lead ceiling (${economics.cplCeilingMonth})` : "no cost-per-lead ceiling recorded"}`
     + ` · ${economics.customerValueCents != null ? `$${(economics.customerValueCents / 100).toFixed(2)} a customer` : "no customer value recorded"}`
@@ -283,7 +287,7 @@ async function auditOne(
   const upserts: { id: string; title: string; outcome: "created" | "refreshed" | "reopened" | "left_dismissed" | "left_in_flight" }[] = [];
   let created = 0, reopened = 0;
   for (const f of findings) {
-    const impact = f.estImpactCents ? ` (${usd(f.estImpactCents)}/mo)` : "";
+    const impact = f.estImpactCents ? ` (${impactPerMonth(f)})` : "";
     if (dryRun) {
       console.log(`    · [${f.findingType}] ${logTitle(f)}${impact}`);
       continue;
@@ -291,7 +295,7 @@ async function auditOne(
     const r = await upsertFinding(c, clientId, platform, accountId, f, ACTOR);
     // The PAIR is the key a finding lives under. The sweep used to compare the
     // entity id alone, and three rules share the bare campaign id.
-    present.add(pairKey(f.entityId, f.findingType));
+    present.add(pairKey(r.entityId, f.findingType));
     upserts.push({ id: r.id, title: f.title, outcome: r.outcome });
     if (r.outcome === "created") created++;
     if (r.outcome === "reopened") reopened++;
@@ -522,7 +526,7 @@ async function main() {
           totalClosed += r.summary.counts.closedCleared + r.summary.counts.closedRuleUpdate + r.summary.counts.closedReplaced;
           for (const f of r.findings) {
             if (f.estImpactCents >= DIGEST_FLOOR_CENTS) {
-              digest.push(`${t.clientName} · ${usd(f.estImpactCents)}/mo · ${f.title}`);
+              digest.push(`${t.clientName} · ${impactPerMonth(f)} · ${f.title}`);
             }
           }
           if (!dryRun) {
