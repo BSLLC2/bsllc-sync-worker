@@ -4,7 +4,7 @@
  *
  *   npm run verify-crm-inquiries
  */
-import { INQUIRY_RULES, addCrmInquiries, classifyContact, isCrmOnlyInquiry, inquiryLines } from "./crm-inquiries.js";
+import { INQUIRY_RULES, addCrmInquiries, assertCompleteRead, classifyContact, isCrmOnlyInquiry, inquiryLines } from "./crm-inquiries.js";
 import { loadKnownClickIds } from "./ads/click-map.js";
 import { runClient, type RunDeps } from "./ads/offline-upload-run.js";
 import { parseAllowList } from "./ads/offline-upload.js";
@@ -61,7 +61,8 @@ const { rows, counts } = addCrmInquiries(dealRows, contacts, deals, rule, { id: 
 const leads = rows.filter((r) => r.recordType === "lead");
 const of = (id: string) => rows.find((r) => r.recordId === id);
 ok("the duplicate contact is one inquiry", counts.inquiries === 3 && counts.duplicates === 1 && !of("101"), JSON.stringify([counts.inquiries, counts.duplicates]));
-ok("paid click, inquiry, lost then won: both deals hang on the one inquiry", of("d1")!.contactId === "100" && of("d2")!.contactId === "100" && of("100")!.gclid === "CLICK-PAT-0001" && of("100")!.bucket === "bsllc");
+ok("a deal on the other copy of a shared email is left unlinked with the reason", of("d1")!.contactId === null && of("d1")!.linkNote === "shared_contact_detail");
+ok("paid click, inquiry, booking: the deal the CRM links to the contact hangs on the inquiry", of("d2")!.contactId === "100" && of("100")!.gclid === "CLICK-PAT-0001" && of("100")!.bucket === "bsllc");
 ok("an inquiry with no deal is still a row", of("200")?.inquiryKind === "inquiry" && of("200")?.bucket === "unknown" && of("200")?.sourceValue === null);
 ok("a deal with no inquiry keeps its own contact and makes no inquiry", of("d3")!.contactId === "700" && !of("700") && of("d4")!.contactId === null);
 ok("newsletter, before the window and our own staff are not stored", !of("300") && !of("400") && !of("600"));
@@ -74,6 +75,28 @@ const webRow: AttributionRow = { ...dealRow("100", "open", "2026-09-01"), record
 const merged = addCrmInquiries([webRow], contacts, [], rule, { id: TABLESPOON, slug: "tablespoon" }, "2026-08-01").rows.filter((r) => r.recordId === "100");
 ok("a web-matched contact keeps one row, with the inquiry on it", merged.length === 1 && merged[0]!.webInquiryId === "w1" && merged[0]!.inquiryKind === "inquiry" && !isCrmOnlyInquiry(merged[0]!));
 ok("the run log carries form names and counts, no person", !/@example|Pat/.test(inquiryLines(counts, rule)) && inquiryLines(counts, rule).includes("Private Events Inquiry"));
+
+console.log("\n2b. Ambiguity, partial reads and order");
+const share = [
+  ct("100", { email: "a@kv.invalid", phone: "513-555-0100", ...conv(FORM, "2026-09-02") }),
+  ct("200", { email: "b@kv.invalid", ...conv(FORM, "2026-09-03") }),
+  ct("900", { email: "colleague@kv.invalid", phone: "(513) 555-0100" }),
+];
+const amb = addCrmInquiries([dealRow("p", "won", "2026-09-09"), dealRow("q", "won", "2026-09-09")], share, [deal("p", ["900"]), deal("q", ["200", "100"])], rule, { id: TABLESPOON, slug: "tablespoon" }, "2026-08-01").rows;
+ok("a colleague sharing a phone is not credited to the inquiry", amb.find((r) => r.recordId === "p")!.contactId === null && amb.find((r) => r.recordId === "p")!.linkNote === "shared_contact_detail");
+ok("a deal naming two inquiries is left unlinked", amb.find((r) => r.recordId === "q")!.contactId === null && amb.find((r) => r.recordId === "q")!.linkNote === "two_inquiries");
+const throws = (f: () => void) => { try { f(); return false; } catch { return true; } };
+ok("a contact the read did not return makes the read partial", throws(() => assertCompleteRead([], [deal("p", ["900"])])));
+ok("a second page of deal contacts makes the read partial", throws(() => assertCompleteRead(share, [{ id: "p", properties: {}, associations: { contacts: { results: [], paging: { next: { after: "1" } } } } } as any])));
+ok("a whole read passes", !throws(() => assertCompleteRead(contacts, deals)));
+const shuffled = <T,>(xs: T[], seed: number): T[] => { const a = [...xs]; let s = seed; for (let i = a.length - 1; i > 0; i--) { s = (s * 48271) % 2147483647; const j = s % (i + 1); [a[i], a[j]] = [a[j]!, a[i]!]; } return a; };
+const run = (seed: number) => {
+  const mess = (seed ? shuffled : <T,>(x: T[]) => x);
+  const cs = mess([...contacts, contacts[0]!], seed);
+  const ds = mess([...deals, deals[1]!], seed + 1).map((d) => ({ ...d, associations: { contacts: { results: mess([...d.associations!.contacts!.results!, ...d.associations!.contacts!.results!], seed + 2) } } }));
+  return JSON.stringify(addCrmInquiries(mess([...dealRows, dealRows[0]!], seed + 3), cs, ds, rule, { id: TABLESPOON, slug: "tablespoon" }, "2026-08-01").rows);
+};
+ok("duplicates and order change nothing", [1, 7, 99, 1234, 5555].every((n) => run(n) === run(0)));
 
 console.log("\n3. Rules are per client");
 ok("only Tablespoon has a rule, and it names its source", Object.keys(INQUIRY_RULES).length === 1 && rule.source.length > 20);
@@ -93,12 +116,14 @@ ok("another client's click id is not", !known.has("CLICK-OTHER-0001"));
 console.log("\n5. Sending bookings to Google Ads is off until a person allows it");
 ok("the allow-list takes crm_bookings", parseAllowList('{"tablespoon":{"action":"Booking (offline)","source":"crm_bookings"}}').list.tablespoon?.source === "crm_bookings");
 const logs: string[] = [];
+let whole = true;
 let sent = 0;
 const deps: RunDeps = {
   today: "2026-10-20", now: new Date("2026-10-20T00:00:00Z"), env: {}, log: (l) => logs.push(l),
   openCustomer: async () => { sent++; return { query: async () => [] }; },
   dm: { token: async () => { sent++; return "t"; }, ingest: async () => { sent++; return { ok: true } as any; }, requestStatus: async () => null },
-  db: { query: async (sql: string) => {
+  db: { query: async (sql: string, params?: unknown[]) => {
+    if (String(params?.[0] ?? "").startsWith("crm_inquiry_read:")) return { rows: whole ? [{ value: '{"ok":true}' }] : [] };
     if (/FROM clients/.test(sql) && !/JOIN/.test(sql)) return { rows: [{ id: TABLESPOON, name: "Tablespoon" }] };
     if (/FROM lead_attributions/.test(sql)) return { rows: [{ won_on: "2026-10-01", value_cents: 230000, gclid: "CLICK-PAT-0001", click_date: "2026-09-02" }, { won_on: "2026-10-01", value_cents: 100000, gclid: "CLICK-NOT-PLACED-1", click_date: null }] };
     if (/app_settings/.test(sql)) return { rows: [{ value: '{"mode":"count"}' }] };
@@ -107,6 +132,9 @@ const deps: RunDeps = {
 };
 const dry = await runClient("tablespoon", { action: "Booking (offline)", source: "crm_bookings" }, "dry", deps);
 ok("a dry run reads one booking ready, the unplaced click is not sent", dry.status === "dry" && dry.ready === 1 && sent === 0, JSON.stringify(dry));
+whole = false;
+const partial = await runClient("tablespoon", { action: "Booking (offline)", source: "crm_bookings" }, "dry", deps);
+ok("after a failed or partial CRM read nothing is sent", partial.status === "stopped" && sent === 0);
 const wrong = await runClient("tablespoon", { action: "Closed deal (offline)", source: "crm_deals" }, "dry", deps);
 ok("BS LLC's own deals are refused under a client's name", wrong.status === "stopped" && sent === 0);
 

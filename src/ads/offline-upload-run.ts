@@ -57,15 +57,22 @@ interface Item {
 }
 
 /**
- * A client's own CRM bookings (lead_attributions, written by match-web-leads-to-crm): won deals carrying a click id. The click
- * date is the platform's own (ads_click_map); a click that record does not hold has no date and is not sent. Null: could not read.
+ * A client's own CRM bookings (lead_attributions, written by match-web-leads-to-crm): won deals linked to a documented inquiry
+ * that carries a click id, the deal created and won on or after the inquiry. The click id is the INQUIRY's, never another
+ * contact's on the deal. The click date is the platform's own (ads_click_map); a click that record does not hold has no date and
+ * is not sent. Null: could not read, or the last CRM read was not whole.
  */
 async function crmBookings(db: Db, clientId: string): Promise<Win[] | null> {
   try {
+    const mark = (await db.query(`SELECT value FROM app_settings WHERE key = $1`, [`crm_inquiry_read:${clientId}`])).rows[0];
+    if (!mark?.value || JSON.parse(mark.value).ok !== true) return null;
     const { rows } = await db.query(
-      `SELECT la.won_on, la.value_cents, btrim(la.gclid) AS gclid, m.click_date
+      `SELECT la.won_on, la.value_cents, btrim(i.gclid) AS gclid, m.click_date
          FROM lead_attributions la
-         LEFT JOIN ads_click_map m ON m.client_id = la.client_id AND m.platform = 'google_ads' AND m.gclid = btrim(la.gclid)
+         JOIN lead_attributions i ON i.client_id = la.client_id AND i.crm = la.crm AND i.record_type = 'lead'
+          AND i.contact_id = la.contact_id AND i.inquiry_kind = 'inquiry' AND NOT i.is_sample
+          AND i.inquiry_on <= la.record_created_on AND i.inquiry_on <= la.won_on
+         LEFT JOIN ads_click_map m ON m.client_id = la.client_id AND m.platform = 'google_ads' AND m.gclid = btrim(i.gclid)
         WHERE la.client_id = $1 AND la.record_type = 'deal' AND la.stage = 'won' AND NOT la.is_sample AND NOT la.sample_suspect
         ORDER BY la.won_on, la.record_id`, [clientId]);
     return rows.map((r: any, i: number) => ({ row: i + 1, closed: String(r.won_on ?? ""), cents: r.value_cents == null ? NaN : Number(r.value_cents), gclid: r.gclid || null, clickOn: r.click_date ?? null }));

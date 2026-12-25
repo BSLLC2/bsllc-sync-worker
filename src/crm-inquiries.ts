@@ -73,28 +73,49 @@ export function classifyContact(p: Record<string, string | null | undefined>, ru
   return null;
 }
 
-/** One person who is in the CRM twice (same email, else same phone) is one inquiry. Nothing here is stored. */
-const personKey = (c: HSObj): string => {
-  const email = (c.properties.email ?? "").trim().toLowerCase();
-  if (email) return `e:${email}`;
-  const phone = phone10(c.properties.phone) || phone10(c.properties.mobilephone);
-  return phone ? `p:${phone}` : `id:${c.id}`;
-};
-
-export interface InquiryCounts { inquiries: number; unknown: number; duplicates: number; internal: number; events: Map<string, { n: number; as: string }> }
+const emailOf = (c: HSObj): string => (c.properties.email ?? "").trim().toLowerCase();
+const phonesOf = (c: HSObj): string[] => [phone10(c.properties.phone), phone10(c.properties.mobilephone)].filter((p): p is string => !!p);
+/** Why a deal is deliberately tied to no inquiry. */
+export type LinkNote = "two_inquiries" | "shared_contact_detail";
 
 /**
- * Adds the inquiry rows to the CRM rows and ties each deal row to its contact, so inquiry to booking is one chain. Returns a new
- * list; a contact that already has a web-matched lead row gets the inquiry fields on that row, never a second one.
+ * A partly read CRM makes the whole reading unavailable, never smaller: a deal whose contact list has another page, or that names
+ * a contact the contact read did not return. Throws; nothing is written.
+ */
+export function assertCompleteRead(contacts: readonly HSObj[], deals: readonly HSObj[]): void {
+  const have = new Set(contacts.map((c) => c.id));
+  for (const d of deals) {
+    const a = d.associations?.contacts as { results?: Array<{ id: string }>; paging?: { next?: unknown } } | undefined;
+    if (a?.paging?.next) throw new Error(`partial CRM read: deal ${d.id} has more contacts than one page`);
+    const missing = (a?.results ?? []).find((r) => !have.has(r.id));
+    if (missing) throw new Error(`partial CRM read: deal ${d.id} names contact ${missing.id}, which the contact read did not return`);
+  }
+}
+
+/** The same record returned twice (paging) resolves the same way whatever order the copies came in. */
+function byId<T>(list: readonly T[], id: (x: T) => string): T[] {
+  const m = new Map<string, T>();
+  for (const x of [...list].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))) m.set(id(x), x);
+  return Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0])).map((e) => e[1]);
+}
+
+export interface InquiryCounts { inquiries: number; unknown: number; duplicates: number; internal: number; unlinkedAmbiguous: number; events: Map<string, { n: number; as: string }> }
+
+/**
+ * Adds the inquiry rows to the CRM rows and ties a deal row to an inquiry ONLY through the CRM's own deal-to-contact link. A
+ * shared email or phone never links anything: contacts with the same email are counted as one inquiry, and a deal on the other
+ * copy (or on anyone sharing a detail with an inquiry) is left unlinked with the reason. A shared company is never read.
+ * Returns a new list; a contact with a web-matched lead row gets the inquiry fields on that row, never a second one.
  */
 export function addCrmInquiries(
-  rows: readonly AttributionRow[], contacts: readonly HSObj[], deals: readonly HSObj[], rule: InquiryRule,
+  rows: readonly AttributionRow[], contactList: readonly HSObj[], dealList: readonly HSObj[], rule: InquiryRule,
   client: { id: string; slug: string }, since: string,
 ): { rows: AttributionRow[]; counts: InquiryCounts } {
-  const counts: InquiryCounts = { inquiries: 0, unknown: 0, duplicates: 0, internal: 0, events: new Map() };
-  const people = new Map<string, Array<{ ct: HSObj; c: Classified | null }>>();
+  const counts: InquiryCounts = { inquiries: 0, unknown: 0, duplicates: 0, internal: 0, unlinkedAmbiguous: 0, events: new Map() };
+  const contacts = byId(contactList, (c) => c.id);
+  const sameEmail = new Map<string, Array<{ ct: HSObj; c: Classified }>>();
   for (const ct of contacts) {
-    if ((ct.properties.email ?? "").trim().toLowerCase().endsWith("@bsllc.biz")) { counts.internal++; continue; }
+    if (emailOf(ct).endsWith("@bsllc.biz")) { counts.internal++; continue; }
     for (const e of [ct.properties.first_conversion_event_name, ct.properties.recent_conversion_event_name]) {
       const name = (e ?? "").trim();
       if (!name) continue;
@@ -102,41 +123,51 @@ export function addCrmInquiries(
       seen.n++;
       counts.events.set(name, seen);
     }
-    const key = personKey(ct);
-    people.set(key, [...(people.get(key) ?? []), { ct, c: classifyContact(ct.properties, rule) }]);
+    const c = classifyContact(ct.properties, rule);
+    if (!c || c.on < since) continue;
+    const key = emailOf(ct) || `id:${ct.id}`;
+    sameEmail.set(key, [...(sameEmail.get(key) ?? []), { ct, c }]);
   }
 
-  const canonical = new Map<string, string>(); // contact id -> the one id that person is filed under
+  const rank = (x: { ct: HSObj; c: Classified }) => `${x.c.kind === "inquiry" ? 0 : 1}|${x.c.on}|${x.ct.id}`;
   const chosen: Array<{ ct: HSObj; c: Classified }> = [];
-  const rank = (c: Classified) => `${c.kind === "inquiry" ? 0 : 1}|${c.on}`;
-  for (const group of Array.from(people.values())) {
-    const read = group.filter((g): g is { ct: HSObj; c: Classified } => !!g.c && g.c.on >= since).sort((a, b) => rank(a.c).localeCompare(rank(b.c)) || a.ct.id.localeCompare(b.ct.id));
-    const head = read[0]?.ct.id ?? group.map((g) => g.ct.id).sort()[0]!;
-    for (const g of group) canonical.set(g.ct.id, head);
-    if (!read[0]) continue;
-    counts.duplicates += read.length - 1;
-    counts[read[0].c.kind === "inquiry" ? "inquiries" : "unknown"]++;
-    chosen.push(read[0]);
+  for (const group of Array.from(sameEmail.values())) {
+    const head = [...group].sort((a, b) => rank(a).localeCompare(rank(b)))[0]!;
+    counts.duplicates += group.length - 1;
+    counts[head.c.kind === "inquiry" ? "inquiries" : "unknown"]++;
+    chosen.push(head);
   }
-
-  const dealContacts = new Map(deals.map((d) => [d.id, (d.associations?.contacts?.results ?? []).map((r) => r.id)]));
   const counted = new Set(chosen.filter((x) => x.c.kind === "inquiry").map((x) => x.ct.id));
-  const out = rows.map((r): AttributionRow => {
+  const emails = new Set<string>(), phones = new Set<string>();
+  for (const x of chosen) if (counted.has(x.ct.id)) { if (emailOf(x.ct)) emails.add(emailOf(x.ct)); for (const p of phonesOf(x.ct)) phones.add(p); }
+  const shared = new Set(contacts.filter((c) => !counted.has(c.id) && (emails.has(emailOf(c)) || phonesOf(c).some((p) => phones.has(p)))).map((c) => c.id));
+
+  const dealContacts = new Map<string, Set<string>>();
+  for (const d of dealList) {
+    const set = dealContacts.get(d.id) ?? new Set<string>();
+    for (const r of d.associations?.contacts?.results ?? []) set.add(r.id);
+    dealContacts.set(d.id, set);
+  }
+  const out = byId(rows, (r) => `${r.recordType}:${r.recordId}`).map((r): AttributionRow => {
     if (r.recordType !== "deal") return r;
-    const ids = (dealContacts.get(r.recordId) ?? []).map((id) => canonical.get(id) ?? id);
-    return { ...r, contactId: ids.find((id) => counted.has(id)) ?? ids[0] ?? null };
+    const ids = Array.from(dealContacts.get(r.recordId) ?? []).sort();
+    const hit = ids.filter((id) => counted.has(id));
+    const note: LinkNote | null = hit.length > 1 ? "two_inquiries" : hit.length === 0 && ids.some((id) => shared.has(id)) ? "shared_contact_detail" : null;
+    if (note) counts.unlinkedAmbiguous++;
+    return { ...r, contactId: note ? null : hit[0] ?? ids[0] ?? null, linkNote: note };
   });
   const leadAt = new Map(out.map((r, i) => [r.recordType === "lead" ? r.recordId : "", i] as const));
-  for (const { ct, c } of chosen) {
+  for (const { ct, c } of chosen.sort((a, b) => a.ct.id.localeCompare(b.ct.id))) {
     const p = ct.properties;
     const extra = { contactId: ct.id, inquiryKind: c.kind, inquiryOn: c.on };
-    const at = leadAt.get(ct.id);
-    if (at !== undefined) { out[at] = { ...out[at]!, ...extra, gclid: out[at]!.gclid ?? (p.hs_google_click_id?.trim() || null) }; continue; }
     const source = p.hs_analytics_source?.trim() || null;
+    const gclid = p.hs_google_click_id?.trim() || null;
+    const at = leadAt.get(ct.id);
+    if (at !== undefined) { out[at] = { ...out[at]!, ...extra, gclid: gclid ?? out[at]!.gclid }; continue; }
     out.push({
       clientId: client.id, clientSlug: client.slug, crm: "hubspot", recordType: "lead", recordId: ct.id, recordName: null,
       recordCreatedOn: ymd(p.createdate), sourceValue: source ? `original source = ${source}` : null, bucket: hubspotBucket(source),
-      matchMethod: null, webInquiryId: null, webInquiryAt: null, gclid: p.hs_google_click_id?.trim() || null,
+      matchMethod: null, webInquiryId: null, webInquiryAt: null, gclid,
       stage: "open", wonOn: null, valueCents: null,
       isSample: matchesSampleName(p.email, p.firstname, p.lastname), sampleSuspect: false, sampleReason: null,
       ...extra,
@@ -145,6 +176,9 @@ export function addCrmInquiries(
   return { rows: out, counts };
 }
 
+/** app_settings key: whether the last CRM read for inquiries was whole. The dashboard shows nothing as a count without it. */
+export const inquiryReadKey = (clientId: string): string => `crm_inquiry_read:${clientId}`;
+
 /** A row that exists only because the CRM holds an inquiry: not one of the web leads we captured. */
 export const isCrmOnlyInquiry = (r: Pick<AttributionRow, "inquiryKind" | "webInquiryId">): boolean => !!r.inquiryKind && !r.webInquiryId;
 
@@ -152,7 +186,7 @@ export const isCrmOnlyInquiry = (r: Pick<AttributionRow, "inquiryKind" | "webInq
 export function inquiryLines(c: InquiryCounts, rule: InquiryRule): string {
   const names = Array.from(c.events.entries()).sort((a, b) => b[1].n - a[1].n).slice(0, 25).map(([name, v]) => `      ${String(v.n).padStart(5)}  ${v.as.padEnd(8)} ${name.replace(/\S+@\S+/g, "[email]").slice(0, 120)}`);
   return [
-    `    inquiries from the CRM: ${c.inquiries} counted · ${c.unknown} of unknown type, not counted · ${c.duplicates} duplicate contact(s) folded in`,
+    `    inquiries from the CRM: ${c.inquiries} counted · ${c.unknown} of unknown type, not counted · ${c.duplicates} duplicate contact(s) folded in · ${c.unlinkedAmbiguous} deal(s) left unlinked as ambiguous`,
     `    rule source: ${rule.source}`,
     `    form conversion names (first and most recent), and how each was read:`,
     ...names,

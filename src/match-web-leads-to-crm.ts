@@ -7,7 +7,7 @@ import {
   fetchHubspotDealsWithContacts, hsFetchAll, HS_CONTACT_PROPS, hubspotDealStage, hubspotDealSource, resolveHubspotToken,
   ensureLeadAttributionsTable, writeAttributions, ymd,
 } from "./attribution.js";
-import { INQUIRY_RULES, CONVERSION_PROPS, addCrmInquiries, inquiryLines, isCrmOnlyInquiry, type InquiryRule } from "./crm-inquiries.js";
+import { INQUIRY_RULES, CONVERSION_PROPS, addCrmInquiries, assertCompleteRead, inquiryReadKey, inquiryLines, isCrmOnlyInquiry, type InquiryRule } from "./crm-inquiries.js";
 import { detectSampleRecords, suspicionLine, verdictFor, type CrmRecordShape } from "./sample-detect.js";
 
 /**
@@ -214,6 +214,7 @@ async function hubspotRows(token: string, client: ClientRow, idx: Awaited<Return
     });
   }
   if (!rule) return rows;
+  assertCompleteRead(contacts, deals);
   const found = addCrmInquiries(rows, contacts, deals, rule, { id: client.id, slug }, since);
   console.log(inquiryLines(found.counts, rule));
   return found.rows;
@@ -253,6 +254,12 @@ function summarize(rows: AttributionRow[], webCount: number, crm: "d365" | "hubs
     `matched but our lead came AFTER the record existed (not counted): ${predatedByRecord}`,
     ...(suspicion ? [suspicion] : []),
   ].join("\n    ");
+}
+
+async function markInquiryRead(c: pg.Client, cl: ClientRow, read: { ok: boolean; from: string }): Promise<void> {
+  if (cl.healthcare !== false || !INQUIRY_RULES[cl.id]) return;
+  await c.query(`INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [inquiryReadKey(cl.id), JSON.stringify({ ...read, at: new Date().toISOString() })]);
 }
 
 async function main() {
@@ -295,8 +302,11 @@ async function main() {
           }
           const w = await writeAttributions(c, cl.id, crm, rows);
           console.log(`  ${crm}: ${w.upserted} upserted, ${w.removed} removed (no longer in CRM)`);
+          if (crm === "hubspot") await markInquiryRead(c, cl, { ok: true, from: since });
         } catch (e) {
           failures++;
+          // A failed or partial read is recorded, so the earlier rows are not read as current.
+          if (crm === "hubspot" && !dryRun) await markInquiryRead(c, cl, { ok: false, from: since }).catch(() => {});
           console.error(`  ${crm}: FAILED — ${e instanceof Error ? e.message : e}`);
         }
       }
