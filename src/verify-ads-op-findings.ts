@@ -54,6 +54,12 @@ async function main() {
   a = args({ terms: Array.from({ length: 9 }, (_, n) => gapTerm(`${["flat", "metal", "slate", "tile", "shingle", "cedar", "copper", "rubber", "glass"][n]} roof repair`)) });
   addKeywordPayloads(a);
   ok("five new keywords per account per run", terms(a.findings[0]!).length + terms(a.findings[1]!).length === 5);
+  a = args({ terms: Array.from({ length: 9 }, (_, n) => gapTerm(`${["flat", "metal", "slate", "tile", "shingle", "cedar", "copper", "rubber", "glass"][n]} roof repair`)) });
+  a.input.appliedItems = new Set(["kw:flat roof repair", "kw:metal roof repair", "kw:emergency roof repair"]);
+  addKeywordPayloads(a);
+  const fresh = [...terms(a.findings[1]!)];
+  ok("a keyword an earlier change added is not proposed again and takes none of the five",
+    !terms(a.findings[0]!).includes("emergency roof repair") && fresh.length === 5 && !fresh.includes("flat roof repair") && !fresh.includes("metal roof repair"), fresh.join());
 
   a = args();
   const tally = skipTally();

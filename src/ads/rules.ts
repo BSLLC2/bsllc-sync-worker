@@ -51,6 +51,7 @@ import {
 import type { BlockedPromotion } from "./query-promotion.js";
 import { rankImpact, leadValueCents, type RankReading } from "./impact-rank.js";
 import { recordLines } from "./evidence-list.js";
+import { negativeKey } from "./list-items.js";
 import {
   splitByComponent, QS_COMPONENT_LABEL, QS_COMPONENT_SUMMARY, QS_COMPONENT_GUARD, QS_COMPONENT_CODE, QS_COMPONENT_METRIC,
   type QsKeywordFact,
@@ -1302,6 +1303,8 @@ export function alreadyNegated(term: string, negatives: ReadonlySet<string>): bo
 }
 
 export interface AuditInput {
+  /** List items an applied change already made (`list-items.ts` keys): never proposed again. */
+  appliedItems?: ReadonlySet<string>;
   platform: "google_ads" | "meta" | "microsoft";
   accountId: string;
   /** Inclusive YYYY-MM-DD bounds of the long (90-day) evidence window. */
@@ -2626,7 +2629,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   }
 
   for (const [campaignName, terms] of wasteByCampaign) {
-    const sorted = [...terms].sort((a, b) => b.costMicros - a.costMicros);
+    const sorted = terms.filter((t) => !input.appliedItems?.has(negativeKey(t.campaignId, t.term))).sort((a, b) => b.costMicros - a.costMicros);
     const first = sorted[0];
     if (!first) continue;
     const total = sorted.reduce((s, t) => s + t.costMicros, 0);

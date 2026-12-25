@@ -418,6 +418,13 @@ async function main() {
   ok("the client's own brand term is never proposed as a negative", !negatives.some((k) => k.includes("northgate")), "protected-pattern filter at detection");
   ok("the terms that ARE over the floor are proposed", negatives.includes("emergency service near me") && negatives.includes("free service advice"), negatives.join(", "));
 
+  const wasteCampaign = wasted!.entityId.split(":")[0];
+  const later = evaluate({ ...FIXTURE, appliedItems: new Set([`neg:${wasteCampaign}:emergency service near me`]) })
+    .find((f) => f.findingType === "wasted_search_term" && f.entityId === wasted!.entityId);
+  const laterNegatives = (later?.changePayload?.body as { keywords: string[] }[] | undefined)?.[0]?.keywords ?? [];
+  ok("a negative an earlier change added is not proposed again, the others still are",
+    !laterNegatives.includes("emergency service near me") && laterNegatives.includes("free service advice")
+    && later!.evidence.metrics.termCount === wasted!.evidence.metrics.termCount! - 1, laterNegatives.join(", "));
   const budget = a.find((f) => f.findingType === "budget_limited" && f.entityName === "Search — Core Services");
   ok("a budget-capped CONVERTING campaign gets an API change", budget?.applicability === "api");
   const rank = a.find((f) => f.findingType === "rank_limited");
