@@ -47,6 +47,8 @@ export interface OpsFacts {
   pausedByUs: readonly string[] | null;
   /** Null = unread. Absent = not gathered, so nothing is judged. */
   ownKeywords?: readonly OwnKeyword[] | null;
+  /** The client's recorded search location. */
+  serviceArea?: string | null;
   /** True where no person pressed Approve. */
   automation: boolean;
   now: Date;

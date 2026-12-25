@@ -15,7 +15,9 @@ import { keywordCanServe } from "../query-promotion.js";
 import { rankImpact } from "../impact-rank.js";
 import { norm, cutValueCents, NAMED_CUT_VALUE_SHARE } from "./exact-negatives.js";
 import { fitKeywords, fittingAdGroup } from "./ad-group-fit.js";
-import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, oneWordRefusal, termRefusal, type AddKeywordItem } from "./add-keywords.js";
+import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, oneWordRefusal, termRefusal, provenRefusal, NOT_COVERED, type AddKeywordItem } from "./add-keywords.js";
+import { wastedWords, wordsOf, MAX_PHRASES_PER_CAMPAIGN } from "./wasted-words.js";
+import type { ConfirmedService } from "../service-relevance.js";
 import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
@@ -95,7 +97,7 @@ function note(f: DerivedFinding, notes: string[]) {
 }
 
 /** Converted searches, then stored research, then organic searches, five a run in all. */
-export function addKeywordPayloads(a: DetectArgs, skipped: SkipTally = skipTally()): DerivedFinding[] {
+export function addKeywordPayloads(a: DetectArgs, skipped: SkipTally = skipTally(), proven: ReadonlySet<string> = new Set()): DerivedFinding[] {
   let room = MAX_NEW_KEYWORDS;
   const taken = new Set<string>();
   const put = (f: DerivedFinding, list: AddKeywordItem[]) => {
@@ -109,7 +111,9 @@ export function addKeywordPayloads(a: DetectArgs, skipped: SkipTally = skipTally
     const list: AddKeywordItem[] = [];
     const notes: string[] = [];
     for (const q of cp.queries) {
-      const why = termRefusal(q.term, a.facts) ?? (taken.has(norm(q.term)) ? ALREADY_PROPOSED : room <= 0 ? NO_ROOM : null);
+      let refusal = termRefusal(q.term, a.facts);
+      if (refusal === NOT_COVERED && proven.has(`${cp.campaignId}|${norm(q.term)}`)) refusal = null;
+      const why = refusal ?? (taken.has(norm(q.term)) ? ALREADY_PROPOSED : room <= 0 ? NO_ROOM : null);
       if (why) {
         bump(skipped.converted, why);
         notes.push(`"${q.term}" not added: ${why}.`);
@@ -338,39 +342,134 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
   }
 }
 
-/** A recorded competitor's name that spent with nothing to show, as a phrase negative. */
-export async function phraseFindings(a: DetectArgs): Promise<DerivedFinding[]> {
-  const names = a.facts.competitorNames ?? [];
-  if (!names.length || a.facts.leads == null) return [];
+/** Where the account's ads are aimed, as place names. THROWS on a failed read. */
+export async function targetedPlaces(customer: any): Promise<string[]> {
+  const rows = await customer.query(`
+    SELECT campaign_criterion.location.geo_target_constant, campaign_criterion.proximity.address.city_name,
+           campaign_criterion.proximity.address.province_name
+      FROM campaign_criterion
+     WHERE campaign_criterion.type IN ('LOCATION', 'PROXIMITY') AND campaign_criterion.negative = FALSE`);
+  const out: string[] = [];
+  const ids = new Set<string>();
+  for (const r of rows as any[]) {
+    const c = r.campaign_criterion;
+    if (c?.location?.geo_target_constant) ids.add(String(c.location.geo_target_constant));
+    for (const n of [c?.proximity?.address?.city_name, c?.proximity?.address?.province_name]) if (n) out.push(String(n));
+  }
+  if (ids.size) {
+    const names = await customer.query(`
+      SELECT geo_target_constant.canonical_name FROM geo_target_constant
+       WHERE geo_target_constant.resource_name IN (${Array.from(ids, gaqlString).join(",")})`);
+    if (!names.length) throw new Error("the targeted places could not be named");
+    for (const r of names as any[]) out.push(String(r.geo_target_constant?.canonical_name ?? ""));
+  }
+  return out;
+}
+
+/**
+ * Phrase negatives: a recorded competitor's name that spent with nothing to
+ * show, then any word or pair of words wasting money across many searches.
+ * `log` gets counts and reasons only, never a search: one client is healthcare.
+ */
+export async function phraseFindings(a: DetectArgs, log: string[] = []): Promise<DerivedFinding[]> {
+  if (a.facts.leads == null) return [];
   const value = a.input.economics;
   const reads = await phraseReads(a.customer, a.facts);
   const out: DerivedFinding[] = [];
-  for (const phrase of names) {
+  const perCampaign = new Map<string, { words: Set<string>; searches: Set<string>; n: number }>();
+  const slot = (id: string) => {
+    if (!perCampaign.has(id)) perCampaign.set(id, { words: new Set(), searches: new Set(), n: 0 });
+    return perCampaign.get(id)!;
+  };
+  const hitsOf = (campaignId: string, phrase: string) =>
+    a.input.searchTerms.filter((t) => t.campaignId === campaignId && negativeBlocks(t.term, { text: phrase, matchType: "PHRASE", source: "campaign" }));
+  const negated = (campaignId: string, phrase: string) =>
+    rulesForCampaign(a.input.negativeRules, campaignId)?.some((r) => negativeBlocks(phrase, r)) !== false;
+
+  const file = (c: { id: string; name: string }, phrase: string, hits: AuditInput["searchTerms"], summary: (usd: string) => string, extra: string[]) => {
+    const cost = hits.reduce((s, t) => s + t.costMicros, 0);
+    const usd = `$${(cost / 1e6).toFixed(2)}`;
+    const f: DerivedFinding = {
+      entityType: "campaign", entityId: `${c.id}:phrase:${norm(phrase)}`, entityName: phrase, campaignId: c.id,
+      findingType: PHRASE_FINDING_TYPE, severity: "medium", riskLevel: "medium", applicability: "api",
+      title: `Block searches containing "${phrase}" in "${c.name}"`,
+      summary: summary(usd),
+      evidence: { metrics: { costMicros: cost, clicks: hits.reduce((s, t) => s + t.clicks, 0), conversions: 0 }, windowStart: a.input.windowStart, windowEnd: a.input.windowEnd,
+        lines: [...extra, ...hits.slice(0, 20).map((t) => `"${t.term}": $${(t.costMicros / 1e6).toFixed(2)}`)] },
+      estImpactCents: Math.round(cost / 30_000), impactUnit: "usd_month", impactAssumption: "A month of what these searches cost.",
+      changePayload: null, guardNote: "",
+    };
+    attach(f, "phrase_negative", "phraseNegatives", [{ campaignId: c.id, phrase, reason: `${usd} with no conversion.` }],
+      `Add "${phrase}" as a phrase negative on ${c.name}.`, "Refused if it would block anything that converted or produced a lead. Undo removes it.");
+    out.push({ ...f, rank: rankImpact(f, [], value, null) });
+    const s = slot(c.id);
+    s.n++;
+    wordsOf(phrase).forEach((w) => s.words.add(w));
+    hits.forEach((t) => s.searches.add(t.term));
+  };
+
+  for (const phrase of a.facts.competitorNames ?? []) {
     for (const c of a.input.campaigns) {
-      const hits = a.input.searchTerms.filter((t) => t.campaignId === c.id && negativeBlocks(t.term, { text: phrase, matchType: "PHRASE", source: "campaign" }));
+      const hits = hitsOf(c.id, phrase);
       const cost = hits.reduce((s, t) => s + t.costMicros, 0);
       // The same share of one lead's value the exact negative uses for a named business; $25 where unrecorded.
       const lead = value && cutValueCents({ customerValueCents: value.customerValueCents, closeRatePct: value.closeRatePct });
       const floor = lead ? lead * 10_000 * NAMED_CUT_VALUE_SHARE : 25_000_000;
-      if (cost < floor || rulesForCampaign(a.input.negativeRules, c.id)?.some((r) => negativeBlocks(phrase, r)) !== false) continue;
+      if (cost < floor || negated(c.id, phrase)) continue;
       if (phraseRefusal(phrase, { campaignName: c.name, ...reads, facts: a.facts })) continue;
-      const usd = `$${(cost / 1e6).toFixed(2)}`;
-      const f: DerivedFinding = {
-        entityType: "campaign", entityId: `${c.id}:phrase:${norm(phrase)}`, entityName: phrase, campaignId: c.id,
-        findingType: PHRASE_FINDING_TYPE, severity: "medium", riskLevel: "medium", applicability: "api",
-        title: `Block searches containing "${phrase}" in "${c.name}"`,
-        summary: `Searches with this competitor's name spent ${usd} with no conversion and no lead. The phrase blocks nothing that has converted and no keyword held.`,
-        evidence: { metrics: { costMicros: cost, clicks: hits.reduce((s, t) => s + t.clicks, 0), conversions: 0 }, windowStart: a.input.windowStart, windowEnd: a.input.windowEnd,
-          lines: hits.slice(0, 20).map((t) => `"${t.term}": $${(t.costMicros / 1e6).toFixed(2)}`) },
-        estImpactCents: Math.round(cost / 30_000), impactUnit: "usd_month", impactAssumption: "A month of what these searches cost.",
-        changePayload: null, guardNote: "",
-      };
-      attach(f, "phrase_negative", "phraseNegatives", [{ campaignId: c.id, phrase, reason: `${usd} with no conversion.` }],
-        `Add "${phrase}" as a phrase negative on ${c.name}.`, "Refused if it would block anything that converted or produced a lead. Undo removes it.");
-      out.push({ ...f, rank: rankImpact(f, [], value, null) });
+      file(c, phrase, hits, (usd) => `Searches with this competitor's name spent ${usd} with no conversion and no lead. The phrase blocks nothing that has converted and no keyword held.`, []);
     }
   }
+
+  if (a.facts.services == null) {
+    log.push("wasted words: not judged, the confirmed services could not be read");
+    return out;
+  }
+  const places = [
+    ...(await targetedPlaces(a.customer)),
+    ...(a.facts.serviceArea ? [a.facts.serviceArea] : []),
+  ];
+  const ours = [
+    ...(a.facts.services as ConfirmedService[]).map((s) => s.name), ...(a.facts.seoTargets ?? []),
+    ...reads.keywords.filter((k) => k.live).map((k) => k.text),
+  ];
+  const read = wastedWords(a.input.searchTerms.filter((t) => a.input.campaigns.some((c) => c.id === t.campaignId)), { ours, places });
+  const refused = read.refused;
+  const no = (why: string) => refused.set(why, (refused.get(why) ?? 0) + 1);
+  let proposed = 0;
+  for (const w of read.passed) {
+    const c = a.input.campaigns.find((x) => x.id === w.campaignId)!;
+    const s = slot(c.id);
+    // A refusal quotes the search it protects, which is not for the log.
+    const why = negated(c.id, w.phrase) ? "already blocked, or the negatives could not be read"
+      : phraseRefusal(w.phrase, { campaignName: c.name, ...reads, facts: a.facts })?.replace(/"[^"]*"/, "a search or keyword")
+        ?? (s.n >= MAX_PHRASES_PER_CAMPAIGN ? `the limit of ${MAX_PHRASES_PER_CAMPAIGN} a campaign`
+          : wordsOf(w.phrase).some((x) => s.words.has(x)) || w.hits.some((t) => s.searches.has(t.term)) ? "it overlaps a larger phrase" : null);
+    if (why) { no(why); continue; }
+    file(c, w.phrase, w.hits, (usd) => `${w.hits.length} different searches with these words spent ${usd} with no conversion and no lead. The phrase blocks nothing that has converted and no keyword held.`, [w.line]);
+    proposed++;
+  }
+  log.push(`wasted words: ${read.tested} phrase(s) tested · ${read.passed.length} passed the luck test · ${proposed} proposed${refused.size
+    ? ` · refused: ${Array.from(refused).sort((x, y) => y[1] - x[1]).map(([why, n]) => `${n} ${why}`).join(" · ")}` : ""}`);
   return out;
+}
+
+/** Converted searches nothing confirmed covers, that a keyword already converting in their ad group vouches for. */
+export async function provenTerms(a: DetectArgs, why: Map<string, number> = new Map()): Promise<Set<string>> {
+  const ok = new Set<string>();
+  const count = (w: string) => why.set(w, (why.get(w) ?? 0) + 1);
+  for (const cp of a.accounting.promotions ?? []) {
+    for (const q of cp.queries) {
+      if (termRefusal(q.term, a.facts) !== NOT_COVERED) continue;
+      try {
+        const no = await provenRefusal(a.customer, cp.campaignId, q.term, a.facts.now);
+        if (!no) ok.add(`${cp.campaignId}|${norm(q.term)}`);
+        // Counts and reasons only: a refusal may quote the search, which is not for the log.
+        else count(no.replace(/"[^"]*"/g, "a search"));
+      } catch (e) { count((e instanceof Error ? e.message : "unread").replace(/"[^"]*"/g, "a search")); } // stays refused
+    }
+  }
+  return ok;
 }
 
 /** The last two stored months. Null = unread. */
@@ -400,7 +499,8 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
     try { await run(); } catch (e) { failed.push(`${what}: ${e instanceof Error ? e.message : e}`); }
   };
   const skipped = skipTally();
-  await step("new keywords", () => { added.push(...addKeywordPayloads(a, skipped)); });
+  const unproven = new Map<string, number>();
+  await step("new keywords", async () => { added.push(...addKeywordPayloads(a, skipped, await provenTerms(a, unproven))); });
   await step("pauses", () => pausePayloads(a));
   let ownUnjudged = 0, ownRaised = 0;
   await step("our own keywords", async () => {
@@ -411,10 +511,11 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
   });
   await step("bidding", () => biddingPayloads(a));
   await step("new ads", () => rsaPayloads(a));
-  await step("phrase negatives", async () => { added.push(...await phraseFindings(a)); });
+  const words: string[] = [];
+  await step("phrase negatives", async () => { added.push(...await phraseFindings(a, words)); });
   const withPayload = [...a.findings, ...added].filter((f) => f.changePayload && f.changePayload.op !== "budgets" && f.changePayload.op !== "campaignNegatives").length;
   const unreadTypes = new Map<string, string>();
-  if (failed.length || a.facts.leads == null) unreadTypes.set(PHRASE_FINDING_TYPE, `could not read: ${failed.join("; ") || "leads and clicks"}`);
+  if (failed.length || a.facts.leads == null || a.facts.services == null) unreadTypes.set(PHRASE_FINDING_TYPE, `could not read: ${failed.join("; ") || "leads, clicks or confirmed services"}`);
   // Our own bad keywords are dead_keyword rows too: one not judged this run is not one that cleared.
   if (ownUnjudged || failed.some((f) => f.startsWith("our own keywords"))) unreadTypes.set("dead_keyword", "could not judge the keywords this system added");
   // The organic-search row is a keyword_gap row: a read it depends on failing is not the gap closing.
@@ -426,6 +527,8 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
     log: [
       `ads operations: ${withPayload} finding(s) carry a payload${a.organic == null ? " · organic searches not read" : ""}${failed.length ? ` · ${failed.join("; ")}` : ""}`,
       ...(ownRaised || ownUnjudged ? [`keywords this system added: ${ownRaised} to pause · ${ownUnjudged} could not be judged`] : []),
+      ...words,
+      ...(unproven.size ? [`converted searches no service covers: ${Array.from(unproven, ([w, n]) => `${n} ${w}`).join(" · ")}`] : []),
       ...(skipped.converted.size ? [skipLine("converting searches", skipped.converted)] : []),
       ...(skipped.organic.size ? [skipLine("organic searches", skipped.organic)] : []),
     ],

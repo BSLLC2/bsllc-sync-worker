@@ -15,7 +15,7 @@ export async function gatherOpsFacts(
   const now = args.now ?? new Date();
   const list = (s: unknown) => String(s ?? "").split(/[\n,;]+/).map((x) => x.trim().toLowerCase()).filter((x) => x.length >= 3);
   const row = await orNull(async () => (await c.query(
-    `SELECT name, status, healthcare, ads_protected_terms, ads_competitor_terms FROM clients WHERE id = $1`, [args.clientId])).rows[0] as any);
+    `SELECT name, status, healthcare, ads_protected_terms, ads_competitor_terms, seo_location FROM clients WHERE id = $1`, [args.clientId])).rows[0] as any);
   const brand = await brandPatternsFor(c, args.clientId);
   const services = await clientServicesFor(c, args.clientId);
   const slug = String(row?.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -91,6 +91,7 @@ export async function gatherOpsFacts(
     leads,
     pausedByUs,
     ownKeywords,
+    serviceArea: row?.seo_location ?? null,
     automation: args.automation,
     now,
   };
