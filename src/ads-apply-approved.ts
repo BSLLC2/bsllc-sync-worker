@@ -7,6 +7,8 @@ import { GoogleAdsAdapter } from "./ads/google-ads-adapter.js";
 import { MetaAdapter, loadMetaConfig } from "./ads/meta-adapter.js";
 import { logEvent, protectedPatternsFor, adsWriteAuthorityFor, budgetRaiseConsentFor } from "./ads/store.js";
 import { googleRaiseRefusal } from "./ads/budget-position.js";
+import { isPullback, pullbackApplyRefusal } from "./ads/budget-pullback.js";
+import { readPullbackInput } from "./ads/budget-pullback-run.js";
 import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
@@ -71,6 +73,18 @@ async function budgetConsentRefusal(c: pg.Client, r: Pending, google: GoogleAdsA
   let payload: { op?: string; body?: unknown } | null;
   try { payload = JSON.parse(r.change_payload_json ?? "null"); } catch { return null; }
   if (payload?.op !== "budgets") return null;
+  // R215: a pull-back is re-read live: the budget unchanged and the month still over.
+  if (isPullback(r.evidence_json)) {
+    if (r.platform !== "google_ads") return "only Google Ads budgets are lowered automatically. Nothing was changed.";
+    try {
+      const { rows } = await c.query<{ external_id: string }>(
+        `SELECT external_id FROM connector_mappings WHERE client_id = $1 AND source = 'google_ads' AND enabled = true AND btrim(COALESCE(external_id,'')) <> ''`, [r.client_id]);
+      const input = await readPullbackInput(c, { clientId: r.client_id, accountIds: rows.map((m) => m.external_id), customerFor: (id) => google.handle(id), now: new Date() });
+      return pullbackApplyRefusal(input, payload.body, r.evidence_json);
+    } catch {
+      return "could not read the month again, so the budget was not lowered. Nothing was changed.";
+    }
+  }
   if (r.platform === "google_ads") {
     return googleRaiseRefusal(c, {
       findingId: r.id, clientId: r.client_id, accountId: digitsOnly(r.account_id), body: payload.body,
@@ -139,6 +153,7 @@ async function main() {
       id: r.id, findingType: r.finding_type ?? "", accountKey: `${r.platform}:${r.account_id}`,
       payload: parse(r.change_payload_json),
       evidenceMetrics: parse(r.evidence_json)?.metrics ?? null,
+      pullback: isPullback(r.evidence_json),
     })));
 
     for (const r of approved) {

@@ -336,6 +336,8 @@ async function auditOne(
     });
     if (exactUnread) unrecheckable.set(EXACT_NEGATIVE_TYPE, exactUnread);
     for (const [type, why] of opUnread) unrecheckable.set(type, why);
+    // Filed and closed by the daily spend read (ads/budget-pullback-run.ts), not by this audit.
+    unrecheckable.set("budget_return", "worked out by the daily spend read");
     const swept = await sweepResolved(c, clientId, platform, accountId, present, ACTOR, { currentRuleset: ADS_RULESET_VERSION, unrecheckable });
     closed.push(...swept.closed);
     notRechecked = swept.notRechecked;
