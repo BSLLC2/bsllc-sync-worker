@@ -20,7 +20,7 @@
  */
 
 export const AD_COPY_PARAMS = {
-  version: 7,
+  version: 8,
   headlineMax: 30,
   descriptionMax: 90,
   /** AI-written ads. */
@@ -41,8 +41,10 @@ export const AD_COPY_PARAMS = {
 /** `scope` is "business" (true of the whole business) or the exact name of one recorded service. A service point
  *  runs only in an ad that names no other service. Where its own text names that service, a headline must name it
  *  too; where it does not, the service's recorded name must be a headline pinned to position one (requiredPins).
- *  Any other scope, or none, refuses the point. */
-export interface SellingPoint { text: string; scope: string }
+ *  Any other scope, or none, refuses the point.
+ *  A point also carries who approved it for ad use and when (YYYY-MM-DD), and the last day it may run where one was
+ *  given. Being on the client's website is not approval. Without both, or past its last day, it is not used. */
+export interface SellingPoint { text: string; scope: string; approvedBy: string; approvedOn: string; expiresOn?: string }
 
 export interface AiCopyClient {
   id: string;
@@ -66,7 +68,14 @@ export const AI_COPY_CLIENTS: readonly AiCopyClient[] = [
 export const aiCopyClient = (id: string): AiCopyClient | null => AI_COPY_CLIENTS.find((c) => c.id === id) ?? null;
 /** Every client ever listed: AI ads may be on their accounts. Add here with a new row; never remove. */
 export const AI_COPY_EVER: readonly string[] = ["4294a47d-10d5-4a91-b0bc-ad5d6c4e4876", "acf75ff3-fa2c-42ae-9b05-6f40e8c47a8b", "01c61562-a890-492c-88db-d658dce4d466"];
-export const sellingTexts = (listed: AiCopyClient | null): string[] => (listed?.sellingPoints ?? []).map((p) => p.text);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Whether the point carries a recorded approval that is still in force on `today`. Its scope is judged beside it. */
+export function approvalStands(p: SellingPoint, today = new Date().toISOString().slice(0, 10)): boolean {
+  return !!p.approvedBy?.trim() && DAY.test(p.approvedOn ?? "") && p.approvedOn <= today
+    && (p.expiresOn == null || (DAY.test(p.expiresOn) && p.expiresOn >= today));
+}
+/** The approved points only. */
+export const sellingTexts = (listed: AiCopyClient | null): string[] => (listed?.sellingPoints ?? []).filter((p) => !!p.scope && approvalStands(p)).map((p) => p.text);
 
 export interface GroundedFacts {
   /** The client's row on AI_COPY_CLIENTS. Null = not listed, which refuses. */
@@ -136,7 +145,7 @@ const NOT_HEALTH = /\b(hospitality|healthy|health ?care marketing)\b/gi;
 export function healthRefusal(f: Pick<GroundedFacts, "healthcare" | "listed" | "brandNames" | "industry" | "services" | "adTexts" | "otherTexts">): string | null {
   if (f.healthcare !== false) return f.healthcare ? "this is a healthcare client: ad copy goes to a person (LegitScript)" : "whether this is a healthcare client could not be read";
   if (!f.listed) return "this client is not on the list of clients AI ad copy is written for";
-  const all = [...f.brandNames, ...f.industry, ...f.services, ...f.adTexts, ...f.otherTexts, ...sellingTexts(f.listed)].map((t) => t.replace(NOT_HEALTH, " "));
+  const all = [...f.brandNames, ...f.industry, ...f.services, ...f.adTexts, ...f.otherTexts, ...(f.listed.sellingPoints ?? []).map((p) => p.text)].map((t) => t.replace(NOT_HEALTH, " "));
   const hit = all.map((t) => t.match(HEALTH)?.[0]).find(Boolean);
   return hit ? `what is recorded reads like healthcare ("${hit}"): ad copy goes to a person (LegitScript)` : null;
 }
@@ -281,6 +290,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
 
   // An approved point, or composed: never some of each.
   const point = pointFor(line, f);
+  if (point && !approvalStands(point)) return no("is a selling point with no recorded approval in force: who approved it, when, and its scope");
   if (point) return scopeStands(point, f) ? { why: null, uses: [point.text], quote: true } : no("is a selling point with no scope that matches the business or a recorded service");
 
   const all = pieces(f);
@@ -318,7 +328,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
 /** Only an approved selling point says why to choose the client. */
 export function givesReason(line: string, f: GroundedFacts): boolean {
   const p = pointFor(line, f);
-  return !!p && scopeStands(p, f);
+  return !!p && approvalStands(p) && scopeStands(p, f);
 }
 
 /** Null = the line may run. */

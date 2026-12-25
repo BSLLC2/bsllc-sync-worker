@@ -1,10 +1,12 @@
 /** Made-up businesses for the ad-copy tests: facts, drafts a model might return, and lines that must be refused. */
 import type { AiCopyClient, GroundedFacts, LineKind } from "./ads/ops/ad-copy-rules.js";
 
+/** A made-up approval: without one no point is used. */
+export const APPROVED = { approvedBy: "A Made Up Owner", approvedOn: "2026-12-01" };
 /** A made-up row of the allowlist, its points true of the whole business. The real one holds none until the owner approves them. */
-export const listed = (...sellingPoints: string[]): AiCopyClient => ({ id: "test", name: "test", basis: "made up for tests", recordedBy: "tests", date: "2026-12-24", sellingPoints: sellingPoints.map((text) => ({ text, scope: "business" })) });
+export const listed = (...sellingPoints: string[]): AiCopyClient => ({ id: "test", name: "test", basis: "made up for tests", recordedBy: "tests", date: "2026-12-24", sellingPoints: sellingPoints.map((text) => ({ text, scope: "business", ...APPROVED })) });
 /** The same, with each point's scope given. */
-export const scoped = (...points: [string, string?][]): AiCopyClient => ({ ...listed(), sellingPoints: points.map(([text, scope]) => ({ text, scope: scope as string })) });
+export const scoped = (...points: [string, string?][]): AiCopyClient => ({ ...listed(), sellingPoints: points.map(([text, scope]) => ({ text, scope: scope as string, ...APPROVED })) });
 
 export const base = (over: Partial<GroundedFacts> = {}): GroundedFacts => ({
   healthcare: false, listed: listed(), adTexts: [], services: [], locations: ["Austin, TX"], brandNames: ["Hill Roofing"], industry: ["Roofing"], otherTexts: [],

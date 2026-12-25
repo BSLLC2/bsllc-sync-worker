@@ -6,7 +6,7 @@ import { validateAdCopy, unsupported, factsWriter, HEADLINES, type CopyFacts } f
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { aiCopyRefusals, aiCopyClient, healthRefusal, lineRefusal, pickCopy, AD_COPY_PARAMS, AI_COPY_CLIENTS, setRefusals } from "./ads/ops/ad-copy-rules.js";
-import { BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, NOW_REFUSED, REVIEW5, ALLOWED5, CROSSED, TWO_PLACES, DRAFTED_ADS, UNNAMED, SPREAD, COMPOSED_PLACES, PAGE_LIMITS, UNNAMED_POINTS, scoped, listed, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
+import { APPROVED, BAD, REVIEW, REVIEW2, REVIEW3, ALLOWED3, REVIEW4, ALLOWED4, NOW_REFUSED, REVIEW5, ALLOWED5, CROSSED, TWO_PLACES, DRAFTED_ADS, UNNAMED, SPREAD, COMPOSED_PLACES, PAGE_LIMITS, UNNAMED_POINTS, scoped, listed, HEALTH_WORDS, NOT_HEALTH_WORDS, LIMITED_ADS, GOOD, OTHERS, THEME, base, facts as grounded } from "./verify-ad-copy-fixtures.js";
 import { CID, rn, facts, fakeCustomer, ok, refused, finish, type Fake } from "./verify-ads-ops-fake.js";
 import type { OpsFacts } from "./ads/ops/common.js";
 
@@ -25,7 +25,7 @@ const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true)
   applyChangeSet(f.customer, CID, { client: "t", createRsa: body as any }, { apply, onLog: () => {}, facts: facts(over) });
 
 /** The app's tests pin the same hash: change both copies and both pins together. */
-const RULES_SHA = "a54dcabd911de8fde51e7482dfde0bf126999bb36bc48a2d92e3b128f2cfdb5d";
+const RULES_SHA = "e4cc76aaa29923d1c66e431e19591e0cbfc11c022e214a4ce8870575fff2b671";
 
 /** The pin, from payload to read-back and undo. */
 async function pinned_ads() {
@@ -88,7 +88,7 @@ async function written_by_ai() {
   for (const [a, b] of LIMITED_ADS) ok(`nothing is taken from a running ad with ${a} / ${b}`, [a!, b!].every((l) => lineRefusal(l, "headline", base({ services: ["roof repair"], adTexts: [a!, b!] })) != null));
   ok("three clients are listed, none with selling points", AI_COPY_CLIENTS.length === 3 && AI_COPY_CLIENTS.every((c) => !c.sellingPoints.length) && aiCopyClient("lbl-law") === null);
   ok("each client has its own frozen list", new Set(AI_COPY_CLIENTS.map((c) => c.sellingPoints)).size === 3 && AI_COPY_CLIENTS.every((c) => Object.isFrozen(c.sellingPoints)));
-  const filled = AI_COPY_CLIENTS.map((c, n) => (n === 0 ? { ...c, sellingPoints: [...c.sellingPoints, { text: "A line", scope: "business" }] } : c));
+  const filled = AI_COPY_CLIENTS.map((c, n) => (n === 0 ? { ...c, sellingPoints: [...c.sellingPoints, { text: "A line", scope: "business", ...APPROVED }] } : c));
   ok("filling one does not change the others", filled.slice(1).every((c) => !c.sellingPoints.length));
   for (const [what, lines, f] of CROSSED) ok(`a point for one service is kept from ${what}`, /approved for one service/.test(setRefusals({ headlines: lines, descriptions: [] }, null, base(f)).join()));
   for (const [lines, f] of TWO_PLACES) ok(`one place per ad: ${lines.join(" / ")}`, /more than one place/.test(setRefusals({ headlines: lines, descriptions: [] }, null, base(f)).join()));
