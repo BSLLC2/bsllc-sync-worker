@@ -1,0 +1,743 @@
+{
+  "input": {
+    "today": "2026-12-25",
+    "approvedCents": 560000,
+    "days": [
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-01",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-02",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-03",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-04",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-05",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-06",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-07",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-08",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-09",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-10",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-11",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-12",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-13",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-14",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-15",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-16",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-17",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-18",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-19",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-20",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-21",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-22",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-23",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "good",
+        "day": "2026-12-24",
+        "costMicros": 100000000,
+        "conversions": 2
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-01",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-02",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-03",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-04",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-05",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-06",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-07",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-08",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-09",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-10",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-11",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-12",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-13",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-14",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-15",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-16",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-17",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-18",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-19",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-20",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-21",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-22",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-23",
+        "costMicros": 100000000,
+        "conversions": 0
+      },
+      {
+        "accountId": "999",
+        "campaignId": "poor",
+        "day": "2026-12-24",
+        "costMicros": 100000000,
+        "conversions": 0
+      }
+    ],
+    "avgDaily": {
+      "999:good": 100000000,
+      "999:poor": 100000000
+    },
+    "budgets": [
+      {
+        "accountId": "999",
+        "budgetResourceName": "customers/999/campaignBudgets/good",
+        "dailyMicros": 100000000,
+        "campaigns": [
+          {
+            "id": "good",
+            "name": "Campaign good"
+          }
+        ]
+      },
+      {
+        "accountId": "999",
+        "budgetResourceName": "customers/999/campaignBudgets/poor",
+        "dailyMicros": 100000000,
+        "campaigns": [
+          {
+            "id": "poor",
+            "name": "Campaign poor"
+          }
+        ]
+      }
+    ],
+    "firstCutPrior": {},
+    "personChanged": []
+  },
+  "findings": [
+    {
+      "entityType": "campaign",
+      "entityId": "poor:pullback:2026-12-25",
+      "entityName": "Campaign poor",
+      "campaignId": "poor",
+      "findingType": "budget_return",
+      "severity": "high",
+      "riskLevel": "low",
+      "applicability": "api",
+      "title": "Lower the daily budget on \"Campaign poor\" from $100.00 to $50.00",
+      "summary": "This month is on pace to pass the approved ad budget, so the daily budget comes down to $50.00.",
+      "evidence": {
+        "kind": "budget_pullback",
+        "operation": "budget_return",
+        "campaignId": "poor",
+        "campaignIds": [
+          "poor"
+        ],
+        "metrics": {
+          "approvedCents": 560000,
+          "monthToDateCents": 480000,
+          "projectionCents": 620000,
+          "last7DailyMicros": 200000000,
+          "dailyRateMicros": 200000000,
+          "daysLeft": 7,
+          "avgDailyMicros": 100000000,
+          "priorBudgetMicros": 100000000,
+          "remainingOverCents": 0
+        },
+        "pullback": {
+          "approvedCents": 560000,
+          "monthToDateCents": 480000,
+          "last7DailyMicros": 200000000,
+          "dailyRateMicros": 200000000,
+          "daysLeft": 7,
+          "projectionCents": 620000,
+          "today": "2026-12-25",
+          "remainingOverCents": 0,
+          "accountId": "999",
+          "budgetResourceName": "customers/999/campaignBudgets/poor",
+          "campaigns": [
+            {
+              "id": "poor",
+              "name": "Campaign poor",
+              "avgDailyMicros": 100000000
+            }
+          ],
+          "avgDailyMicros": 100000000,
+          "priorBudgetMicros": 100000000,
+          "floorMicros": 50000000,
+          "fromDailyMicros": 100000000,
+          "toDailyMicros": 50000000
+        },
+        "windowStart": "2026-12-18",
+        "windowEnd": "2026-12-24",
+        "lines": [
+          "Approved for the month: $5600.00. Spent so far: $4800.00.",
+          "At $200.00 a day for 7 more day(s) the month reaches $6200.00.",
+          "This budget spent $100.00 a day over the last 7 days."
+        ]
+      },
+      "estImpactCents": 0,
+      "impactUnit": "usd_month",
+      "impactAssumption": "No saving is claimed: this keeps the month within the approved budget.",
+      "changePayload": {
+        "op": "budgets",
+        "plainEnglish": "Set the daily budget on \"Campaign poor\" to $50.00.",
+        "guard": "Refused if the budget moved, a person changed it, or the month no longer projects over.",
+        "body": [
+          {
+            "campaign": "Campaign poor",
+            "newDailyUsd": 50,
+            "fromDailyMicros": 100000000,
+            "reason": "Keeps this month within the approved ad budget."
+          }
+        ]
+      },
+      "guardNote": "Never below half of the budget before the first cut this month. Never paused. Undo restores the earlier budget."
+    },
+    {
+      "entityType": "campaign",
+      "entityId": "good:pullback:2026-12-25",
+      "entityName": "Campaign good",
+      "campaignId": "good",
+      "findingType": "budget_return",
+      "severity": "high",
+      "riskLevel": "low",
+      "applicability": "api",
+      "title": "Lower the daily budget on \"Campaign good\" from $100.00 to $64.28",
+      "summary": "This month is on pace to pass the approved ad budget, so the daily budget comes down to $64.28.",
+      "evidence": {
+        "kind": "budget_pullback",
+        "operation": "budget_return",
+        "campaignId": "good",
+        "campaignIds": [
+          "good"
+        ],
+        "metrics": {
+          "approvedCents": 560000,
+          "monthToDateCents": 480000,
+          "projectionCents": 620000,
+          "last7DailyMicros": 200000000,
+          "dailyRateMicros": 200000000,
+          "daysLeft": 7,
+          "avgDailyMicros": 100000000,
+          "priorBudgetMicros": 100000000,
+          "remainingOverCents": 0
+        },
+        "pullback": {
+          "approvedCents": 560000,
+          "monthToDateCents": 480000,
+          "last7DailyMicros": 200000000,
+          "dailyRateMicros": 200000000,
+          "daysLeft": 7,
+          "projectionCents": 620000,
+          "today": "2026-12-25",
+          "remainingOverCents": 0,
+          "accountId": "999",
+          "budgetResourceName": "customers/999/campaignBudgets/good",
+          "campaigns": [
+            {
+              "id": "good",
+              "name": "Campaign good",
+              "avgDailyMicros": 100000000
+            }
+          ],
+          "avgDailyMicros": 100000000,
+          "priorBudgetMicros": 100000000,
+          "floorMicros": 50000000,
+          "fromDailyMicros": 100000000,
+          "toDailyMicros": 64280000
+        },
+        "windowStart": "2026-12-18",
+        "windowEnd": "2026-12-24",
+        "lines": [
+          "Approved for the month: $5600.00. Spent so far: $4800.00.",
+          "At $200.00 a day for 7 more day(s) the month reaches $6200.00.",
+          "This budget spent $100.00 a day over the last 7 days."
+        ]
+      },
+      "estImpactCents": 0,
+      "impactUnit": "usd_month",
+      "impactAssumption": "No saving is claimed: this keeps the month within the approved budget.",
+      "changePayload": {
+        "op": "budgets",
+        "plainEnglish": "Set the daily budget on \"Campaign good\" to $64.28.",
+        "guard": "Refused if the budget moved, a person changed it, or the month no longer projects over.",
+        "body": [
+          {
+            "campaign": "Campaign good",
+            "newDailyUsd": 64.28,
+            "fromDailyMicros": 100000000,
+            "reason": "Keeps this month within the approved ad budget."
+          }
+        ]
+      },
+      "guardNote": "Never below half of the budget before the first cut this month. Never paused. Undo restores the earlier budget."
+    }
+  ],
+  "restore": {
+    "input": {
+      "today": "2027-01-01",
+      "approvedCents": 400000,
+      "days": [],
+      "avgDaily": {
+        "999:1": 50000000,
+        "999:2": 25000000
+      },
+      "budgets": [
+        {
+          "accountId": "999",
+          "budgetResourceName": "customers/999/campaignBudgets/1",
+          "dailyMicros": 50000000,
+          "campaigns": [
+            {
+              "id": "1",
+              "name": "Campaign 1"
+            }
+          ]
+        },
+        {
+          "accountId": "999",
+          "budgetResourceName": "customers/999/campaignBudgets/2",
+          "dailyMicros": 25000000,
+          "campaigns": [
+            {
+              "id": "2",
+              "name": "Campaign 2"
+            }
+          ]
+        }
+      ],
+      "firstCutPrior": {},
+      "personChanged": [],
+      "lastMonthCuts": {
+        "customers/999/campaignBudgets/1": {
+          "priorMicros": 100000000,
+          "lastWrittenMicros": 50000000,
+          "preCutAvgMicros": 100000000,
+          "restored": false,
+          "personSince": false
+        },
+        "customers/999/campaignBudgets/2": {
+          "priorMicros": 50000000,
+          "lastWrittenMicros": 25000000,
+          "preCutAvgMicros": 50000000,
+          "restored": false,
+          "personSince": false
+        }
+      }
+    },
+    "findings": [
+      {
+        "entityType": "campaign",
+        "entityId": "1:restore:2027-01-01",
+        "entityName": "Campaign 1",
+        "campaignId": "1",
+        "findingType": "budget_return",
+        "severity": "medium",
+        "riskLevel": "low",
+        "applicability": "api",
+        "title": "Put the daily budget on \"Campaign 1\" back from $50.00 to $86.02",
+        "summary": "It was lowered to stay within last month's approved budget. A new month has started.",
+        "evidence": {
+          "kind": "budget_restore",
+          "operation": "budget_return",
+          "campaignId": "1",
+          "campaignIds": [
+            "1"
+          ],
+          "metrics": {
+            "approvedCents": 400000,
+            "monthToDateCents": 0,
+            "priorBudgetMicros": 100000000,
+            "preCutAvgMicros": 100000000,
+            "targetMicros": 86020000
+          },
+          "restore": {
+            "today": "2027-01-01",
+            "targets": [
+              {
+                "campaignId": "1",
+                "toDailyMicros": 86020000
+              },
+              {
+                "campaignId": "2",
+                "toDailyMicros": 43010000
+              }
+            ],
+            "accountId": "999",
+            "budgetResourceName": "customers/999/campaignBudgets/1",
+            "campaigns": [
+              {
+                "id": "1",
+                "name": "Campaign 1"
+              }
+            ],
+            "priorBudgetMicros": 100000000,
+            "preCutAvgMicros": 100000000,
+            "fromDailyMicros": 50000000,
+            "toDailyMicros": 86020000,
+            "targetMicros": 86020000,
+            "final": true
+          },
+          "windowStart": "2026-12-25",
+          "windowEnd": "2026-12-31",
+          "lines": [
+            "Before last month's cut: $100.00 a day, spending $100.00. Approved for this month: $4000.00.",
+            "It goes back only to $86.02 a day, so the restored budgets fit the approved month."
+          ]
+        },
+        "estImpactCents": 0,
+        "impactUnit": "usd_month",
+        "impactAssumption": "No gain is claimed: this undoes the system's own cut.",
+        "changePayload": {
+          "op": "budgets",
+          "plainEnglish": "Set the daily budget on \"Campaign 1\" to $86.02.",
+          "guard": "Never above the budget before the cut or past the approved month. Refused if the budget moved or a person changed it.",
+          "body": [
+            {
+              "campaign": "Campaign 1",
+              "newDailyUsd": 86.02,
+              "fromDailyMicros": 50000000,
+              "reason": "Undoes last month's cut within the approved budget."
+            }
+          ]
+        },
+        "guardNote": "An undo of the system's own cut, not a raise on performance."
+      },
+      {
+        "entityType": "campaign",
+        "entityId": "2:restore:2027-01-01",
+        "entityName": "Campaign 2",
+        "campaignId": "2",
+        "findingType": "budget_return",
+        "severity": "medium",
+        "riskLevel": "low",
+        "applicability": "api",
+        "title": "Put the daily budget on \"Campaign 2\" back from $25.00 to $43.01",
+        "summary": "It was lowered to stay within last month's approved budget. A new month has started.",
+        "evidence": {
+          "kind": "budget_restore",
+          "operation": "budget_return",
+          "campaignId": "2",
+          "campaignIds": [
+            "2"
+          ],
+          "metrics": {
+            "approvedCents": 400000,
+            "monthToDateCents": 0,
+            "priorBudgetMicros": 50000000,
+            "preCutAvgMicros": 50000000,
+            "targetMicros": 43010000
+          },
+          "restore": {
+            "today": "2027-01-01",
+            "targets": [
+              {
+                "campaignId": "1",
+                "toDailyMicros": 86020000
+              },
+              {
+                "campaignId": "2",
+                "toDailyMicros": 43010000
+              }
+            ],
+            "accountId": "999",
+            "budgetResourceName": "customers/999/campaignBudgets/2",
+            "campaigns": [
+              {
+                "id": "2",
+                "name": "Campaign 2"
+              }
+            ],
+            "priorBudgetMicros": 50000000,
+            "preCutAvgMicros": 50000000,
+            "fromDailyMicros": 25000000,
+            "toDailyMicros": 43010000,
+            "targetMicros": 43010000,
+            "final": true
+          },
+          "windowStart": "2026-12-25",
+          "windowEnd": "2026-12-31",
+          "lines": [
+            "Before last month's cut: $50.00 a day, spending $50.00. Approved for this month: $4000.00.",
+            "It goes back only to $43.01 a day, so the restored budgets fit the approved month."
+          ]
+        },
+        "estImpactCents": 0,
+        "impactUnit": "usd_month",
+        "impactAssumption": "No gain is claimed: this undoes the system's own cut.",
+        "changePayload": {
+          "op": "budgets",
+          "plainEnglish": "Set the daily budget on \"Campaign 2\" to $43.01.",
+          "guard": "Never above the budget before the cut or past the approved month. Refused if the budget moved or a person changed it.",
+          "body": [
+            {
+              "campaign": "Campaign 2",
+              "newDailyUsd": 43.01,
+              "fromDailyMicros": 25000000,
+              "reason": "Undoes last month's cut within the approved budget."
+            }
+          ]
+        },
+        "guardNote": "An undo of the system's own cut, not a raise on performance."
+      }
+    ]
+  }
+}

@@ -1551,6 +1551,12 @@ export interface DerivedFinding {
      * on a budget change (2026-10-12).
      */
     budgetResourceId?: number;
+    /** R215 pull-back (budget-pullback.ts): what the app re-checks. */
+    kind?: string;
+    campaignId?: string;
+    campaignIds?: string[];
+    pullback?: Record<string, unknown>;
+    restore?: Record<string, unknown>;
   };
   /** Monthly impact in CENTS (or leads × 100 when impactUnit is leads_month). */
   estImpactCents: number;

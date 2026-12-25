@@ -17,16 +17,16 @@ export interface DailySpend {
   daysWithData: number;
 }
 
-/** By campaign id, over the last 30 complete days in the account's time zone.
+/** By campaign id, over the last `windowDays` (30 unless said) complete days in the account's time zone.
  *  A campaign with no row is absent. THROWS on a failed read. */
-export async function readDailySpend(customer: any, now: Date): Promise<Map<string, DailySpend>> {
+export async function readDailySpend(customer: any, now: Date, windowDays: number = SPEND_WINDOW_DAYS): Promise<Map<string, DailySpend>> {
   const tz = (await customer.query(`SELECT customer.time_zone FROM customer LIMIT 1`))[0]?.customer?.time_zone;
   const today = accountDay(now, tz ? String(tz) : null);
   if (!today) throw new Error("the account's day could not be read");
   const rows = await customer.query(`
     SELECT campaign.id, segments.date, metrics.cost_micros
       FROM campaign
-     WHERE segments.date BETWEEN '${addDaysYmd(today, -SPEND_WINDOW_DAYS)}' AND '${addDaysYmd(today, -1)}'
+     WHERE segments.date BETWEEN '${addDaysYmd(today, -windowDays)}' AND '${addDaysYmd(today, -1)}'
        AND campaign.status = 'ENABLED'`);
   const sums = new Map<string, { micros: number; days: Set<string> }>();
   for (const r of rows as any[]) {
@@ -37,7 +37,7 @@ export async function readDailySpend(customer: any, now: Date): Promise<Map<stri
     s.days.add(date);
     sums.set(id, s);
   }
-  return new Map(Array.from(sums, ([id, s]) => [id, { avgMicros: Math.round(s.micros / SPEND_WINDOW_DAYS), daysWithData: s.days.size }]));
+  return new Map(Array.from(sums, ([id, s]) => [id, { avgMicros: Math.round(s.micros / windowDays), daysWithData: s.days.size }]));
 }
 
 /** What a donor lowered to `newDailyMicros` really stops spending a day. Unread or thin = nothing. */
