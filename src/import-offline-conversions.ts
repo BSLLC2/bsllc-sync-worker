@@ -285,9 +285,10 @@ async function main() {
     const recordStats = async (mode: "send" | "validate", t: { accepted: number; refused: number } | null, error: string | null): Promise<StatsValue> => {
       const key = statsKey(args.clientSlug);
       const { rows: prev } = await pgc.query<{ value: string }>("SELECT value FROM app_settings WHERE key=$1", [key]);
-      const v = nextStats(prev[0]?.value, { mode, at: new Date(), accepted: t ? t.accepted : null, rejected: t ? t.refused : null, error });
+      const run = { mode, at: new Date(), accepted: t ? t.accepted : null, rejected: t ? t.refused : null, error };
+      const v = nextStats(prev[0]?.value, run);
       await pgc.query("INSERT INTO app_settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify(v)]);
-      console.log(statsLine(v));
+      console.log(statsLine(v, run));
       return v;
     };
     const gate = identifierGate(args.clientSlug, sending, process.env);
