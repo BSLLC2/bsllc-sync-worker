@@ -1,5 +1,6 @@
 /** The apply-time 20% rule on budget raises. Invented data, no database, no account.   npm run verify-ads-budget-raise */
 import { googleRaiseRefusal } from "./ads/budget-position.js";
+import { applyChangeSet, rollbackChangeSet } from "./apply-ads-changes.js";
 
 let failures = 0;
 function ok(name: string, cond: boolean, detail = "") {
@@ -55,6 +56,69 @@ async function main() {
   ok("two raises: the second then fits alone", (await run(world(), body)) === null);
   const after = await run(world({ live: 112_000_000 }), move(112_000_000, 124_000_000));
   ok("two raises: once one has applied, the next is measured on the approved budget, not on it", /permission/.test(after ?? ""), String(after));
+
+  // ── A move: both written together, or neither ─────────────────────────
+  /** `spend` = what A spends a day, over `days` of the window; null = that read fails. */
+  const account = (over: { shared?: boolean; fail?: boolean; spend?: number | null; days?: number } = {}) => {
+    const held: Record<string, number> = { A: 100_000_000, B: 50_000_000 };
+    const writes: { resource_name: string; amount_micros: number }[][] = [];
+    return { held, writes, api: {
+      query: async (q: string) => {
+        if (/customer\.time_zone/.test(q)) return [{ customer: { time_zone: "UTC" } }];
+        if (/segments\.date/.test(q)) {
+          if (over.spend === null) throw new Error("down");
+          const days = over.days ?? 30;
+          return Array.from({ length: days }, (_, n) => ({ campaign: { id: "A" }, segments: { date: `2026-11-${String(n + 1).padStart(2, "0")}` }, metrics: { cost_micros: (over.spend ?? 99_000_000) * 30 / days } }));
+        }
+        const id = /campaign\.name = '(\w)'/.exec(q)?.[1] ?? /resource_name = '(\w)'/.exec(q)?.[1]!;
+        return [{ campaign: { id, name: id }, campaign_budget: { resource_name: id, amount_micros: held[id], explicitly_shared: over.shared ?? false } }];
+      },
+      campaignBudgets: { update: async (p: { resource_name: string; amount_micros: number }[], o?: { validate_only?: boolean }) => {
+        if (o?.validate_only) return {};
+        if (over.fail) throw new Error("mutate failed");
+        writes.push(p);
+        for (const x of p) held[x.resource_name] = x.amount_micros;
+        return {};
+      } },
+    } };
+  };
+  const item = (campaign: string, from: number, to: number) => ({ campaign, fromDailyMicros: from, newDailyUsd: to / 1e6, reason: "r" });
+  const pair = [item("A", 100_000_000, 90_000_000), item("B", 50_000_000, 59_000_000)];
+  const apply = (w: ReturnType<typeof account>, budgets: ReturnType<typeof item>[]) => applyChangeSet(w.api, "1", { client: "t", budgets }, { apply: true, onLog: () => {} });
+  const w = account();
+  const out = await apply(w, pair);
+  ok("a move is one call with the reduction first", w.writes.length === 1 && w.writes[0]!.map((x) => x.resource_name).join() === "A,B");
+  ok("and is read back", out.log.some((l) => l.includes("APPLIED and read back")));
+  await rollbackChangeSet(w.api, out.priorValues, { apply: true, onLog: () => {} });
+  ok("undo takes the raise back first and restores both", w.writes[1]![0]!.resource_name === "B" && w.held.A === 100_000_000 && w.held.B === 50_000_000);
+  const refusedMove = async (name: string, x: ReturnType<typeof account>, budgets: ReturnType<typeof item>[]) => {
+    const threw = await apply(x, budgets).then(() => false, () => true);
+    ok(`move refused, nothing written: ${name}`, threw && x.writes.length === 0);
+  };
+  await refusedMove("the total would rise", account(), [item("A", 100_000_000, 95_000_000), item("B", 50_000_000, 59_000_000)]);
+  await refusedMove("a shared budget", account({ shared: true }), pair);
+  await refusedMove("a budget that moved since", account(), [item("A", 120_000_000, 110_000_000), item("B", 50_000_000, 59_000_000)]);
+  await refusedMove("over 15% off the donor", account(), [item("A", 100_000_000, 80_000_000), item("B", 50_000_000, 59_000_000)]);
+  await refusedMove("20% on the receiver", account(), [item("A", 100_000_000, 90_000_000), item("B", 50_000_000, 60_000_000)]);
+  await refusedMove("a third item", account(), [...pair, item("B", 50_000_000, 51_000_000)]);
+  await refusedMove("a failed write", account({ fail: true }), pair);
+  await refusedMove("a donor that does not spend what it lost", account({ spend: 85_000_000 }), pair);
+  await refusedMove("a raise over the real reduction", account({ spend: 98_000_000 }), pair);
+  await refusedMove("thin spend days", account({ days: 13 }), pair);
+  await refusedMove("unread spend", account({ spend: null }), pair);
+
+  // ── The month check: only a move proved live adds nothing ─────────────
+  // $127/day against $100 a day approved: already 27% over.
+  const month = async (body: unknown, live: ReturnType<typeof account>) => {
+    const over = world({ approved: 304_000, spentMicros: 2_800_000_000 });
+    return googleRaiseRefusal(over.c, { findingId: "f", clientId: "c", accountId: "1", body, now: new Date("2026-12-23T12:00:00Z"),
+      customerFor: async () => ({ query: async (q: string) => (/campaign\.status = 'ENABLED'$/.test(q.trim()) && !/campaign\.name|segments/.test(q)
+        ? [{ campaign_budget: { resource_name: "b", amount_micros: 127_000_000 } }] : live.api.query(q)) }) });
+  };
+  ok("27% over: a verified move applies", (await month(pair, account())) === null);
+  ok("27% over: a move the donor's spend does not cover is refused", /permission/.test((await month(pair, account({ spend: 85_000_000 }))) ?? ""));
+  ok("27% over: a move whose spend cannot be read is refused", /permission/.test((await month(pair, account({ spend: null }))) ?? ""));
+  ok("27% over: a plain raise is refused", /permission/.test((await month([pair[1]], account())) ?? ""));
 
   if (failures) process.exit(1);
   console.log("\nAll checks passed.");

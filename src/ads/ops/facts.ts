@@ -4,7 +4,8 @@ import { brandPatternsFor, clientServicesFor, seoTargetsFor } from "../store.js"
 import { isAutomationApproval } from "../autonomy/recheck.js";
 import { recordsFrom, type PersonSet } from "./applied-record.js";
 import { readFreshLeads } from "./exact-negatives-read.js";
-import type { OpsFacts } from "./common.js";
+import type { OpsFacts, OwnKeyword } from "./common.js";
+import { norm } from "./exact-negatives.js";
 
 const orNull = async <T>(f: () => Promise<T>): Promise<T | null> => { try { return await f(); } catch { return null; } };
 
@@ -49,6 +50,33 @@ export async function gatherOpsFacts(
     return (rows as any[]).flatMap((r) => (JSON.parse(r.rollback_json) as any[])
       .filter((p) => p?.kind === "entity_status" && p.to === "PAUSED").map((p) => String(p.resourceName)));
   });
+  const ownKeywords = await orNull(async (): Promise<OwnKeyword[]> => {
+    const { rows } = await c.query(
+      `SELECT rollback_json, change_payload_json, approved_by, applied_at FROM ads_findings
+        WHERE client_id = $1 AND account_id = $2 AND rollback_json LIKE '%keywords_added%' AND status IN ('applied','verifying','won','lost')`,
+      [args.clientId, args.accountId]);
+    const mine = (rows as any[]).filter((r) => isAutomationApproval(r.approved_by));
+    if (!mine.length) return [];
+    const scan = (await c.query(`SELECT covered_from, covered_to, ok FROM ads_change_scans WHERE platform = 'google_ads' AND account_id = $1`, [args.accountId])).rows[0] as any;
+    // 'unknown' is not this system: it is read as a person.
+    const others = new Set(((await c.query(
+      `SELECT change_resource_name FROM ads_change_events
+        WHERE platform = 'google_ads' AND account_id = $1 AND actor_kind IS DISTINCT FROM 'api' AND change_resource_name IS NOT NULL`,
+      [args.accountId])).rows as any[]).map((r) => String(r.change_resource_name)));
+    const recent = new Date(now.getTime() - 2 * 86_400_000).toISOString().slice(0, 10);
+    return mine.flatMap((r) => {
+      const since = new Date(r.applied_at).toISOString().slice(0, 10);
+      const covered = !!scan?.ok && String(scan.covered_from) <= since && String(scan.covered_to) >= recent;
+      const ideas: any[] = JSON.parse(r.change_payload_json ?? "null")?.body ?? [];
+      return (JSON.parse(r.rollback_json) as any[]).filter((p) => p?.kind === "keywords_added").flatMap((p) =>
+        (p.resourceNames as string[]).flatMap((resourceName) =>
+          // The record lists names and words side by side, not paired: each name is matched to its word on the live read.
+          (p.terms as string[]).map((term) => ({
+            resourceName, term, source: ideas.find((i) => norm(String(i?.term ?? "")) === norm(term))?.source ?? null,
+            untouched: others.has(resourceName) ? false : covered ? true : null,
+          }))));
+    });
+  });
   return {
     clientStatus: row?.status ?? null,
     healthcare: typeof row?.healthcare === "boolean" ? row.healthcare : null,
@@ -62,6 +90,7 @@ export async function gatherOpsFacts(
     pages,
     leads,
     pausedByUs,
+    ownKeywords,
     automation: args.automation,
     now,
   };

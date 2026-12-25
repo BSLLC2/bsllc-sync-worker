@@ -8,9 +8,11 @@
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
 import { isApproved } from "./create-rsa.js";
 import { norm } from "./exact-negatives.js";
+import { oneWordRefusal } from "./add-keywords.js";
+import type { CapturedChange } from "../change-history.js";
 import {
   HISTORY_DAYS, changesTo, checkRn, emptyResult, fieldOf, gaqlString, guardPersonChange, items, recentChanges, refuse,
-  requireClient, type OpCtx, type OpResult, type OpsFacts,
+  requireClient, personEdited, type OpCtx, type OpResult, type OpsFacts, type OwnKeyword,
 } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
@@ -26,7 +28,34 @@ export interface EntityStatusItem {
   fromStatus: Status;
   label: string;
   reason: string;
+  /** Raised because this system added a keyword it would now refuse: re-proved at apply. */
+  ownAdded?: boolean;
 }
+
+/** A keyword as the account holds it now. */
+export interface LiveKeyword { text: string; matchType: string; status: string | null; bidMicros: number; finalUrls: number }
+
+/**
+ * Why a keyword may not be paused as this system's own mistake, or null. Only a
+ * keyword the automation added from an unproven idea, one word long, still
+ * exactly as it was created, with a history that shows no person on it.
+ */
+export function ownKeywordRefusal(
+  own: readonly OwnKeyword[] | null | undefined, resourceName: string, live: LiveKeyword, events: readonly CapturedChange[] | null,
+): string | null {
+  if (!own) return "what this system added could not be read";
+  const k = own.find((x) => x.resourceName === resourceName && norm(x.term) === norm(live.text));
+  if (!k) return "this system has no record of adding it in these words";
+  if (k.source !== "keyword_gap" && k.source !== "search_console") return "it was not added from an unproven idea, or where it came from is not recorded";
+  if (!oneWordRefusal(live.text)) return "it is not a single unproven word";
+  if (live.status !== "ENABLED" || live.matchType !== "EXACT" || live.bidMicros > 0 || live.finalUrls > 0) return "it was changed after it was added";
+  if (k.untouched === false) return "a person changed it";
+  if (k.untouched !== true || events == null) return "the change history cannot show that nobody has changed it";
+  if (personEdited(events, resourceName)) return "a person changed it";
+  return null;
+}
+
+export const EXACT_MATCH = (v: unknown) => (String(v) === "2" || v === "EXACT" ? "EXACT" : String(v ?? ""));
 
 const KINDS = {
   keyword: { collection: "adGroupCriteria", table: "ad_group_criterion", service: "adGroupCriteria" },
@@ -55,7 +84,7 @@ async function neverConverted(customer: any, table: "keyword_view" | "ad_group",
   return rows.every((r: any) => Number(r.metrics?.conversions ?? 0) === 0 && Number(r.metrics?.all_conversions ?? 0) === 0);
 }
 
-function leadTied(facts: OpsFacts, adGroupId: string, criterionId: string | null, text: string | null): boolean {
+export function leadTied(facts: OpsFacts, adGroupId: string, criterionId: string | null, text: string | null): boolean {
   if (facts.leads == null) refuse("leads and clicks could not be read, so whether this produced a lead is unknown.");
   return facts.leads.some((l) => !l.disqualified && (
     (text != null && l.utmTerm != null && norm(l.utmTerm) === norm(text))
@@ -97,6 +126,17 @@ export async function applyEntityStatus(ctx: OpCtx, body: unknown): Promise<OpRe
 
     if (i.entity === "keyword") {
       if (row.ad_group_criterion?.negative) refuse(`"${i.label}" is a negative keyword.`);
+      if (i.ownAdded) {
+        const now = (await ctx.customer.query(`
+          SELECT ad_group_criterion.resource_name, ad_group_criterion.keyword.match_type, ad_group_criterion.cpc_bid_micros, ad_group_criterion.final_urls
+            FROM ad_group_criterion
+           WHERE ad_group_criterion.resource_name = ${gaqlString(rn)}`))[0]?.ad_group_criterion;
+        const why = ownKeywordRefusal(facts.ownKeywords, rn, {
+          text: String(row.ad_group_criterion?.keyword?.text ?? ""), matchType: EXACT_MATCH(now?.keyword?.match_type),
+          status, bidMicros: Number(now?.cpc_bid_micros ?? 0), finalUrls: (now?.final_urls ?? []).length,
+        }, events);
+        if (why) refuse(`"${i.label}" is not paused: ${why}.`);
+      }
       if (!(await neverConverted(ctx.customer, "keyword_view", "ad_group_criterion.resource_name", rn))) {
         refuse(`"${i.label}" has converted, or its conversions could not be read.`);
       }

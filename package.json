@@ -243,6 +243,7 @@
     "verify-ads-rollback-settle": "tsx src/verify-ads-rollback-settle.ts",
     "verify-ads-budget-raise": "tsx src/verify-ads-budget-raise.ts",
     "verify-ads-create-rsa": "tsx src/verify-ads-create-rsa.ts",
+    "verify-ads-contract": "tsx src/verify-ads-contract.ts",
     "verify-ads-phrase-negatives": "tsx src/verify-ads-phrase-negatives.ts",
     "verify-ads-add-keywords": "tsx src/verify-ads-add-keywords.ts",
     "verify-ads-evidence-strength": "tsx src/verify-ads-evidence-strength.ts",

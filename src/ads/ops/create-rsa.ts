@@ -74,6 +74,28 @@ export async function readAds(customer: any): Promise<LiveAd[]> {
 export const runningTexts = (ads: readonly LiveAd[]) =>
   ads.filter((a) => a.status === "ENABLED" && a.approved).flatMap((a) => [...a.headlines, ...a.descriptions]);
 
+/**
+ * When a new ad is a copy of one already running. 70% of its headlines: under
+ * that, at least three lines in ten that a searcher can see are new. And half of
+ * its descriptions: copy may only reuse approved descriptions, so sharing one or
+ * two is normal and sharing half beside the same headlines is the same ad.
+ * Both, in ONE ad: a fresh mix of lines from several ads is not a copy.
+ */
+export const NEAR_COPY_HEADLINE_SHARE = 0.7;
+export const NEAR_COPY_DESCRIPTION_SHARE = 0.5;
+const line = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}$%£€]+/gu, " ").trim();
+export function nearCopy(
+  copy: { headlines: readonly string[]; descriptions: readonly string[] },
+  running: readonly { headlines: readonly string[]; descriptions: readonly string[] }[],
+): boolean {
+  const share = (mine: readonly string[], theirs: readonly string[]) => {
+    const held = new Set(theirs.map(line));
+    return mine.length ? mine.filter((x) => held.has(line(x))).length / mine.length : 0;
+  };
+  return running.some((a) => share(copy.headlines, a.headlines) >= NEAR_COPY_HEADLINE_SHARE
+    && share(copy.descriptions, a.descriptions) >= NEAR_COPY_DESCRIPTION_SHARE);
+}
+
 export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResult> {
   const facts = requireClient(ctx.facts);
   const list = items<RsaItem>(body, MAX_RSA_ITEMS, "new ad");
@@ -104,6 +126,7 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     if (page) refuse(`${page}.`);
     const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
     if (own.some((a: LiveAd) => same(a.headlines, i.headlines) && same(a.descriptions, i.descriptions))) refuse("the ad group already has this exact ad.");
+    if (nearCopy(i, own.filter((a: LiveAd) => a.status === "ENABLED"))) refuse("most of the new ad already runs together in one ad of this ad group.");
     payload.push({
       ad_group: group, status: "ENABLED",
       ad: {

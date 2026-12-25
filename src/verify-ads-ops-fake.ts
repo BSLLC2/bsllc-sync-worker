@@ -77,7 +77,9 @@ export function fakeCustomer(tables: Record<string, any[]>, unreadable: string[]
           const group = String(p.ad_group ?? p.campaign ?? "").split("/").pop() || "0";
           const resource_name = rn(name, `${group}~${n}`);
           const parent = (tables.ad_group ?? []).find((g) => g.ad_group?.resource_name === p.ad_group);
-          list.push({ ...structuredClone(parent ?? {}), [table]: { ...p, resource_name, id: n } });
+          // A campaign criterion is read back by its campaign's id.
+          const camp = typeof p.campaign === "string" ? { campaign: { id: Number(group) } } : {};
+          list.push({ ...structuredClone(parent ?? {}), ...camp, [table]: { ...p, resource_name, id: n } });
           return { resource_name };
         }),
       };

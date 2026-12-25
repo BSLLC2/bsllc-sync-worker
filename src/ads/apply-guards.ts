@@ -115,3 +115,10 @@ export function guardApprovedBatch(batch: ApprovedFinding[]): GuardResult {
   }
   return { refused };
 }
+
+/** Is this budgets body a move: one lowered, one raised, and no more in total? */
+export function isBudgetMove(body: unknown): boolean {
+  if (!Array.isArray(body) || body.length !== 2) return false;
+  const deltas = body.map((b: any) => Math.round(Number(b?.newDailyUsd) * 1_000_000) - Number(b?.fromDailyMicros));
+  return deltas.every(Number.isFinite) && Math.min(...deltas) < 0 && Math.max(...deltas) > 0 && deltas[0]! + deltas[1]! <= 0;
+}

@@ -1,0 +1,205 @@
+{
+  "exactNegativeCplCeiling": {
+    "findingType": "exact_negative_term",
+    "entityType": "search_term",
+    "entityId": "1001:exact:cheap widget repair",
+    "evidence": {
+      "operation": "exact_negative",
+      "spendBasis": "cpl_ceiling",
+      "spendThresholdMicros": 50000000,
+      "metrics": {
+        "costMicros": 120000000,
+        "clicks": 4,
+        "conversions": 0
+      },
+      "windowStart": "2026-09-22",
+      "windowEnd": "2026-12-20",
+      "lines": [
+        "\"cheap widget repair\" in Invented Search: $120.00, 4 clicks, no conversions, first click 2026-10-01",
+        "Spend passed the approved cost-per-lead ceiling ($50.00).",
+        "A lead was allowed 14 days to arrive, from this client's own record."
+      ]
+    },
+    "changePayload": {
+      "op": "campaignNegatives",
+      "body": [
+        {
+          "campaign": "Invented Search",
+          "matchType": "EXACT",
+          "reason": "\"cheap widget repair\" spent $120.00 on 4 clicks with no conversions, first clicked 2026-10-01.",
+          "keywords": [
+            "cheap widget repair"
+          ]
+        }
+      ],
+      "plainEnglish": "Add [cheap widget repair] as an exact negative on Invented Search.",
+      "guard": "Validated before it is written. Undo removes only this negative."
+    },
+    "windowStart": "2026-09-22",
+    "windowEnd": "2026-12-20"
+  },
+  "exactNegativeLeadValue": {
+    "findingType": "exact_negative_term",
+    "entityType": "search_term",
+    "entityId": "1001:exact:cheap widget repair",
+    "evidence": {
+      "operation": "exact_negative",
+      "spendBasis": "lead_value",
+      "spendThresholdMicros": 100000000,
+      "metrics": {
+        "costMicros": 120000000,
+        "clicks": 4,
+        "conversions": 0
+      },
+      "windowStart": "2026-09-22",
+      "windowEnd": "2026-12-20",
+      "lines": [
+        "\"cheap widget repair\" in Invented Search: $120.00, 4 clicks, no conversions, first click 2026-10-01",
+        "Spend passed 50% of the value of one lead ($100.00).",
+        "A lead was allowed 14 days to arrive, from this client's own record."
+      ]
+    },
+    "changePayload": {
+      "op": "campaignNegatives",
+      "body": [
+        {
+          "campaign": "Invented Search",
+          "matchType": "EXACT",
+          "reason": "\"cheap widget repair\" spent $120.00 on 4 clicks with no conversions, first clicked 2026-10-01.",
+          "keywords": [
+            "cheap widget repair"
+          ]
+        }
+      ],
+      "plainEnglish": "Add [cheap widget repair] as an exact negative on Invented Search.",
+      "guard": "Validated before it is written. Undo removes only this negative."
+    },
+    "windowStart": "2026-09-22",
+    "windowEnd": "2026-12-20"
+  },
+  "budgetMove": {
+    "findingType": "budget_limited",
+    "entityType": "campaign",
+    "entityId": "1001",
+    "evidence": {
+      "metrics": {
+        "costMicros": 600000000,
+        "clicks": 120,
+        "conversions": 20,
+        "budgetLostShare": 0.3,
+        "impressionShare": 0.6,
+        "dailyBudgetMicros": 50000000,
+        "costPerConversionCents": 3000,
+        "budgetResourceId": 2001
+      },
+      "windowStart": "2026-09-22",
+      "windowEnd": "2026-12-20",
+      "lines": [
+        "$600.00 spent · 120 clicks · 20.0 conversions (30 days)",
+        "Impression share 60.0% · lost to budget 30.0%",
+        "Daily budget $50.00",
+        "No ad budget is recorded for this client, so whether this cap is the budget they approved cannot be said.",
+        "Each conversion costs $30.00",
+        "$46.00 is the cost-per-lead ceiling recorded for this client (typed for 2026-12).",
+        "$100.00 a conversion on \"Invented Broad\" and $30.00 on \"Invented Search\", against an approved ceiling of $46.00."
+      ],
+      "kind": "budget_move",
+      "donorCampaignId": "1002",
+      "receiverCampaignId": "1001",
+      "donorAvgDailyMicros": 49000000,
+      "donorSpendDays": 30
+    },
+    "changePayload": {
+      "op": "budgets",
+      "body": [
+        {
+          "campaign": "Invented Broad",
+          "newDailyUsd": 42.5,
+          "fromDailyMicros": 50000000,
+          "reason": "Cost per conversion is above the approved ceiling."
+        },
+        {
+          "campaign": "Invented Search",
+          "newDailyUsd": 56.5,
+          "fromDailyMicros": 50000000,
+          "reason": "Budget-capped and converting under the approved ceiling."
+        }
+      ],
+      "plainEnglish": "Lower \"Invented Broad\" by $7.50 a day and raise \"Invented Search\" by $6.50.",
+      "guard": "Both changes are written together or neither is. Refused if either budget moved or is shared, or if the raise is more than the donor really stops spending."
+    },
+    "windowStart": "2026-09-22",
+    "windowEnd": "2026-12-20"
+  },
+  "deadKeywordOwnAdded": {
+    "findingType": "dead_keyword",
+    "entityType": "keyword",
+    "entityId": "customers/1234567890/adGroupCriteria/55~7",
+    "evidence": {
+      "metrics": {
+        "costMicros": 8000000,
+        "clicks": 4,
+        "conversions": 0
+      },
+      "windowStart": "2026-09-22",
+      "windowEnd": "2026-12-20",
+      "lines": [
+        "$8.00 · 4 clicks · 0 conversions since it was added"
+      ],
+      "operation": "entity_status"
+    },
+    "changePayload": {
+      "op": "entityStatus",
+      "body": [
+        {
+          "entity": "keyword",
+          "resourceName": "customers/1234567890/adGroupCriteria/55~7",
+          "action": "pause",
+          "fromStatus": "ENABLED",
+          "label": "mat",
+          "reason": "Added by this system as a single unproven word.",
+          "ownAdded": true
+        }
+      ],
+      "plainEnglish": "Pause the keyword \"mat\".",
+      "guard": "Only a keyword this system added and nobody has touched. Refused if it ever converted or has a lead tied to it. Undo switches it back on."
+    },
+    "windowStart": "2026-09-22",
+    "windowEnd": "2026-12-20"
+  },
+  "createRsa": {
+    "findingType": "thin_ad_group",
+    "entityType": "ad_group",
+    "entityId": "55",
+    "evidence": {
+      "metrics": {},
+      "lines": [],
+      "operation": "create_rsa"
+    },
+    "changePayload": {
+      "op": "createRsa",
+      "body": [
+        {
+          "adGroupResourceName": "customers/1234567890/adGroups/55",
+          "headlines": [
+            "Roof Repair",
+            "Gutter Cleaning",
+            "Invented Roofing Co",
+            "Serving Sample Town",
+            "Same Week Visits"
+          ],
+          "descriptions": [
+            "Roof care for Sample Town homes. Call today.",
+            "Free estimates on every visit. No obligation."
+          ],
+          "finalUrl": "https://example.com/roof",
+          "reason": "\"Roof and Gutter\" has one ad."
+        }
+      ],
+      "plainEnglish": "Add one responsive search ad to 1 ad group(s), alongside what runs.",
+      "guard": "Nothing is edited. Every line comes from a running ad or a confirmed service. Undo pauses the new ad."
+    },
+    "windowStart": "2026-09-22",
+    "windowEnd": "2026-12-20"
+  }
+}
