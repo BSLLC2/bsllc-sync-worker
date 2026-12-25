@@ -647,7 +647,7 @@ export function derivedBrandPatterns(r: { name: string; aliases: string | null; 
   for (const a of (r.aliases ?? "").split(",")) add(a);
   // The bare domain label ("ohiocommunityhealth" from ohiocommunityhealth.com)
   // catches branded queries typed as a URL.
-  if (r.seo_domain) add(r.seo_domain.replace(/^www\./, "").split(".")[0]);
+  if (r.seo_domain) add(r.seo_domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(".")[0]);
   return Array.from(out);
 }
 
