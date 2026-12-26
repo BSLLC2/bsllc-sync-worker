@@ -479,7 +479,10 @@
       }
      ]
     }
-   ]
+   ],
+   "tracking": {
+    "finalUrlSuffix": "utm_source=google&utm_medium=cpc&utm_campaign=BS%20LLC%20%7C%20Search%20%7C%20US%20%7C%20Rebranding%20%7C%202027&utm_term={keyword}&utm_content={creative}"
+   }
   },
   {
    "name": "BS LLC | Search | Cincinnati | Brand and Marketing | 2027",
@@ -994,7 +997,10 @@
       }
      ]
     }
-   ]
+   ],
+   "tracking": {
+    "finalUrlSuffix": "utm_source=google&utm_medium=cpc&utm_campaign=BS%20LLC%20%7C%20Search%20%7C%20Cincinnati%20%7C%20Brand%20and%20Marketing%20%7C%202027&utm_term={keyword}&utm_content={creative}"
+   }
   }
  ]
 }
