@@ -5,7 +5,9 @@
  * has ever converted or has a lead tied to it, and never enables anything this
  * system did not itself pause, or that a person paused after us.
  */
+import { enums } from "google-ads-api";
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
+import { enabledSearchDailyMicros, launchClientRefusal, monthRefusal } from "./new-campaign.js";
 import { isApproved } from "./create-rsa.js";
 import { norm } from "./exact-negatives.js";
 import { oneWordRefusal } from "./add-keywords.js";
@@ -17,7 +19,7 @@ import {
 import type { PriorValue } from "../../apply-ads-changes.js";
 
 export const MAX_STATUS_ITEMS = 20;
-export type EntityKind = "keyword" | "ad" | "adGroup";
+export type EntityKind = "keyword" | "ad" | "adGroup" | "campaign";
 type Status = "ENABLED" | "PAUSED";
 
 export interface EntityStatusItem {
@@ -61,12 +63,13 @@ const KINDS = {
   keyword: { collection: "adGroupCriteria", table: "ad_group_criterion", service: "adGroupCriteria" },
   ad: { collection: "adGroupAds", table: "ad_group_ad", service: "adGroupAds" },
   adGroup: { collection: "adGroups", table: "ad_group", service: "adGroups" },
+  campaign: { collection: "campaigns", table: "campaign", service: "campaigns" },
 } as const;
 
 async function statusOf(customer: any, entity: EntityKind, rn: string): Promise<{ status: string | null; row: any }> {
   const { table } = KINDS[entity];
   const extra = entity === "keyword" ? ", ad_group_criterion.keyword.text, ad_group_criterion.negative, ad_group.id"
-    : entity === "ad" ? ", ad_group.resource_name" : ", ad_group.id";
+    : entity === "ad" ? ", ad_group.resource_name" : entity === "campaign" ? ", campaign.advertising_channel_type" : ", ad_group.id";
   const rows = await customer.query(`
     SELECT ${table}.resource_name, ${table}.status${extra}
       FROM ${table}
@@ -117,7 +120,13 @@ export async function applyEntityStatus(ctx: OpCtx, body: unknown): Promise<OpRe
     const rn = checkRn(i.resourceName, ctx.customerId, k.collection);
     if (seen.has(rn)) refuse(`"${i.label}" appears twice.`);
     seen.add(rn);
-    if (i.action === "enable" && i.entity !== "adGroup") refuse("only an ad group can be enabled.");
+    if (i.entity === "campaign") {
+      // Turning a campaign on is asked for by hand; pausing one stays a person's own call.
+      if (i.action !== "enable") refuse("a campaign is only turned on here.");
+      if (facts.automation) refuse("a campaign is turned on only by a person's change.");
+      launchClientRefusal(facts);
+    }
+    if (i.action === "enable" && i.entity !== "adGroup" && i.entity !== "campaign") refuse("only an ad group or a campaign can be enabled.");
     const to: Status = i.action === "pause" ? "PAUSED" : "ENABLED";
     const { status, row } = await statusOf(ctx.customer, i.entity, rn);
     if (!status) refuse(`"${i.label}" could not be read.`);
@@ -151,6 +160,12 @@ export async function applyEntityStatus(ctx: OpCtx, body: unknown): Promise<OpRe
         refuse(`"${i.label}" has converted, or its conversions could not be read.`);
       }
       if (leadTied(facts, String(row.ad_group?.id ?? ""), null, null)) refuse(`a lead is tied to "${i.label}".`);
+    } else if (i.entity === "campaign") {
+      if (enumName(enums.AdvertisingChannelType as any, row.campaign?.advertising_channel_type) !== "SEARCH") refuse("only a Search campaign is turned on here.");
+      // Checked here, where the money starts: every enabled Search budget plus those this change turns on.
+      const on = list.filter((x) => x.entity === "campaign").map((x) => x.resourceName);
+      const over = monthRefusal(await enabledSearchDailyMicros(ctx.customer, on), facts.approvedMonthlyCents);
+      if (over) refuse(`${over}.`);
     } else {
       // ENABLE: only what we paused, and only while the history still shows it was us.
       if (!facts.pausedByUs?.includes(rn)) refuse(`this system has no record of pausing "${i.label}".`);

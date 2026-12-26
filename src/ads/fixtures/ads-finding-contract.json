@@ -7,6 +7,7 @@
       "operation": "exact_negative",
       "spendBasis": "cpl_ceiling",
       "spendThresholdMicros": 50000000,
+      "route": "spend",
       "metrics": {
         "costMicros": 120000000,
         "clicks": 4,
@@ -46,6 +47,7 @@
       "operation": "exact_negative",
       "spendBasis": "lead_value",
       "spendThresholdMicros": 100000000,
+      "route": "spend",
       "metrics": {
         "costMicros": 120000000,
         "clicks": 4,
@@ -198,6 +200,181 @@
       ],
       "plainEnglish": "Add one responsive search ad to 1 ad group(s), alongside what runs.",
       "guard": "Nothing is edited. Every line comes from a running ad or a confirmed service. Undo pauses the new ad."
+    },
+    "windowStart": "2026-09-22",
+    "windowEnd": "2026-12-20"
+  },
+  "bidExperiment": {
+    "findingType": "bid_experiment",
+    "entityType": "campaign",
+    "entityId": "9:bid-test",
+    "evidence": {
+      "metrics": {
+        "splitPercent": 50,
+        "spendCapMicros": 1400000000
+      },
+      "windowStart": "2026-09-22",
+      "windowEnd": "2026-12-20",
+      "lines": [
+        "50% of this campaign from 2026-12-23 to 2027-01-20, inside its existing budget.",
+        "Timing: click-to-lead delay not measured: the standard 14 and 28 days are used; lead-to-sale delay not measured, so no sales check is set."
+      ],
+      "operation": "bid_experiment"
+    },
+    "changePayload": {
+      "op": "bidExperiment",
+      "body": [
+        {
+          "kind": "bid_experiment",
+          "campaignResourceName": "customers/1234567890/campaigns/9",
+          "from": {
+            "strategy": "MAXIMIZE_CONVERSIONS",
+            "targetCpaMicros": null
+          },
+          "to": {
+            "strategy": "MAXIMIZE_CONVERSIONS",
+            "targetCpaMicros": 40000000
+          },
+          "revert": {
+            "strategy": "MAXIMIZE_CONVERSIONS",
+            "targetCpaMicros": null
+          },
+          "splitPercent": 50,
+          "startDate": "2026-12-23",
+          "endDate": "2027-01-20",
+          "spendCapMicros": 1400000000,
+          "ceilingMicros": 46000000,
+          "hypothesis": "A cost target holds cost per conversion without losing volume.",
+          "changeKey": "bidding:customers/1234567890/campaigns/9:MAXIMIZE_CONVERSIONS",
+          "conditions": {
+            "from": "MAXIMIZE_CONVERSIONS",
+            "conversions": 60
+          },
+          "windowBasis": "click-to-lead delay not measured: the standard 14 and 28 days are used; lead-to-sale delay not measured, so no sales check is set",
+          "test": {
+            "type": "bidding_strategy",
+            "entities": [
+              "customers/1234567890/campaigns/9"
+            ],
+            "adGroups": [],
+            "monthlySpendCents": 152000
+          }
+        }
+      ],
+      "plainEnglish": "Run a bidding test on \"S\".",
+      "guard": "No added budget. Ending it keeps the old settings. Never promoted automatically."
+    },
+    "windowStart": "2026-09-22",
+    "windowEnd": "2026-12-20"
+  },
+  "adGroupSplit": {
+    "findingType": "ad_group_split",
+    "entityType": "campaign",
+    "entityId": "9:split:55:create",
+    "evidence": {
+      "operation": "ad_group_split",
+      "metrics": {},
+      "windowStart": "2026-09-22",
+      "windowEnd": "2026-12-20",
+      "lines": [
+        "Keywords to copy: gutter cleaning, gutter cleaning service.",
+        "Last 30 days: 70 clicks, 3 conversions."
+      ]
+    },
+    "changePayload": {
+      "op": "splitAdGroup",
+      "body": [
+        {
+          "step": "create",
+          "campaignId": "9",
+          "adGroupResourceName": "customers/1234567890/adGroups/55",
+          "service": "gutter cleaning",
+          "name": "gutter cleaning (split from 55)",
+          "keywords": [
+            {
+              "criterionResourceName": "customers/1234567890/adGroupCriteria/55~3",
+              "text": "gutter cleaning",
+              "matchType": "PHRASE",
+              "cpcBidMicros": 0
+            },
+            {
+              "criterionResourceName": "customers/1234567890/adGroupCriteria/55~4",
+              "text": "gutter cleaning service",
+              "matchType": "PHRASE",
+              "cpcBidMicros": 0
+            }
+          ],
+          "headlines": [
+            "Gutter Cleaning",
+            "Roof Repair",
+            "Call Today"
+          ],
+          "descriptions": [
+            "Gutter cleaning. Get a quote.",
+            "Roof repair. Call today."
+          ],
+          "finalUrl": "https://example.com/roof",
+          "baseline": {
+            "clicks": 70,
+            "costMicros": 140000000,
+            "conversions": 3
+          },
+          "changeKey": "split:customers/1234567890/adGroups/55:gutter cleaning",
+          "hypothesis": "\"gutter cleaning\" does better in its own ad group",
+          "conditions": {
+            "keywords": 2,
+            "clicks": 50
+          },
+          "test": {
+            "type": "keyword",
+            "entities": [
+              "customers/1234567890/adGroups/55",
+              "customers/1234567890/adGroupCriteria/55~3",
+              "customers/1234567890/adGroupCriteria/55~4"
+            ],
+            "adGroups": [
+              "customers/1234567890/adGroups/55"
+            ],
+            "monthlySpendCents": 14000
+          }
+        }
+      ],
+      "plainEnglish": "Give \"gutter cleaning\" its own ad group",
+      "guard": "Same campaign and budget, only running ad lines. The old keywords stay live until the new group has measured no worse. Undo removes the new group."
+    },
+    "windowStart": "2026-09-22",
+    "windowEnd": "2026-12-20"
+  },
+  "audienceObserve": {
+    "findingType": "audience",
+    "entityType": "campaign",
+    "entityId": "9:audience:observe",
+    "evidence": {
+      "operation": "audience",
+      "metrics": {},
+      "windowStart": "2026-09-22",
+      "windowEnd": "2026-12-20",
+      "lines": [
+        "In-market/Home Services/Roofing Services"
+      ]
+    },
+    "changePayload": {
+      "op": "audiences",
+      "body": [
+        {
+          "step": "observe",
+          "campaignResourceName": "customers/1234567890/campaigns/9",
+          "campaignName": "S",
+          "interests": [
+            {
+              "resourceName": "customers/1234567890/userInterests/1",
+              "name": "In-market/Home Services/Roofing Services"
+            }
+          ]
+        }
+      ],
+      "plainEnglish": "Watch 1 in-market audience(s) on \"S\"",
+      "guard": "Observation only. Undo removes the lists."
     },
     "windowStart": "2026-09-22",
     "windowEnd": "2026-12-20"

@@ -15,12 +15,17 @@ import { keywordCanServe } from "../query-promotion.js";
 import { rankImpact } from "../impact-rank.js";
 import { norm, cutValueCents, NAMED_CUT_VALUE_SHARE } from "./exact-negatives.js";
 import { fitKeywords, fittingAdGroup } from "./ad-group-fit.js";
-import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, oneWordRefusal, termRefusal, provenRefusal, NOT_COVERED, type AddKeywordItem } from "./add-keywords.js";
+import { MAX_NEW_KEYWORDS, MAX_RESEARCH_AGE_DAYS, oneWordRefusal, termRefusal, provenRefusal, unknownWordRefusal, NOT_COVERED, type AddKeywordItem } from "./add-keywords.js";
 import { wastedWords, wordsOf, MAX_PHRASES_PER_CAMPAIGN } from "./wasted-words.js";
 import type { ConfirmedService } from "../service-relevance.js";
 import { phraseReads, phraseRefusal } from "./phrase-negatives.js";
 import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
+import { planExperiment, BID_EXPERIMENT_TYPE } from "./bid-experiment.js";
+import { trackingReading } from "../rules.js";
+import { audienceFindings, structureFindings } from "./structure-findings.js";
+import { decideBidTarget, TARGET_STEP } from "./bid-decision.js";
+import { TARGET_MIN_CONVERSIONS } from "../evidence-strength.js";
 import { adKey, keywordKey } from "../list-items.js";
 import { factsWriter, validateAdCopy, type AdCopyWriter } from "./ad-copy.js";
 import { nearCopy, pageRefusal, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
@@ -28,12 +33,10 @@ import { gatherOpsFacts } from "./facts.js";
 import { EXACT_MATCH, leadTied, ownKeywordRefusal } from "./entity-status.js";
 import { ENTITY_STATUS } from "../google-ads-adapter.js";
 import { gaqlString, recentChanges, type OpsFacts } from "./common.js";
+import { targetedPlaces } from "./targeted-places.js";
 
 export const PHRASE_FINDING_TYPE = "phrase_negative_term";
 export const BID_STEP = 0.15;
-export const TARGET_STEP = 0.1;
-/** Conversions in 30 days before a target is moved. */
-export const TARGET_MIN_CONVERSIONS = 15;
 
 export interface DetectArgs {
   input: AuditInput;
@@ -65,6 +68,9 @@ function placeIdea(a: DetectArgs, term: string): { item: Pick<AddKeywordItem, "c
   if (why) return { why };
   const list = a.input.existingKeywords;
   if (list == null) return { why: "the keyword list could not be read" };
+  // Only searches nobody has converted on reach this function.
+  const unknown = unknownWordRefusal(term, a.facts, list.filter((k) => keywordCanServe(k) !== "no").map((k) => k.text));
+  if (unknown) return { why: unknown };
   const t = norm(term);
   if (list.some((k) => norm(k.text) === t)) return { why: "it is already a keyword" };
   if (list.some((k) => keywordCanServe(k) !== "no" && k.matchType !== "EXACT"
@@ -259,7 +265,30 @@ export async function ownKeywordFindings(a: DetectArgs): Promise<{ added: Derive
 }
 
 /** Over target: tighten a set target, or lower manual bids. Rank-limited and manual: raise proven keywords under 20%. */
-export async function biddingPayloads(a: DetectArgs): Promise<void> {
+export async function biddingPayloads(a: DetectArgs, log: string[] = []): Promise<void> {
+  // Every campaign's strategy is logged, and a set target is judged here.
+  const ceilingCents = a.input.economics?.cplCeilingCents ?? null;
+  const targeted = new Set<string>();
+  for (const c of a.input.campaigns) {
+    const strategy = c.bidStrategyType ?? null;
+    const live = c.resourceName && (strategy === "MAXIMIZE_CONVERSIONS" || strategy === "TARGET_CPA") ? await liveTarget(a.customer, c.resourceName) : null;
+    const d = live && decideBidTarget({
+      strategy, portfolio: live.portfolio, targetCpaMicros: live.field === "targetCpaMicros" ? live.value : null,
+      conversions: c.conversions, costMicros: c.costMicros, ceilingMicros: ceilingCents == null ? null : ceilingCents * 10_000,
+      rankLostShare: c.rankLostShare, overPace: a.facts.overPace ?? null,
+    });
+    log.push(`bidding: campaign ${c.id} on ${strategy ?? "an unreported strategy"}${d ? ` · ${d.action}: ${d.reason}` : ""}`);
+    if (!d || d.to == null) continue;
+    // Over-target wins: a campaign with that finding is never loosened in the same run.
+    if (d.action === "loosen" && a.findings.some((x) => x.campaignId === c.id && x.findingType === "cpa_above_target")) continue;
+    const f = a.findings.find((x) => x.campaignId === c.id && x.findingType === (d.action === "tighten" ? "cpa_above_target" : "rank_limited"));
+    if (!f) continue;
+    targeted.add(c.id);
+    attach(f, "bid_target", "bidTargets",
+      [{ campaignResourceName: c.resourceName!, campaignName: c.name, field: "targetCpaMicros", from: live!.value!, to: d.to, reason: d.reason }],
+      `${d.action === "tighten" ? "Lower" : "Raise"} the target cost per conversion on "${c.name}" to $${(d.to / 1e6).toFixed(2)}.`,
+      "Refused while bidding is learning. 20% or more looser than a month ago needs permission. Undo restores the old target.");
+  }
   for (const f of a.findings) {
     if (f.findingType !== "cpa_above_target" && f.findingType !== "rank_limited") continue;
     const campaign = a.input.campaigns.find((c) => c.id === f.campaignId);
@@ -269,6 +298,7 @@ export async function biddingPayloads(a: DetectArgs): Promise<void> {
     if (!(ceiling > 0)) continue;
     const strategy = campaign.bidStrategyType ?? null;
 
+    // A finding over its own target (stated or modelled) tightens a set target, whatever the ceiling decision above said.
     if (down && campaign.conversions >= TARGET_MIN_CONVERSIONS && campaign.resourceName) {
       const live = await liveTarget(a.customer, campaign.resourceName);
       if (live?.field === "targetCpaMicros" && live.value && !live.portfolio && live.value > ceiling) {
@@ -279,6 +309,7 @@ export async function biddingPayloads(a: DetectArgs): Promise<void> {
         continue;
       }
     }
+    if (targeted.has(campaign.id)) continue;
     if (strategy && !MANUAL_BID_STRATEGIES.has(strategy)) continue;
     const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
     const rows = await a.customer.query(`
@@ -304,6 +335,42 @@ export async function biddingPayloads(a: DetectArgs): Promise<void> {
         "Manual bidding only. 20% or more over the bid a month ago needs permission. Undo restores each bid.");
     }
   }
+}
+
+/** At most one bidding test a run, and only where `bid_experiment` is granted (nobody has it by default). */
+export function experimentFindings(a: DetectArgs, log: string[] = []): DerivedFinding[] {
+  if (!a.facts.grants?.includes(BID_EXPERIMENT_TYPE)) return [];
+  const ceilingCents = a.input.economics?.cplCeilingCents ?? null;
+  const total = a.input.campaigns.reduce((s, c) => ({ costMicros: s.costMicros + c.costMicros, clicks: s.clicks + c.clicks, conversions: s.conversions + c.conversions }),
+    { costMicros: 0, clicks: 0, conversions: 0 });
+  const tracking = a.input.tracking ? trackingReading(a.input.tracking, total) : null;
+  const trackingHealthy = tracking ? tracking.countsAnything === "yes" && !tracking.defects.length && !tracking.unread.length : null;
+  for (const c of a.input.campaigns) {
+    if (!c.resourceName) continue;
+    const plan = planExperiment({
+      granted: true, healthcare: a.facts.healthcare, trackingHealthy,
+      campaign: { resourceName: c.resourceName, strategy: c.bidStrategyType ?? null, portfolio: c.bidTargetRead === false,
+        targetCpaMicros: c.bidTargetMicros ?? (c.hasBidTarget === false ? null : 1), conversions: c.conversions, costMicros: c.costMicros, dailyBudgetMicros: c.dailyBudgetMicros },
+      approvedMonthlyCents: a.facts.approvedMonthlyCents ?? null, overPace: a.facts.overPace ?? null,
+      ceilingMicros: ceilingCents == null ? null : ceilingCents * 10_000, openTests: a.facts.openTests ?? null, losses: a.facts.losses ?? null,
+      clickToLeadDays: null, leadToSaleDays: null, now: a.facts.now,
+    });
+    if (!plan.ok) { log.push(`bidding test: campaign ${c.id} none, ${plan.why}`); continue; }
+    const e = plan.experiment;
+    const f: DerivedFinding = {
+      entityType: "campaign", entityId: `${c.id}:bid-test`, entityName: c.name, campaignId: c.id,
+      findingType: BID_EXPERIMENT_TYPE, severity: "low", riskLevel: "medium", applicability: "api",
+      title: `Test ${e.to.strategy} on part of "${c.name}"`,
+      summary: e.hypothesis,
+      evidence: { metrics: { splitPercent: e.splitPercent, spendCapMicros: e.spendCapMicros }, windowStart: a.input.windowStart, windowEnd: a.input.windowEnd,
+        lines: [`${e.splitPercent}% of this campaign from ${e.startDate} to ${e.endDate}, inside its existing budget.`, `Timing: ${e.windowBasis}.`] },
+      estImpactCents: 0, impactUnit: "usd_month", impactAssumption: "No gain is claimed: this is a test.",
+      changePayload: null, guardNote: "",
+    };
+    attach(f, BID_EXPERIMENT_TYPE, "bidExperiment", [e], `Run a bidding test on "${c.name}".`, "No added budget. Ending it keeps the old settings. Never promoted automatically.");
+    return [{ ...f, rank: rankImpact(f, [], a.input.economics, null) }];
+  }
+  return [];
 }
 
 /** One more ad for thin or weak ad groups, from confirmed facts only. */
@@ -350,30 +417,6 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
         "Nothing is edited. Every line comes from a running ad or a confirmed service. Undo pauses the new ad.");
     }
   }
-}
-
-/** Where the account's ads are aimed, as place names. THROWS on a failed read. */
-export async function targetedPlaces(customer: any): Promise<string[]> {
-  const rows = await customer.query(`
-    SELECT campaign_criterion.location.geo_target_constant, campaign_criterion.proximity.address.city_name,
-           campaign_criterion.proximity.address.province_name
-      FROM campaign_criterion
-     WHERE campaign_criterion.type IN ('LOCATION', 'PROXIMITY') AND campaign_criterion.negative = FALSE`);
-  const out: string[] = [];
-  const ids = new Set<string>();
-  for (const r of rows as any[]) {
-    const c = r.campaign_criterion;
-    if (c?.location?.geo_target_constant) ids.add(String(c.location.geo_target_constant));
-    for (const n of [c?.proximity?.address?.city_name, c?.proximity?.address?.province_name]) if (n) out.push(String(n));
-  }
-  if (ids.size) {
-    const names = await customer.query(`
-      SELECT geo_target_constant.canonical_name FROM geo_target_constant
-       WHERE geo_target_constant.resource_name IN (${Array.from(ids, gaqlString).join(",")})`);
-    if (!names.length) throw new Error("the targeted places could not be named");
-    for (const r of names as any[]) out.push(String(r.geo_target_constant?.canonical_name ?? ""));
-  }
-  return out;
 }
 
 /**
@@ -472,7 +515,7 @@ export async function provenTerms(a: DetectArgs, why: Map<string, number> = new 
     for (const q of cp.queries) {
       if (termRefusal(q.term, a.facts) !== NOT_COVERED) continue;
       try {
-        const no = await provenRefusal(a.customer, cp.campaignId, q.term, a.facts.now);
+        const no = await provenRefusal(a.customer, cp.campaignId, q.term, a.facts.now, a.facts.healthcare);
         if (!no) ok.add(`${cp.campaignId}|${norm(q.term)}`);
         // Counts and reasons only: a refusal may quote the search, which is not for the log.
         else count(no.replace(/"[^"]*"/g, "a search"));
@@ -510,6 +553,8 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
   };
   const skipped = skipTally();
   const unproven = new Map<string, number>();
+  // Where the ads are aimed, for searches that name a place. Unread = only the recorded location counts.
+  a.facts = { ...a.facts, places: await targetedPlaces(a.customer).catch(() => null) };
   await step("new keywords", async () => { added.push(...addKeywordPayloads(a, skipped, await provenTerms(a, unproven))); });
   await step("pauses", () => pausePayloads(a));
   let ownUnjudged = 0, ownRaised = 0;
@@ -519,13 +564,21 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
     ownRaised = own.added.length;
     ownUnjudged = own.unjudged;
   });
-  await step("bidding", () => biddingPayloads(a));
+  const bidding: string[] = [];
+  await step("bidding", () => biddingPayloads(a, bidding));
   await step("new ads", () => rsaPayloads(a));
+  await step("bidding test", () => { added.push(...experimentFindings(a, bidding)); });
+  await step("structure", async () => { added.push(...await structureFindings(a)); });
+  await step("audiences", async () => { added.push(...await audienceFindings(a)); });
   const words: string[] = [];
   await step("phrase negatives", async () => { added.push(...await phraseFindings(a, words)); });
   const withPayload = [...a.findings, ...added].filter((f) => f.changePayload && f.changePayload.op !== "budgets" && f.changePayload.op !== "campaignNegatives").length;
   const unreadTypes = new Map<string, string>();
   if (failed.length || a.facts.leads == null || a.facts.services == null) unreadTypes.set(PHRASE_FINDING_TYPE, `could not read: ${failed.join("; ") || "leads, clicks or confirmed services"}`);
+  // A read that failed is not the finding clearing.
+  for (const [step, type] of [["structure", "ad_group_split"], ["audiences", "audience"]] as const) {
+    if (failed.some((f) => f.startsWith(step))) unreadTypes.set(type, `could not read: ${failed.join("; ")}`);
+  }
   // Our own bad keywords are dead_keyword rows too: one not judged this run is not one that cleared.
   if (ownUnjudged || failed.some((f) => f.startsWith("our own keywords"))) unreadTypes.set("dead_keyword", "could not judge the keywords this system added");
   // The organic-search row is a keyword_gap row: a read it depends on failing is not the gap closing.
@@ -538,6 +591,7 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
       `ads operations: ${withPayload} finding(s) carry a payload${a.organic == null ? " · organic searches not read" : ""}${failed.length ? ` · ${failed.join("; ")}` : ""}`,
       ...(ownRaised || ownUnjudged ? [`keywords this system added: ${ownRaised} to pause · ${ownUnjudged} could not be judged`] : []),
       ...words,
+      ...bidding,
       ...(unproven.size ? [`converted searches no service covers: ${Array.from(unproven, ([w, n]) => `${n} ${w}`).join(" · ")}`] : []),
       ...(skipped.converted.size ? [skipLine("converting searches", skipped.converted)] : []),
       ...(skipped.organic.size ? [skipLine("organic searches", skipped.organic)] : []),

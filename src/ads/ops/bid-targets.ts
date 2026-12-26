@@ -89,6 +89,10 @@ export async function applyBidTargets(ctx: OpCtx, body: unknown): Promise<OpResu
     const up = i.field === "targetCpaMicros";
     if (up ? i.to > cur : i.to < cur) {
       if (i.to > cur * 2 || i.to < cur / 2) refuse(`${name}: more than 2x in one step.`);
+      // A looser target is a raise: none while the month runs at or over the approved budget, and the automation needs to know it does not.
+      if (facts.overPace === true || (facts.automation && facts.overPace !== false)) {
+        refuse(`${name}: the month is on pace to pass the approved budget, or its pace could not be read, so it cannot be loosened.`);
+      }
       if (events == null) refuse(`${name}: the earlier target could not be established, so it cannot be loosened.`);
       const base = baselineTarget(events!, rn, l.leaf, path, cur);
       if (base == null) refuse(`${name}: the earlier target could not be established, so it cannot be loosened.`);

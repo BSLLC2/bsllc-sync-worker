@@ -5,17 +5,22 @@ import { verifyMove } from "./ads/budget-move.js";
 import { recheckNegatives } from "./ads/ops/negative-recheck.js";
 import { BUDGET_MOVE_DONOR_SHARE, BUDGET_MOVE_RECEIVER_SHARE } from "./ads/rules.js";
 import { gaqlString, sayReadBack, missingCriteria } from "./ads/ops/common.js";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import pg from "pg";
 import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
 import { applyKeywordBids, undoKeywordBid, type KeywordBidItem } from "./ads/ops/keyword-bids.js";
+import { applyNewSearchCampaign, undoNewSearchCampaign, type NewSearchCampaign } from "./ads/ops/new-campaign.js";
+import { loadLaunchFacts } from "./ads/ops/launch-facts.js";
 import { applyEntityStatus, undoEntityStatus, type EntityKind, type EntityStatusItem } from "./ads/ops/entity-status.js";
 import { applyAddKeywords, undoAddKeywords, type AddKeywordItem } from "./ads/ops/add-keywords.js";
 import { applyPhraseNegatives, type PhraseNegativeItem } from "./ads/ops/phrase-negatives.js";
 import { applyCreateRsa, undoCreateRsa, type RsaItem } from "./ads/ops/create-rsa.js";
 import { applyBidTargets, undoBidTarget, type BidTargetItem } from "./ads/ops/bid-targets.js";
 import type { OpCtx, OpResult, OpsFacts } from "./ads/ops/common.js";
+import { applyBidExperiment, undoBidExperiment, type Experiment } from "./ads/ops/bid-experiment.js";
+import { applySplitAdGroup, undoSplitAdGroup, type SplitItem } from "./ads/ops/structure.js";
+import { applyAudiences, undoAudiences, type AudienceItem } from "./ads/ops/audiences.js";
 
 /**
  * Applies a reviewed change set to one Google Ads account.
@@ -66,6 +71,8 @@ const MATCH_TYPE_NAME: Record<string, string> = { "2": "EXACT", "3": "PHRASE", "
 
 export interface ChangeSet {
   client: string;
+  /** Checked against the account the client is mapped to. */
+  customerId?: string;
   note?: string;
   protectedPatterns?: string[];
   /** URLs known to be failing policy review. Refuse to point anything at them. */
@@ -88,6 +95,11 @@ export interface ChangeSet {
   createRsa?: RsaItem[];
   phraseNegatives?: PhraseNegativeItem[];
   addKeywords?: AddKeywordItem[];
+  bidExperiment?: Experiment[];
+  splitAdGroup?: SplitItem[];
+  audiences?: AudienceItem[];
+  /** Not a standing-automation operation: only from a change set the lead runs (ads/ops/new-campaign.ts). */
+  newSearchCampaign?: NewSearchCampaign[];
   /**
    * Tell Smart Bidding to ignore conversion data over a stated date range.
    *
@@ -136,7 +148,12 @@ export type PriorValue =
   | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" }
   | { kind: "keywords_added"; resourceNames: string[]; terms: string[] }
   | { kind: "ads_created"; resourceNames: string[]; created: { headlines: string[]; descriptions: string[]; finalUrl: string }[] }
-  | { kind: "bid_target"; campaign: string; resourceName: string; holder: string; leaf: string; prior: number; next: number; permissionUsed: boolean };
+  | { kind: "bid_target"; campaign: string; resourceName: string; holder: string; leaf: string; prior: number; next: number; permissionUsed: boolean }
+  | { kind: "bid_experiment"; campaign: string; resourceName: string; experiment: Experiment }
+  | { kind: "ad_group_created"; resourceName: string; campaignId: string; name: string; oldAdGroup: string; oldCriteria: string[] }
+  | { kind: "audiences_observed"; campaign: string; resourceNames: string[]; priorRestrictions: unknown[] }
+  | { kind: "audience_bid"; campaign: string; resourceName: string; prior: number | null; next: number }
+  | { kind: "campaign_created"; resourceName: string; name: string };
 
 /** The operations in src/ads/ops/. Each needs the client's records (`facts`) and
  *  refuses without them, so the hand-run CLI cannot use them. */
@@ -147,6 +164,11 @@ const ADDED_OPS: [keyof ChangeSet, (ctx: OpCtx, body: unknown) => Promise<OpResu
   ["createRsa", applyCreateRsa],
   ["phraseNegatives", applyPhraseNegatives],
   ["addKeywords", applyAddKeywords],
+  // Wrapped so the send switch always takes its default here.
+  ["bidExperiment", (ctx, body) => applyBidExperiment(ctx, body)],
+  ["splitAdGroup", applySplitAdGroup],
+  ["audiences", applyAudiences],
+  ["newSearchCampaign", applyNewSearchCampaign],
 ];
 
 export interface ApplyOutcome {
@@ -212,9 +234,11 @@ export async function applyChangeSet(
   customer: any,
   customerId: string,
   cs: ChangeSet,
-  opts: { apply: boolean; onLog?: (line: string) => void; facts?: OpsFacts | null } = { apply: false },
+  opts: { apply: boolean; onLog?: (line: string) => void; facts?: OpsFacts | null; fetch?: OpCtx["fetch"] } = { apply: false },
 ): Promise<ApplyOutcome> {
   const apply = opts.apply;
+  const changes = Object.keys(cs).filter((k) => !["client", "customerId", "note", "protectedPatterns", "brokenUrls"].includes(k));
+  if (cs.newSearchCampaign && changes.length > 1) throw new Error("Guard: a new campaign runs from a change set of its own. Nothing was changed.");
   const log: string[] = [];
   const say = (line: string) => { log.push(line); (opts.onLog ?? console.log)(line); };
 
@@ -647,7 +671,7 @@ export async function applyChangeSet(
   if (added.length) {
     if (added.length > 1 || priorValues.length) throw new Error("Guard: one added operation per change set, on its own. Nothing more was changed.");
     const [key, run] = added[0]!;
-    const out = await run({ customer, customerId, apply, say, facts: opts.facts as OpsFacts, brokenUrls: cs.brokenUrls }, cs[key]);
+    const out = await run({ customer, customerId, apply, say, facts: opts.facts as OpsFacts, brokenUrls: cs.brokenUrls, fetch: opts.fetch }, cs[key]);
     priorValues.push(...out.priorValues);
     rollback.push(...out.rollback);
     results.push(...out.results);
@@ -736,6 +760,9 @@ export async function rollbackChangeSet(
         restored.push(`removed data exclusion "${pv.name}", so bidding counts those days again`);
         break;
       }
+      case "campaign_created":
+        undone(await undoNewSearchCampaign(ctx, pv), `new campaign "${pv.name}"`);
+        break;
       case "keyword_bid":
         undone(await undoKeywordBid(ctx, pv), `bid on "${pv.keyword}"`);
         break;
@@ -750,6 +777,16 @@ export async function rollbackChangeSet(
         break;
       case "bid_target":
         undone(await undoBidTarget(ctx, pv), `target on "${pv.campaign}"`);
+        break;
+      case "bid_experiment":
+        undone(await undoBidExperiment(ctx, pv), "ended the bidding test");
+        break;
+      case "ad_group_created":
+        undone(await undoSplitAdGroup(ctx, pv), `removed the new ad group "${pv.name}"`);
+        break;
+      case "audiences_observed":
+      case "audience_bid":
+        undone(await undoAudiences(ctx, pv), "put the audience settings back");
         break;
       case "asset_detached": {
         say(`  ⚠ asset "${pv.label}" (${pv.assetId}) was detached at ${pv.level} level — re-linking needs the original field type, so this one is manual.`);
@@ -776,7 +813,20 @@ async function main() {
   console.log(`\n${clientName} [${customerId}] — ${apply ? "APPLYING" : "DRY RUN (nothing will be changed)"}`);
   if (cs.note) console.log(`${cs.note}\n`);
 
-  const { rollback } = await applyChangeSet(customer, customerId, cs, { apply });
+  if (cs.customerId && digitsOnly(cs.customerId) !== customerId) throw new Error(`${cs.client} is account ${customerId}, not the ${cs.customerId} this file names.`);
+  const undo = argv.find((a) => a.startsWith("--undo="))?.slice(7);
+  if (undo) {
+    const done = await rollbackChangeSet(customer, JSON.parse(readFileSync(undo, "utf8")), { apply });
+    if (done.manual.length) process.exitCode = 1;
+    return;
+  }
+  // Only a new campaign, or turning one on, is checked against the client's records here.
+  const needsFacts = !!cs.newSearchCampaign || !!cs.entityStatus?.some((e) => e.entity === "campaign");
+  const facts = needsFacts ? await loadLaunchFacts(cfg.databaseUrl, clientName, customerId) : null;
+
+  const { rollback, priorValues } = await applyChangeSet(customer, customerId, cs, { apply, facts });
+  // What --undo= takes.
+  if (apply && priorValues.length) writeFileSync(`${file}.applied.json`, `${JSON.stringify(priorValues, null, 2)}\n`);
 
   console.log(apply ? `\n── To reverse ──` : `\n── Dry run complete. Re-run with --apply to make these changes. ──`);
   for (const r of rollback) console.log(`  ${r}`);

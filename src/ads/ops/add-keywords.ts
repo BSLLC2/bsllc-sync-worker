@@ -7,7 +7,9 @@
 import { meaningful, nearWord, wordsOf } from "./wasted-words.js";
 import { ENTITY_STATUS, enumName, readNegativeRules } from "../google-ads-adapter.js";
 import { PROMOTE_MIN_CONVERSIONS } from "../query-promotion.js";
-import { serviceBlockVerdict, type ConfirmedService } from "../service-relevance.js";
+import type { ConfirmedService } from "../service-relevance.js";
+import { addCoverage, intentRefusal, namedPlaces, placeRefusal, holdsUnknownWord, COMMERCIAL_FILLER } from "./service-cover.js";
+import { targetedPlaces } from "./targeted-places.js";
 import { firstBlockingNegative, negativeBlocks, rulesForCampaign, shapeCampaignNegativeRules, type NegativeMatchType, type NegativeRule } from "../negative-match.js";
 import { norm, usableAsKeyword } from "./exact-negatives.js";
 import { fittingAdGroup, type FitKeyword } from "./ad-group-fit.js";
@@ -39,18 +41,43 @@ export const NOT_COVERED = "no confirmed service or chosen SEO keyword covers it
 
 /** Why this text may not be a keyword for this client, or null. Shared with the
  *  findings run, so a finding and its apply judge a term the same way. */
-export function termRefusal(term: string, facts: Pick<OpsFacts, "protectedPatterns" | "services" | "seoTargets" | "competitorNames">): string | null {
+export function termRefusal(
+  term: string,
+  facts: Pick<OpsFacts, "protectedPatterns" | "services" | "seoTargets" | "competitorNames" | "healthcare" | "serviceArea" | "places" | "research">,
+): string | null {
   const t = norm(term);
   if (!usableAsKeyword(term) || !t) return "it cannot be used as a keyword";
   if (facts.protectedPatterns == null) return "the protected and brand terms could not be read";
   const low = term.toLowerCase();
   if (facts.protectedPatterns.some((p) => p && low.includes(p.toLowerCase()))) return "it carries a protected or brand term";
   if (facts.competitorNames?.some((p) => p && low.includes(p.toLowerCase()))) return "it carries a competitor's name";
-  const chosen = facts.seoTargets?.some((s) => norm(s) === t);
-  if (chosen) return null;
+  const services = (facts.services ?? []) as ConfirmedService[];
+  const intent = intentRefusal(term, services);
+  if (intent) return intent;
+  if (facts.research?.some((r) => norm(r.keyword) === t && /^navigational$/i.test(r.intent ?? ""))) return "research reads it as a search for another business or site";
+  // A keyword a person chose names its own place.
+  if (facts.seoTargets?.some((s) => norm(s) === t)) return null;
+  const place = placeRefusal(term, [...(facts.places ?? []), ...(facts.serviceArea ? [facts.serviceArea] : [])], services);
+  if (place) return place;
+  const covered = addCoverage(term, facts);
+  if (covered === "chosen_keyword") return null;
   if (facts.services == null) return "the confirmed services could not be read, or none is confirmed";
-  if (!serviceBlockVerdict(term, facts.services as ConfirmedService[])) return NOT_COVERED;
-  return null;
+  return covered ? null : NOT_COVERED;
+}
+
+export const UNKNOWN_WORD = "it holds a word found nowhere in what the client sells, bids on, researched or serves";
+
+/** For a search nobody has converted on. The search itself is no evidence for its own words. */
+export function unknownWordRefusal(
+  term: string, facts: Pick<OpsFacts, "services" | "seoTargets" | "research" | "places" | "serviceArea">, liveKeywords: readonly string[],
+): string | null {
+  const t = norm(term);
+  const known = [
+    ...(facts.services ?? []).map((s) => s.name), ...liveKeywords, ...(facts.seoTargets ?? []),
+    ...(facts.research ?? []).map((r) => r.keyword).filter((k) => norm(k) !== t),
+    ...(facts.places ?? []), ...(facts.serviceArea ? [facts.serviceArea] : []),
+  ];
+  return holdsUnknownWord(term, known) ? UNKNOWN_WORD : null;
 }
 
 /** One word nobody has converted on can mean anything: [MAT] is a treatment, a yoga mat and a door mat. */
@@ -95,11 +122,11 @@ async function provenAdGroup(customer: any, campaignId: string, term: string, no
 
 /**
  * The one way past `NOT_COVERED`: a search that converted 2 or more times, every
- * meaningful word of which is in one keyword already converting in the ad group
+ * meaningful word of which (buying words aside, outside healthcare) is in one keyword already converting in the ad group
  * it would join. So it brings no new word, and no other business's name.
  * Brand, competitor and protected terms were refused before this is asked.
  */
-export async function provenRefusal(customer: any, campaignId: string, term: string, now: Date): Promise<string | null> {
+export async function provenRefusal(customer: any, campaignId: string, term: string, now: Date, healthcare: boolean | null = null): Promise<string | null> {
   const vague = oneWordRefusal(term);
   if (vague) return vague;
   if (!/^\d+$/.test(campaignId)) return "it names no campaign";
@@ -110,7 +137,7 @@ export async function provenRefusal(customer: any, campaignId: string, term: str
       FROM keyword_view
      WHERE segments.date BETWEEN '${day(now.getTime() - 90 * 86_400_000)}' AND '${day(now.getTime())}'
        AND ad_group.resource_name = ${gaqlString(group)} AND metrics.conversions > 0`);
-  const words = wordsOf(term).filter(meaningful);
+  const words = wordsOf(term).filter((w) => meaningful(w) && (healthcare !== false || !COMMERCIAL_FILLER.has(w)));
   const vouched = words.length > 0 && rows.some((r: any) => {
     const kw = wordsOf(String(r.ad_group_criterion?.keyword?.text ?? ""));
     return Number(r.metrics?.conversions) > 0 && words.every((w) => kw.some((k) => nearWord(w, k)));
@@ -119,8 +146,10 @@ export async function provenRefusal(customer: any, campaignId: string, term: str
 }
 
 export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpResult> {
-  const facts = requireClient(ctx.facts);
+  let facts = requireClient(ctx.facts);
   const list = items<AddKeywordItem>(body, MAX_NEW_KEYWORDS, "new keyword");
+  // Read only where a search names a place or has not converted. Unread stays unread, which refuses it.
+  if (list.some((i) => i.source !== "search_term" || namedPlaces(String(i.term)).length)) facts = { ...facts, places: await targetedPlaces(ctx.customer).catch(() => null) };
   const held = await readKeywords(ctx.customer);
   const negRows = await ctx.customer.query(`
     SELECT campaign.id, campaign_criterion.resource_name, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type
@@ -135,7 +164,7 @@ export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpRes
     let why = termRefusal(i.term, facts);
     // Anything short of proof, an unread account included, leaves the first refusal standing.
     if (why === NOT_COVERED && i.source === "search_term"
-      && !(await provenRefusal(ctx.customer, String(i.campaignId), i.term, facts.now).catch(() => "unread"))) why = null;
+      && !(await provenRefusal(ctx.customer, String(i.campaignId), i.term, facts.now, facts.healthcare).catch(() => "unread"))) why = null;
     if (why) refuse(`"${i.term}" is not added: ${why}.`);
     if (!/^\d+$/.test(String(i.campaignId))) refuse(`"${i.term}" names no campaign.`);
     const t = norm(i.term);
@@ -146,7 +175,7 @@ export async function applyAddKeywords(ctx: OpCtx, body: unknown): Promise<OpRes
     if (i.source === "search_term") {
       group = await provenAdGroup(ctx.customer, i.campaignId, i.term, facts.now);
     } else if (i.source === "keyword_gap" || i.source === "search_console") {
-      const vague = oneWordRefusal(i.term);
+      const vague = oneWordRefusal(i.term) ?? unknownWordRefusal(i.term, facts, held.filter((k) => k.live).map((k) => k.text));
       if (vague) refuse(`"${i.term}" is not added: ${vague}.`);
       const age = (facts.now.getTime() - Date.parse(`${i.dataDate}T00:00:00Z`)) / 86_400_000;
       if (!(age >= -1 && age <= MAX_RESEARCH_AGE_DAYS)) refuse(`the data behind "${i.term}" is undated or older than ${MAX_RESEARCH_AGE_DAYS} days.`);

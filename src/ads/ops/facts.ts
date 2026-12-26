@@ -1,6 +1,10 @@
 /** The database half of the added operations' guards. Reads only. */
 import type pg from "pg";
-import { brandPatternsFor, clientServicesFor, seoTargetsFor } from "../store.js";
+import { brandPatternsFor, clientServicesFor, researchFactsFor, seoTargetsFor } from "../store.js";
+import { readOverPace } from "./pace.js";
+import { readTests } from "./bid-experiment.js";
+import { SPLIT_TYPE } from "./structure.js";
+import { AUDIENCE_TYPE } from "./audiences.js";
 import { isAutomationApproval } from "../autonomy/recheck.js";
 import { recordsFrom, type PersonSet } from "./applied-record.js";
 import { readFreshLeads } from "./exact-negatives-read.js";
@@ -77,7 +81,25 @@ export async function gatherOpsFacts(
           }))));
     });
   });
+  const research = await researchFactsFor(c, args.clientId);
+  const researchAge = (now.getTime() - Date.parse(`${research?.ranAt}T00:00:00Z`)) / 86_400_000;
+  const grants = await orNull(async () => (await c.query(`SELECT permissions_json FROM automation_actors WHERE enabled = true`)).rows
+    .flatMap((r: any) => JSON.parse(r.permissions_json || "[]") as string[]));
+  const tests = await orNull(() => readTests(c, args.clientId));
+  const approvedMonthlyCents = await orNull(async () => Number((await c.query(
+    `SELECT ad_budget_cents FROM client_targets WHERE client_id = $1 AND month <= $2 ORDER BY month DESC LIMIT 1`,
+    [args.clientId, now.toISOString().slice(0, 7)])).rows[0]?.ad_budget_cents) || null);
+  const made = await orNull(async () => (await c.query(
+    `SELECT rollback_json, change_payload_json, applied_at FROM ads_findings
+      WHERE client_id = $1 AND account_id = $2 AND finding_type = ANY($3::text[]) AND rollback_json IS NOT NULL AND status IN ('applied','verifying','won','lost')`,
+    [args.clientId, args.accountId, [SPLIT_TYPE, AUDIENCE_TYPE]])).rows.flatMap((r: any) => (JSON.parse(r.rollback_json) as any[]).map((pv) => ({
+    pv, item: JSON.parse(r.change_payload_json).body[0], appliedAt: new Date(r.applied_at).toISOString(),
+  }))));
+  const splits = made?.filter((m) => m.pv.kind === "ad_group_created").map((m) => ({ newAdGroup: String(m.pv.resourceName), item: m.item, appliedAt: m.appliedAt })) ?? null;
+  const observed = made?.filter((m) => m.pv.kind === "audiences_observed").map((m) => ({ campaignResourceName: String(m.pv.campaign), resourceNames: m.pv.resourceNames as string[], appliedAt: m.appliedAt })) ?? null;
   return {
+    splits, observed,
+    grants, openTests: tests?.open ?? null, losses: tests?.losses ?? null, approvedMonthlyCents,
     clientStatus: row?.status ?? null,
     healthcare: typeof row?.healthcare === "boolean" ? row.healthcare : null,
     protectedPatterns: row ? Array.from(new Set([...(brand ?? []), ...list(row.ads_protected_terms)])) : null,
@@ -92,6 +114,8 @@ export async function gatherOpsFacts(
     pausedByUs,
     ownKeywords,
     serviceArea: row?.seo_location ?? null,
+    research: researchAge <= 30 ? research!.keywords : null,
+    overPace: await readOverPace(c, args.clientId, now),
     automation: args.automation,
     now,
   };

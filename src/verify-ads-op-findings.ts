@@ -14,7 +14,8 @@ function args(over: { ranAt?: string | null; terms?: any[]; organic?: OrganicQue
   const findings = over.findings ?? [promo(), gap()];
   return {
     accountId: CID, findings, customer: fakeCustomer({}).customer, organic: over.organic === undefined ? [] : over.organic,
-    facts: facts({ healthcare: over.healthcare ?? false, clientStatus: over.status ?? "active" }),
+    // The roof kinds these searches name are words the client already tracks; an unrecorded word is refused (R207).
+    facts: facts({ healthcare: over.healthcare ?? false, clientStatus: over.status ?? "active", seoTargets: ["flat metal slate tile shingle cedar copper rubber glass roofing"] }),
     input: {
       windowStart: "2026-09-22", windowEnd: "2026-12-21", campaigns: [], searchTerms: [], ads: [], keywords: [],
       existingKeywords: [{ text: "roof repair", matchType: "EXACT", campaignId: "9", criterionResourceName: rn("adGroupCriteria", "55~1"), criterionStatus: "ENABLED", adGroupStatus: "ENABLED", campaignStatus: "ENABLED" }],

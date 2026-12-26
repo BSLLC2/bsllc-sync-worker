@@ -12,7 +12,9 @@
  */
 import { negTokens, negativeBlocks, type NegativeMatchType } from "../negative-match.js";
 
-import { MIN_CLICKS_FOR_WASTED_TERM } from "../evidence-strength.js";
+import { MIN_CLICKS_FOR_WASTED_TERM, ZERO_CHANCE_MAX } from "../evidence-strength.js";
+import { foldedTokens } from "./service-cover.js";
+import { boundedTest, type BoundedTest } from "./test-plan.js";
 import { matchesRecordedName } from "../competitor-names.js";
 import { serviceBlockVerdict, type ConfirmedService } from "../service-relevance.js";
 
@@ -30,6 +32,9 @@ export const DEFAULT_CLICK_TO_LEAD_DAYS = 30;
 export const MIN_CLICK_TO_LEAD_DAYS = 7;
 /** Another client's name shorter than this matches too much to act on. */
 export const MIN_OTHER_NAME_LENGTH = 4;
+/** A campaign's (or account's) own conversion rate is used from this many conversions. Ours: below it one
+ *  conversion moves the rate by more than a fifth. */
+export const MIN_RATE_CONVERSIONS = 5;
 
 export type BlockReason =
   | "protected" | "brand" | "service" | "already_negated" | "human_changed" | "not_mature"
@@ -73,6 +78,8 @@ export interface ExactNegInput {
     customerValueCents: number | null; closeRatePct: number | null; clickToLeadDays: number | null; cutValueCents: number | null;
     /** The client's recorded, approved cost-per-lead ceiling. Null or absent = not recorded. */
     cplCeilingCents?: number | null;
+    /** The approved monthly ad budget, to size a small test. Null or absent = not recorded. */
+    approvedMonthlyCents?: number | null;
   };
   /** The account's recorded keyword changes. Null = unread or stale. */
   humanChangeEvents: readonly HumanChangeEvent[] | null;
@@ -93,7 +100,16 @@ export interface ExactNegCandidate {
     clickToLeadDays: number; clickToLeadSource: "client" | "default"; namedBusiness: boolean;
     /** Which figure set the threshold. Null = neither is recorded. */
     spendBasis: "lead_value" | "cpl_ceiling" | null;
+    /** Which route made it eligible. Null = neither passed. */
+    route: "spend" | "expected_conversions" | null;
+    /** Why the expected-conversions route did not pass. Null = it did. */
+    expectedBlock: "not_enough_data" | "too_few_clicks" | "zero_could_be_luck" | null;
+    /** The expected-conversions test: close variants together, mature clicks only, brand searches out of the rate. */
+    pooledClicks: number; rate: number | null; rateFrom: "campaign" | "account" | null;
+    expectedConversions: number | null; chanceOfNothing: number | null;
   };
+  /** Where the evidence is thin: the smallest test that would answer it, or why none can. Null otherwise. */
+  test: BoundedTest | null;
   blockedBy: BlockReason[];
   expectedEffect: { savedMicrosPer30d: number | null; basis: string };
   payload: { op: "campaignNegatives"; body: NegativeBody[] };
@@ -213,12 +229,42 @@ export function spendThreshold(cut: number | null, share: number, ceilingCents: 
 export function candidates(input: ExactNegInput): ExactNegCandidate[] {
   const windowDays = input.windowDays ?? 90;
   const today = input.now.toISOString().slice(0, 10);
+  const cut = input.economics.cutValueCents ?? cutValueCents(input.economics);
+  const known = input.economics.clickToLeadDays;
+  const delay = known == null ? DEFAULT_CLICK_TO_LEAD_DAYS : Math.max(MIN_CLICK_TO_LEAD_DAYS, known);
+  const todayMs = Date.parse(`${today}T00:00:00Z`);
+  const mature = (ymd: string) => Math.round((todayMs - Date.parse(`${ymd}T00:00:00Z`)) / 86_400_000) > delay;
+  /** Plurals, word order and filler folded: the same search said another way. */
+  const variantKey = (s: string) => foldedTokens(s).sort().join(" ");
+  const carries = (term: string, list: readonly string[] | null) => !!list?.some((p) => {
+    const low = term.toLowerCase(), q = p.trim().toLowerCase();
+    return !!q && (low.includes(q) || q.includes(low));
+  });
+  // Clicks too recent to have become a lead are left out of the rates and the pool.
+  type Count = { clicks: number; conversions: number };
+  const none = (): Count => ({ clicks: 0, conversions: 0 });
+  const add = (m: Map<string, Count>, k: string, r: ExactNegTerm) => {
+    const x = m.get(k) ?? none();
+    x.clicks += r.clicks; x.conversions += r.conversions;
+    m.set(k, x);
+  };
+  // Brand traffic converts far better than the rest, so it is no part of the rate a generic search is held to.
+  const rates = new Map<string, Count>(), account = new Map<string, Count>();
+  const pools = new Map<string, Count>(), poolRated = new Map<string, Count>(), variantRated = new Map<string, Count>();
   const rows = new Map<string, ExactNegTerm>();
   const converted = new Set<string>();
   for (const r of input.searchTerms) {
     const t = norm(r.term);
     // Anywhere in the account: a term that converts in one campaign is a buyer's search.
-    if (r.conversions > 0 || r.allConversions > 0) converted.add(t);
+    if (r.conversions > 0 || r.allConversions > 0) converted.add(variantKey(r.term));
+    if (mature(r.firstSeen)) {
+      const v = variantKey(r.term), p = `${r.campaignId}|${v}`;
+      add(pools, p, r);
+      if (!carries(r.term, input.brandPatterns)) {
+        add(rates, r.campaignId, r); add(account, "", r);
+        add(poolRated, p, r); add(variantRated, v, r);
+      }
+    }
     const k = `${r.campaignId}|${t}`;
     const prev = rows.get(k);
     if (!prev) { rows.set(k, { ...r }); continue; }
@@ -226,15 +272,30 @@ export function candidates(input: ExactNegInput): ExactNegCandidate[] {
     if (r.firstSeen < prev.firstSeen) prev.firstSeen = r.firstSeen;
   }
 
-  const cut = input.economics.cutValueCents ?? cutValueCents(input.economics);
-  const known = input.economics.clickToLeadDays;
-  const delay = known == null ? DEFAULT_CLICK_TO_LEAD_DAYS : Math.max(MIN_CLICK_TO_LEAD_DAYS, known);
-  const tied = input.leadTiedTerms && new Set(input.leadTiedTerms.map(norm));
-  const keywords = input.liveKeywords && new Set(input.liveKeywords.map((k) => norm(k.text)));
-  const carries = (term: string, list: readonly string[] | null) => !!list?.some((p) => {
-    const low = term.toLowerCase(), q = p.trim().toLowerCase();
-    return !!q && (low.includes(q) || q.includes(low));
-  });
+  // Each pool is held against everyone else's traffic: the search being judged is taken out of both rates.
+  const rateOf = (x: Count | undefined, own: Count | undefined) => {
+    const clicks = (x?.clicks ?? 0) - (own?.clicks ?? 0), conversions = (x?.conversions ?? 0) - (own?.conversions ?? 0);
+    return conversions >= MIN_RATE_CONVERSIONS && clicks > conversions ? conversions / clicks : null;
+  };
+  const judged = new Map<string, { clicks: number; rate: number | null; from: "campaign" | "account" | null; chance: number | null; converted: boolean }>();
+  for (const [p, pool] of pools) {
+    const at = p.indexOf("|"), campaignId = p.slice(0, at), v = p.slice(at + 1);
+    const own = rateOf(rates.get(campaignId), poolRated.get(p)), whole = rateOf(account.get(""), variantRated.get(v));
+    const rate = own ?? whole;
+    judged.set(p, {
+      clicks: pool.clicks, rate, from: own != null ? "campaign" : whole != null ? "account" : null,
+      chance: rate == null ? null : Math.pow(1 - rate, pool.clicks), converted: converted.has(v),
+    });
+  }
+  // HUNDREDS OF SEARCHES ARE LOOKED AT, so a 5% line on each would block good ones by luck. Benjamini-Hochberg:
+  // of those passed, at most 5% are expected to be searches that do convert at the usual rate.
+  const chances = Array.from(judged.values()).filter((x) => x.clicks >= MIN_CLICKS_FOR_WASTED_TERM && x.chance != null)
+    .map((x) => (x.converted ? 1 : x.chance!)).sort((a, b) => a - b);
+  let line = -1;
+  chances.forEach((p, i) => { if (p <= ((i + 1) / chances.length) * ZERO_CHANCE_MAX) line = p; });
+  const tied = input.leadTiedTerms && new Set(input.leadTiedTerms.map(variantKey));
+  const keywords = input.liveKeywords && new Set(input.liveKeywords.map((k) => variantKey(k.text)));
+  const foldedServices = input.confirmedServices?.map((s) => ({ name: foldedTokens(s.name).join(" "), note: s.note }));
 
   const out: ExactNegCandidate[] = [];
   for (const [key, r] of rows) {
@@ -248,10 +309,11 @@ export function candidates(input: ExactNegInput): ExactNegCandidate[] {
 
     const blocked: BlockReason[] = [];
     const unread: string[] = [];
-    if (converted.has(t)) blocked.push("converted");
+    const v = variantKey(r.term);
+    if (converted.has(v)) blocked.push("converted");
     if (carries(r.term, input.brandPatterns)) blocked.push("brand");
     else if (carries(r.term, input.protectedPatterns)) blocked.push("protected");
-    if (keywords?.has(t)) blocked.push("matches_live_keyword");
+    if (keywords?.has(v)) blocked.push("matches_live_keyword");
     // A campaign that bids on rivals (by its name or its keywords) wants rivals' searches.
     const rivalCampaign = !!rival && (/competitor|conquest/i.test(r.campaignName)
       || !!input.liveKeywords?.some((k) => k.campaignId === r.campaignId && (input.competitorNames ?? []).some((n) => matchesRecordedName(k.text, [n]))));
@@ -261,17 +323,27 @@ export function candidates(input: ExactNegInput): ExactNegCandidate[] {
     // agency's rival carries every word of the service it sells.
     if (!name) {
       if (input.confirmedServices == null) unread.push("confirmed services");
-      else if (serviceBlockVerdict(r.term, input.confirmedServices)) blocked.push("service");
+      // Folded too, so a plural of a service is held as well. Only ever holds more back.
+      else if (serviceBlockVerdict(r.term, input.confirmedServices)
+        || serviceBlockVerdict(foldedTokens(r.term).join(" "), foldedServices!)) blocked.push("service");
     }
     if (input.existingNegatives?.get(r.campaignId)?.some((n) => negativeBlocks(r.term, { ...n, source: "campaign" }))) blocked.push("already_negated");
     if (input.humanChangeEvents && humanChanged(input.humanChangeEvents, r.campaignId, r.term)) blocked.push("human_changed");
     if (tied == null) blocked.push("lead_data_unread");
-    else if (tied.has(t)) blocked.push("tied_to_lead_or_deal");
-    const age = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${r.firstSeen}T00:00:00Z`)) / 86_400_000);
-    if (!(age > delay)) blocked.push("not_mature");
-    if (spendThresholdMicros == null) blocked.push("economics_unknown");
-    else if (!(r.costMicros > spendThresholdMicros)) blocked.push("below_spend_share");
-    if (r.clicks < MIN_CLICKS_FOR_WASTED_TERM) blocked.push("too_few_clicks");
+    else if (tied.has(v)) blocked.push("tied_to_lead_or_deal");
+    if (!mature(r.firstSeen)) blocked.push("not_mature");
+    // EITHER ROUTE: spend past the bar with its two clicks, or more clicks with nothing than the rate allows.
+    const bySpend: BlockReason[] = [];
+    if (spendThresholdMicros == null) bySpend.push("economics_unknown");
+    else if (!(r.costMicros > spendThresholdMicros)) bySpend.push("below_spend_share");
+    if (r.clicks < MIN_CLICKS_FOR_WASTED_TERM) bySpend.push("too_few_clicks");
+    const j = judged.get(`${r.campaignId}|${v}`);
+    const rate = j?.rate ?? null, pooledClicks = j?.clicks ?? 0, chanceOfNothing = j?.chance ?? null;
+    const expectedBlock = rate == null ? "not_enough_data" as const
+      : pooledClicks < MIN_CLICKS_FOR_WASTED_TERM ? "too_few_clicks" as const
+      : chanceOfNothing! > line ? "zero_could_be_luck" as const : null;
+    const route = !bySpend.length ? "spend" as const : !expectedBlock ? "expected_conversions" as const : null;
+    if (!route) blocked.push(...bySpend);
     if (input.existingNegatives == null) unread.push("negative keywords");
     if (input.liveKeywords == null) unread.push("keywords");
     if (input.protectedPatterns == null || input.brandPatterns == null) unread.push("protected terms");
@@ -280,12 +352,18 @@ export function candidates(input: ExactNegInput): ExactNegCandidate[] {
 
     const per30 = Math.round((r.costMicros * 30) / windowDays);
     const reason = `"${r.term}" spent $${(r.costMicros / 1_000_000).toFixed(2)} on ${r.clicks} click${r.clicks === 1 ? "" : "s"} with no conversions, first clicked ${r.firstSeen}.`;
+    // Offered only where thin evidence is the one thing in the way.
+    const thin = !route && blocked.length === bySpend.length;
+    const test = thin ? boundedTest({ rate, clicksSoFar: r.clicks, costSoFarMicros: r.costMicros, windowDays,
+      approvedMonthlyCents: input.economics.approvedMonthlyCents ?? null, now: input.now, clickToLeadDays: delay }) : null;
     out.push({
+      test,
       campaignId: r.campaignId, campaignName: r.campaignName, term: r.term,
       evidence: { clicks: r.clicks, costMicros: r.costMicros, conversions: r.conversions, windowDays, matureDays: delay, firstSeen: r.firstSeen, unread },
       thresholdsUsed: {
         spendShare: share, cutValueCents: cut, spendThresholdMicros,
         clickToLeadDays: delay, clickToLeadSource: known == null ? "default" : "client", namedBusiness: !!name, spendBasis,
+        route, expectedBlock, pooledClicks, rate, rateFrom: j?.from ?? null, chanceOfNothing, expectedConversions: rate == null ? null : pooledClicks * rate,
       },
       blockedBy: blocked,
       expectedEffect: { savedMicrosPer30d: per30, basis: `What this exact search cost over the last ${windowDays} days, per 30 days. Other searches are not affected.` },
