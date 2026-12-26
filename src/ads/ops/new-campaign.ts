@@ -126,13 +126,15 @@ export async function resolvePlace(ctx: OpCtx, place: string | { id: string }): 
   // Asked as a query: the suggest call signs in another way and fails on the workflow machine (2026-12-26).
   const rows: any[] = (await ctx.customer.query(`
     SELECT geo_target_constant.resource_name, geo_target_constant.canonical_name, geo_target_constant.target_type, geo_target_constant.status
-      FROM geo_target_constant WHERE geo_target_constant.name = ${gaqlString(place.split(",")[0]!.trim())}`)) ?? [];
+      FROM geo_target_constant WHERE geo_target_constant.name LIKE ${gaqlString(`${place.split(",")[0]!.trim()}%`)}`)) ?? [];
   const found = rows.map((r: any) => r.geo_target_constant)
     .filter((g: any) => g && (!g.status || enumName(enums.GeoTargetConstantStatus as any, g.status) === "ENABLED"));
   const want = squash(place);
+  // Close matches in the same state first, so a refusal shows the name to use.
+  const near = (g: any) => Number(squash(String(g.canonical_name)).includes(squash(place.split(",")[1] ?? place)));
   const hits = found.filter((g: any) => [want, `${want},united states`].includes(squash(String(g.canonical_name))));
   if (hits.length !== 1) {
-    refuse(`"${place}" is not exactly one location. Matches: ${found.slice(0, 6).map((g: any) => `${g.canonical_name} (${g.target_type}, id ${g.resource_name.split("/")[1]})`).join("; ") || "none"}.`);
+    refuse(`"${place}" is not exactly one location. Matches: ${[...found].sort((a: any, b: any) => near(b) - near(a)).slice(0, 8).map((g: any) => `${g.canonical_name} (${g.target_type}, id ${g.resource_name.split("/")[1]})`).join("; ") || "none"}.`);
   }
   ctx.say(`     location "${place}" matched ${hits[0].canonical_name} (${hits[0].target_type}, id ${String(hits[0].resource_name).split("/")[1]})`);
   return String(hits[0].resource_name);
