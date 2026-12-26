@@ -1,6 +1,8 @@
 /** The database half of the added operations' guards. Reads only. */
 import type pg from "pg";
-import { brandPatternsFor, clientServicesFor, seoTargetsFor } from "../store.js";
+import { brandPatternsFor, clientServicesFor, researchFactsFor, seoTargetsFor } from "../store.js";
+import { readOverPace } from "./pace.js";
+import { readTests } from "./bid-experiment.js";
 import { isAutomationApproval } from "../autonomy/recheck.js";
 import { recordsFrom, type PersonSet } from "./applied-record.js";
 import { readFreshLeads } from "./exact-negatives-read.js";
@@ -77,7 +79,16 @@ export async function gatherOpsFacts(
           }))));
     });
   });
+  const research = await researchFactsFor(c, args.clientId);
+  const researchAge = (now.getTime() - Date.parse(`${research?.ranAt}T00:00:00Z`)) / 86_400_000;
+  const grants = await orNull(async () => (await c.query(`SELECT permissions_json FROM automation_actors WHERE enabled = true`)).rows
+    .flatMap((r: any) => JSON.parse(r.permissions_json || "[]") as string[]));
+  const tests = await orNull(() => readTests(c, args.clientId));
+  const approvedMonthlyCents = await orNull(async () => Number((await c.query(
+    `SELECT ad_budget_cents FROM client_targets WHERE client_id = $1 AND month <= $2 ORDER BY month DESC LIMIT 1`,
+    [args.clientId, now.toISOString().slice(0, 7)])).rows[0]?.ad_budget_cents) || null);
   return {
+    grants, openTests: tests?.open ?? null, losses: tests?.losses ?? null, approvedMonthlyCents,
     clientStatus: row?.status ?? null,
     healthcare: typeof row?.healthcare === "boolean" ? row.healthcare : null,
     protectedPatterns: row ? Array.from(new Set([...(brand ?? []), ...list(row.ads_protected_terms)])) : null,
@@ -92,6 +103,8 @@ export async function gatherOpsFacts(
     pausedByUs,
     ownKeywords,
     serviceArea: row?.seo_location ?? null,
+    research: researchAge <= 30 ? research!.keywords : null,
+    overPace: await readOverPace(c, args.clientId, now),
     automation: args.automation,
     now,
   };

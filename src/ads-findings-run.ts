@@ -254,6 +254,7 @@ async function auditOne(
       exactUnread = exact.unread;
       const tally = new Map<string, number>();
       for (const x of exact.candidates) for (const b of x.blockedBy) tally.set(b, (tally.get(b) ?? 0) + 1);
+      for (const x of exact.candidates) if (x.thresholdsUsed.expectedBlock === "not_enough_data") tally.set("not_enough_data", (tally.get("not_enough_data") ?? 0) + 1);
       console.log(`  exact negatives: ${exact.candidates.length} term(s) judged, ${exactFindings.length} eligible`
         + (tally.size ? ` · blocked: ${Array.from(tally, ([k, n]) => `${k} ${n}`).join(", ")}` : "")
         + (exactUnread ? ` · ${exactUnread}` : ""));

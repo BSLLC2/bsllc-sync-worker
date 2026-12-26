@@ -25,7 +25,8 @@ function scoped(f: Fake): Fake {
 const term = (over: Record<string, unknown> = {}) => ({ campaignId: "9", term: "emergency roof repair", source: "search_term", reason: "test", ...over });
 const gap = (over: Record<string, unknown> = {}) => term({ term: "flat roof repair", source: "keyword_gap", adGroupResourceName: AG, dataDate: "2026-12-10", ...over });
 const run = (f: Fake, body: unknown, over: Partial<OpsFacts> = {}, apply = true) =>
-  applyChangeSet(f.customer, CID, { client: "t", addKeywords: body as any }, { apply, onLog: () => {}, facts: facts(over) });
+  applyChangeSet(f.customer, CID, { client: "t", addKeywords: body as any }, // "flat" is a word the client already tracks; an unrecorded word is refused (R207).
+  { apply, onLog: () => {}, facts: facts({ seoTargets: ["flat roofing"], ...over }) });
 const count = (f: Fake) => f.tables.ad_group_criterion!.length;
 
 async function main() {
@@ -95,7 +96,7 @@ async function main() {
     await refused(`${source}: one word on its own`, one, () => run(one, [gap({ term: "Roof", source })], { seoTargets: ["roof"] }), /one word on its own/);
   }
   f = scoped(account());
-  out = await run(f, [gap({ term: "gutter cleaning prices" }), gap(), gap({ term: "roof" })], { seoTargets: ["roof", "gutter cleaning prices"] });
+  out = await run(f, [gap({ term: "gutter cleaning prices" }), gap(), gap({ term: "roof" })], { seoTargets: ["roof", "gutter cleaning prices", "flat roofing"] });
   ok("an idea that no longer stands is left out and the good one is still added", count(f) === 2 && f.writes.length === 1 && f.writes[0]!.payload.length === 1
     && f.writes[0]!.payload[0].keyword.text === "flat roof repair" && out.log.filter((l) => l.includes("left out")).length === 2, out.log.join(" | "));
   ok("what is recorded names only what was added", JSON.stringify((out.priorValues[0] as any).terms) === JSON.stringify(["flat roof repair"]));

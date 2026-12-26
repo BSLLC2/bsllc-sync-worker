@@ -27,6 +27,7 @@ export const ADDED_OPERATION_KEYS: Record<string, string> = {
   createRsa: "create_rsa",
   phraseNegatives: "phrase_negative",
   addKeywords: "add_keyword",
+  bidExperiment: "bid_experiment",
 };
 
 const kindOf = (evidenceJson?: string | null): unknown => {

@@ -12,6 +12,8 @@ import { readPullbackInput } from "./ads/budget-pullback-run.js";
 import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
+import { limitedWrite } from "./ads/ops/limits-apply.js";
+import { autoRequestRefusal, fileAutoUndos, monitorExperiments } from "./ads/ops/undo-run.js";
 import { isAutomationApproval } from "./ads/autonomy/recheck.js";
 import { gatherOpsFacts } from "./ads/ops/facts.js";
 import { OPEN_ROLLBACKS_SQL, settleRollback, UNDO_NEEDS_PERSON } from "./ads/ops/rollback-settle.js";
@@ -113,6 +115,14 @@ async function main() {
   try {
     console.log(dryRun ? "DRY RUN — validating only, nothing will be applied.\n" : "Applying human-approved ads changes.\n");
 
+    // ── 0. Undos the system asks for itself. Each needs its own grant, which nobody has by default; both file a
+    // request on the same path a person's undo takes, just below.
+    if (!dryRun) {
+      const customerFor = (id: string) => google.handle(id);
+      await fileAutoUndos(c, { customerFor, actor: ACTOR, now: new Date(), log: (l) => console.log(l) }).catch((e) => console.log(`automatic undo: could not read: ${e.message}`));
+      await monitorExperiments(c, { customerFor, actor: ACTOR, now: new Date(), log: (l) => console.log(l) }).catch((e) => console.log(`bidding tests: could not read: ${e.message}`));
+    }
+
     // ── 1. Rollbacks first ──────────────────────────────────────────────────
     // A person asking to undo something is more urgent than a person asking to
     // do something new, and doing rollbacks first means a bad apply from this
@@ -124,6 +134,8 @@ async function main() {
       (adapter as GoogleAdsAdapter | MetaAdapter).bindAccount(accountId);
       console.log(`↩ rollback: ${r.title}`);
       if (dryRun) { console.log(`   (dry run — skipped)`); continue; }
+      const held = await autoRequestRefusal(c, r.id, r.client_id).catch(() => "could not read whether the automatic undo is still allowed");
+      if (held) { console.log(`   ⛔ ${held}`); continue; }
       const out = await adapter.rollback(JSON.parse(r.rollback_json ?? "[]"));
       const settled = await settleRollback(c, r.id, ACTOR, out);
       if (settled === "failed") console.log(`   ✖ failed: ${out.message.slice(0, 300)}`);
@@ -300,6 +312,12 @@ async function main() {
         return;
       }
 
+      // R207: budgets, bids and targets are also held to the limits that count across runs, under the
+      // client's lock, so the write and its record (steps 3 to 5) happen before anyone else reads them.
+      const limited = await limitedWrite(c, {
+        clientId: r.client_id, payload, approvedBy: r.approved_by, evidenceJson: r.evidence_json, platform: r.platform,
+        customer: () => google.handle(accountId), now: new Date(),
+      }, async () => {
       const out = r.platform === "google_ads"
         ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns, facts)
         : await adapter.apply(payload.op, payload.body);
@@ -329,6 +347,13 @@ async function main() {
       tally.applied++;
       console.log(`   ✅ APPLIED — reversible, after-checks scheduled`);
       for (const line of out.rollbackPlan) console.log(`      reverse: ${line}`);
+      });
+      if (limited) {
+        tally.blocked++;
+        console.log(`   ⛔ ${limited}`);
+        await logEvent(c, r.id, "apply_failed", ACTOR, limited, null);
+        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+      }
     }
     emitJobSummary(formatJobSummary(
       { approved: tally.approved, applied: tally.applied, failed: tally.failed, blocked: tally.blocked, rollbacks: tally.rollbacks },

@@ -145,14 +145,17 @@ export function toFinding(c: ExactNegCandidate, windowStart: string, windowEnd: 
     evidence: {
       operation: OPERATION,
       // Outside `metrics`, which feed the evidence hash and would re-raise dismissed rows.
-      spendBasis: c.thresholdsUsed.spendBasis, spendThresholdMicros: c.thresholdsUsed.spendThresholdMicros,
+      spendBasis: c.thresholdsUsed.spendBasis, spendThresholdMicros: c.thresholdsUsed.spendThresholdMicros, route: c.thresholdsUsed.route,
       metrics: { costMicros: c.evidence.costMicros, clicks: c.evidence.clicks, conversions: c.evidence.conversions },
       windowStart, windowEnd,
       lines: [
         `"${c.term}" in ${campaign}: ${usd(c.evidence.costMicros)}, ${c.evidence.clicks} clicks, no conversions, first click ${c.evidence.firstSeen}`,
-        c.thresholdsUsed.spendBasis === "cpl_ceiling"
-          ? `Spend passed the approved cost-per-lead ceiling (${usd(c.thresholdsUsed.spendThresholdMicros ?? 0)}).`
-          : `Spend passed ${Math.round(c.thresholdsUsed.spendShare * 100)}% of the value of one lead (${usd(c.thresholdsUsed.spendThresholdMicros ?? 0)}).`,
+        c.thresholdsUsed.route === "expected_conversions"
+          ? `${c.thresholdsUsed.pooledClicks} mature clicks on this search and its close variants. At the ${c.thresholdsUsed.rateFrom}'s own conversion rate `
+            + `without brand searches (${(c.thresholdsUsed.rate! * 100).toFixed(1)}%) that should have brought ${c.thresholdsUsed.expectedConversions!.toFixed(1)} conversions.`
+          : c.thresholdsUsed.spendBasis === "cpl_ceiling"
+            ? `Spend passed the approved cost-per-lead ceiling (${usd(c.thresholdsUsed.spendThresholdMicros ?? 0)}).`
+            : `Spend passed ${Math.round(c.thresholdsUsed.spendShare * 100)}% of the value of one lead (${usd(c.thresholdsUsed.spendThresholdMicros ?? 0)}).`,
         c.thresholdsUsed.clickToLeadSource === "default"
           ? `How long a click takes to become a lead is not known for this client, so ${c.thresholdsUsed.clickToLeadDays} days was allowed.`
           : `A lead was allowed ${c.thresholdsUsed.clickToLeadDays} days to arrive, from this client's own record.`,
@@ -232,6 +235,7 @@ export async function gatherExactNegatives(args: {
       closeRatePct: p.economics?.closeRatePct ?? null,
       clickToLeadDays: clickToLeadDays(leads, p.conversionLag),
       cplCeilingCents: p.economics?.cplCeilingCents ?? null,
+      approvedMonthlyCents: p.economics?.adBudgetMonthlyCents ?? null,
       cutValueCents: cutValueCents({ customerValueCents: p.economics?.customerValueCents ?? null, closeRatePct: p.economics?.closeRatePct ?? null }),
     },
     humanChangeEvents: changes,

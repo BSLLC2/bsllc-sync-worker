@@ -7,6 +7,7 @@
       "operation": "exact_negative",
       "spendBasis": "cpl_ceiling",
       "spendThresholdMicros": 50000000,
+      "route": "spend",
       "metrics": {
         "costMicros": 120000000,
         "clicks": 4,
@@ -46,6 +47,7 @@
       "operation": "exact_negative",
       "spendBasis": "lead_value",
       "spendThresholdMicros": 100000000,
+      "route": "spend",
       "metrics": {
         "costMicros": 120000000,
         "clicks": 4,
