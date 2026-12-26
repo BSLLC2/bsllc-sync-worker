@@ -217,7 +217,7 @@ const FIXTURE: AuditInput = {
   economics: {
     // What a raise needs: a confirmed return above cost, capacity and an approved budget with room.
     adBudgetMonthlyCents: 10_000_000,
-    capacity: "yes", confirmedByCampaign: { "100": PAID_BACK, "200": PAID_BACK, "300": PAID_BACK, "400": PAID_BACK },
+    capacity: "yes", confirmedByCampaign: { "100": PAID_BACK, "400": PAID_BACK },
     customerValueCents: 240_000,       // $2,400 a customer
     customerValueFromClient: true,
     closeRatePct: 5,                   // → $120 a lead, modelled
@@ -715,7 +715,7 @@ async function main() {
 
   // The one the owner asked for: identical impression-share numbers, opposite
   // recommendations, decided by the client's own target.
-  const cheapCeiling = evaluate(withEconomics({ ...FIXTURE.economics!, cplCeilingCents: 2_000, cplCeilingMonth: "2026-09" }));
+  const cheapCeiling = evaluate(withEconomics({ ...FIXTURE.economics!, cplCeilingCents: 2_000, cplCeilingMonth: "2026-09", confirmedByCampaign: null }));
   const cappedUnderCheap = cheapCeiling.find((f) => f.findingType === "budget_limited" && f.entityName === "Search — Core Services");
   const cappedAtTarget = a.find((f) => f.findingType === "budget_limited" && f.entityName === "Search — Core Services");
   ok("the SAME budget-capped campaign is proposed budget under one ceiling and refused it under another",
@@ -738,13 +738,16 @@ async function main() {
   const unproven = evaluate(withEconomics(null)).find((f) => f.findingType === "budget_limited" && f.entityName === "Search — Core Services");
   ok("lost impressions alone recommend no spend: no confirmed return, capacity or approved budget is an observation",
     unproven?.applicability === "vendor" && unproven.changePayload == null && unproven.estImpactCents === 0
-      && /no increase is recommended/.test(unproven.title) && /no confirmed return is recorded for it, capacity to take on more work is not recorded, no approved ad budget is recorded/.test(unproven.summary),
+      && /no increase is recommended/.test(unproven.title) && /no confirmed return is recorded for it, no approved ad budget is recorded/.test(unproven.summary),
     unproven?.summary ?? "none");
   for (const [name, over] of [["a return at or under cost", { confirmedByCampaign: { "100": { valueCents: 100, sales: 6, costCents: 300_000 } } }],
-    ["capacity not recorded", { capacity: null }], ["no capacity", { capacity: "no" as const }], ["two sales only", { confirmedByCampaign: { "100": { valueCents: 5_000_000, sales: 2, costCents: 300_000 } } }]] as const) {
+    ["no capacity", { capacity: "no" as const }], ["two sales only", { confirmedByCampaign: { "100": { valueCents: 5_000_000, sales: 2, costCents: 300_000 } } }]] as const) {
     const f = evaluate(withEconomics({ ...FIXTURE.economics!, ...over })).find((x) => x.findingType === "budget_limited" && x.entityName === "Search — Core Services");
     ok(`no raise with ${name}`, f?.changePayload == null, f?.title ?? "none");
   }
+  const uncounted = evaluate(withEconomics({ ...FIXTURE.economics!, capacity: null })).find((x) => x.findingType === "budget_limited" && x.entityName === "Search — Core Services");
+  ok("capacity not recorded does not block a raise inside the approved budget, and the evidence says it",
+    uncounted?.changePayload != null && uncounted.evidence.lines.some((l) => l === "Capacity to take on more work is not recorded."), uncounted?.title ?? "none");
   ok("…and the evidence names the gap where the figure would have been",
     (cappedNoGoal?.evidence.lines ?? []).some((l) => l.includes("No cost-per-lead ceiling")),
     "silence is never a pass");
