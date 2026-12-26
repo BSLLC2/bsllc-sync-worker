@@ -79,7 +79,8 @@ export async function enabledSearchDailyMicros(customer: any, alsoCampaigns: rea
 
 /** The same client rules for creating and for turning on. */
 export function launchClientRefusal(facts: OpsFacts): void {
-  if (facts.clientStatus !== "active") refuse("the client is on hold, or not active.");
+  // The same two statuses every other ads job works on (store.ts, sweep-plan.ts).
+  if (facts.clientStatus !== "launch" && facts.clientStatus !== "active") refuse(`the client's status is ${facts.clientStatus ?? "not recorded"}, not launch or active.`);
   if (facts.healthcare !== false) refuse("this client is healthcare, or that is not recorded.");
 }
 
