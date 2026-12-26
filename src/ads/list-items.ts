@@ -9,7 +9,7 @@ import type { DerivedFinding } from "./rules.js";
 
 type ChangePayload = NonNullable<DerivedFinding["changePayload"]>;
 
-const LIST_TYPES = new Set(["wasted_search_term", "converting_search_term", "keyword_gap", "thin_ad_group", "weak_ad_strength"]);
+const LIST_TYPES = new Set(["wasted_search_term", "converting_search_term", "keyword_gap", "thin_ad_group", "weak_ad_strength", "low_quality_score"]);
 export const isListFinding = (findingType: string) => LIST_TYPES.has(findingType);
 
 export const baseEntityId = (entityId: string) => entityId.replace(/#\d+$/, "");

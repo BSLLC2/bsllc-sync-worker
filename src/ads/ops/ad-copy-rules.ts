@@ -59,6 +59,8 @@ export interface SellingPoint {
   proof?: string;
   /** When a review, rating, award, dealer or partner status was last checked (YYYY-MM-DD). */
   checkedOn?: string;
+  /** Other recorded names of the same service as `scope`. */
+  aliases?: readonly string[];
   /** A price or offer's full condition, word for word as it appears in `text`, or "none". */
   condition?: string;
   /** The record of consent for a testimonial. */
@@ -82,10 +84,16 @@ const BSLLC_POINTS: readonly SellingPoint[] = Object.freeze([
   { ...OWNER, text: "Founded in Cincinnati in 2014" },
   { ...OWNER, text: "Strategy, Branding & Marketing" },
   { ...OWNER, text: "Retained, milestone-based or hourly, depending on what the work requires" },
+  // The owner's platform line (R191), live on bsllc.biz.
+  { ...OWNER, text: "Everything Informs Everything", approvedOn: "2026-12-16", record: "docs/handoffs/r190-bsllc-ads/POSITIONING-AND-SITE.md, R191" },
+  // The owner's central positioning and platform line, in their words (2026-12-26). The first is too long for a headline.
+  { ...OWNER, text: "Distinctive brands. Smarter growth." },
+  { ...OWNER, text: "Everything Informs Everything." },
 ]);
 /** Tablespoon's approved Google Private Events copy, exact text. The legal rules refuse the lines that fail them:
  *  nothing here is edited to pass. Scoped to the one recorded service it was approved for. */
-const TBS = { approvedBy: "Jordan Hamons", approvedOn: "2025-02-14", record: "Email \"Google/Facebook Ads Review\", thread 194f0edc6ea15700", scope: "private events" };
+const TBS = { approvedBy: "Jordan Hamons", approvedOn: "2025-02-14", record: "Email \"Google/Facebook Ads Review\", thread 194f0edc6ea15700", scope: "private events",
+  aliases: ["private culinary events", "private cooking events"] };
 const TABLESPOON_POINTS: readonly SellingPoint[] = Object.freeze([
   "Team Building with Tablespoon", "Lunch Break: Team Up", "Team Building Cooking Class", "Build Teams, Lunch Style",
   "Small Group Private Event", "Corporate Cooking Classes", "Team Building Through Cooking", "Private Team Building Event",
@@ -157,12 +165,16 @@ export const STOCK_CTAS = new Set([
 ]);
 
 /** The reuse rule's claim words. */
+/** "The first line" is a position, not a claim of being first. It stays a claim before in, to, choice, a business
+ *  noun, or nothing at all. */
+const ORDINARY_FIRST = new RegExp("\\bthe first(?! (?:in|to|choice)\\b| (?:[\\p{L}'-]+ ){0,3}(?:agency|company|firm|team|provider|studio|shop|business|name)(?![\\p{L}]))(?= \\p{L})", "giu");
+const plainFirst = (s: string) => s.replace(ORDINARY_FIRST, "the");
 export const NEEDS_WHOLE = /[0-9$%£€]|\b(best|top|number one|leading|fastest|cheapest|lowest|most|only|first|premier|guarantee[ds]?|guaranteed|warranty|risk|free|always|never|proven|certified|licensed|insured|accredited|award|cure[ds]?|heal\w*|treat\w*|recover\w*|relief|safe|safely|pain|results?|success\w*|save[sd]?|savings?|win|wins|trusted|approved|same day|24)\b/i;
 export const NEGATION = /\b(no|not|never|without|cannot)\b|n['’]t\b/i;
 
 /** A service or name sharing a sentence with one of these is never joined to a second service. */
 const CLAIM_MORE = /\b(emergency|urgent\w*|day|days|hour|hours|minute|minutes|week|weeks|weekend\w*|tonight|today|now|fast\w*|quick\w*|instant\w*|immediate\w*|overnight|anytime|all|every\w*|any\w*|unlimited|lifetime|full|complete|cheap\w*|affordabl\w*|discount\w*|deals?|off|pric\w+|cost\w*|rates?|low|financ\w*|includ\w*|bonded|registered|vetted|verified|rated|stars?|reviews?|famil\w+|veteran\w*|owned|local\w*|since|years?|experienc\w+|expert\w*|speciali\w+|professional\w*|official|authori[sz]\w*|quality|exceptional|superior|great\w*|better|perfect\w*|ultimate|exclusive|new)\b/i;
-const claims = (s: string) => NEEDS_WHOLE.test(s) || CLAIM_MORE.test(s);
+const claims = (s: string) => NEEDS_WHOLE.test(plainFirst(s)) || CLAIM_MORE.test(s);
 
 /** Neutral phrases, reviewed by hand. Nothing here may assert anything. */
 export const NEUTRAL_PHRASES: readonly string[] = [
@@ -232,6 +244,9 @@ export interface LawContext {
   today?: string;
 }
 export interface LawRefusal { rule: number; why: string }
+/** Ordinary abbreviations: not shouting, and the 2 in B2B is not a figure. */
+export const ABBREVIATIONS: readonly string[] = ["CRM", "B2B", "SEO"];
+const ABBREVIATION = new RegExp(`\\b(${ABBREVIATIONS.join("|")})\\b`, "g");
 /** Days a check of a review, rating, award or partner status stays good. */
 export const CHECK_MAX_DAYS = 180;
 
@@ -282,7 +297,7 @@ export function lawLine(line: string, kind: LineKind, c: LawContext): LawRefusal
   if (GOVERNMENT.test(line)) return no(4, "implies a government body endorses the business");
 
   const point = c.points.find((p) => p.text === line && approvalStands(p, today)) ?? null;
-  const said = without(line, c.brandNames);
+  const said = without(line, c.brandNames).replace(ABBREVIATION, " ");
   if (TESTIMONIAL.test(line) && !point?.consent) return no(8, "is a testimonial with no recorded consent");
   if (GUARANTEE.test(said) && (c.healthcare !== false || !point?.proof)) return no(2, "guarantees or promises a result, and no recorded proof allows it");
   if (PRICE.test(said)) {
@@ -294,9 +309,9 @@ export function lawLine(line: string, kind: LineKind, c: LawContext): LawRefusal
     const age = point?.checkedOn && DAY.test(point.checkedOn) ? (Date.parse(today) - Date.parse(point.checkedOn)) / 86_400_000 : null;
     if (age == null || age < 0 || age > CHECK_MAX_DAYS) return no(MAKER_STATUS.test(line) ? 5 : 4, `claims a status, review or award with no record checked in the last ${CHECK_MAX_DAYS} days`);
   }
-  if (SUPERLATIVE.test(said) && !point?.proof) return no(1, "uses a superlative with no recorded proof");
+  if (SUPERLATIVE.test(plainFirst(said)) && !point?.proof) return no(1, "uses a superlative with no recorded proof");
   if (CLAIM.test(said) && !point) return no(1, "states a number, credential, speed, price, scope or result that is not an approved point");
-  const known = [...c.points.map((p) => p.text), ...c.services, ...c.brandNames, ...c.locations].join(" ");
+  const known = [...c.points.map((p) => p.text), ...c.services, ...c.brandNames, ...c.locations, ...ABBREVIATIONS].join(" ");
   const shout = (line.match(/\b[A-Z]{3,}\b/g) ?? []).find((w) => !new RegExp(`\\b${w}\\b`).test(known));
   if (shout) return no(6, `writes "${shout}" in capitals, which is not a recorded abbreviation`);
   return null;
@@ -311,7 +326,7 @@ export function lawAd(copy: { headlines: readonly string[]; descriptions: readon
   const need = new Set<string>(lines.flatMap((l) => servicesNamed(l, c)));
   for (const l of lines) {
     const p = c.points.find((x) => x.text === l);
-    if (p && p.scope !== "business") need.add(quoted(p.scope));
+    if (p && p.scope !== "business") need.add(quoted(scopedService(p, c.services) ?? p.scope));
     if (PRICE.test(without(l, c.brandNames))) for (const o of l.match(/[$£€] ?\d[\d,.]*|\d+ ?%|\bfree\b/gi) ?? []) need.add(o);
   }
   if (need.size && !pageTexts.length) return [...out, { rule: 9, why: "what the landing page says is not recorded" }];
@@ -397,11 +412,13 @@ export function placesNamed(line: string, f: GroundedFacts): string[] {
 
 /** The approved point this line is, exact text only. */
 const pointFor = (line: string, f: GroundedFacts) => (f.listed?.sellingPoints ?? []).find((p) => p.text === line) ?? null;
-const scopeStands = (p: SellingPoint, f: GroundedFacts) => p.scope === "business" || f.services.some((s) => s.toLowerCase() === String(p.scope).toLowerCase());
+/** The recorded service a point is scoped to, under its own name or an alias. */
+const scopedService = (p: SellingPoint, services: readonly string[]) => services.find((s) => [p.scope, ...(p.aliases ?? [])].some((n) => String(n).toLowerCase() === s.toLowerCase()));
+const scopeStands = (p: SellingPoint, f: GroundedFacts) => p.scope === "business" || !!scopedService(p, f.services);
 /** The one service a point is approved for, or null for the whole business. */
 const serviceScope = (line: string, f: GroundedFacts) => {
   const p = pointFor(line, f);
-  return p?.scope && p.scope !== "business" ? quoted(p.scope) : null;
+  return p?.scope && p.scope !== "business" ? quoted(scopedService(p, f.services) ?? p.scope) : null;
 };
 
 /** The words cut wholly into pieces, or how far it got. */
@@ -443,8 +460,8 @@ function framing(line: string, f: GroundedFacts, stuck: string): Reading {
     const hit = runs.find((r) => r.every((w, k) => words[i + k] === w));
     if (hit) i += hit.length; else rest.push(words[i++]!);
   }
-  const left = rest.join(" ");
-  const claim = left.match(NEEDS_WHOLE)?.[0] ?? left.match(CLAIM_MORE)?.[0] ?? left.match(NEGATION)?.[0] ?? left.match(SAYS_HOMES)?.[0] ?? left.match(SAYS_BUSINESS)?.[0];
+  const left = rest.filter((w) => !ABBREVIATIONS.some((a) => a.toLowerCase() === w)).join(" ");
+  const claim = plainFirst(left).match(NEEDS_WHOLE)?.[0] ?? left.match(CLAIM_MORE)?.[0] ?? left.match(NEGATION)?.[0] ?? left.match(SAYS_HOMES)?.[0] ?? left.match(SAYS_BUSINESS)?.[0];
   if (claim) return no(`says "${claim}", which is a claim only an approved selling point may make`);
   const health = line.replace(NOT_HEALTH, " ").match(HEALTH)?.[0];
   if (health) return no(`says "${health}", which reads like healthcare`);
@@ -469,7 +486,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   if (/^(and|or|but|so|also|plus|which|because)\b/i.test(line) || /\b(and|or|but|for|with|in|to|of|the|a|an|your|our|at|by|from|about)[.!?]*$/i.test(line)) return no("does not stand on its own");
   if (!f.competitorNames?.length) return no("no competitor names are recorded, so it cannot be checked for one");
   if (namesCompetitor(line, f.competitorNames)) return no("names a competitor");
-  const caps = [...sellingTexts(f.listed), ...f.services, ...f.brandNames, ...f.locations].join(" ");
+  const caps = [...sellingTexts(f.listed), ...f.services, ...f.brandNames, ...f.locations, ...ABBREVIATIONS].join(" ");
   const shout = (line.match(/\b[A-Z]{3,}\b/g) ?? []).find((w) => !new RegExp(`\\b${w}\\b`).test(caps));
   if (shout) return no(`shouts "${shout}"`);
 
@@ -534,7 +551,7 @@ export function namesCompetitor(line: string, names: readonly string[]): boolean
 }
 
 const CTA_VERBS = new Set("call contact request get book schedule ask learn find talk see visit explore discover send start reach plan let's".split(" "));
-const isCta = (line: string) => CTA_VERBS.has(tokens(line)[0] ?? "");
+export const isCta = (line: string) => CTA_VERBS.has(tokens(line)[0] ?? "");
 const bag = (line: string) => new Set(tokens(line).map(stem).filter((w) => !/^(a|an|the|your|our|in|for|of|to|at|on|with)$/.test(w)));
 export function nearDuplicate(a: string, b: string): boolean {
   const x = bag(a), y = bag(b);
@@ -578,7 +595,9 @@ export function setRefusals(copy: AiCopy, theme: readonly string[] | null, f: Gr
   }
   const ctas = copy.headlines.filter(isCta).length;
   if (ctas < P.ctaHeadlines[0] || ctas > P.ctaHeadlines[1]) out.push(`${P.ctaHeadlines[0]} to ${P.ctaHeadlines[1]} headlines must be calls to action`);
-  if (copy.headlines.filter((l) => givesReason(l, f)).length < P.reasonHeadlines || copy.descriptions.filter((l) => givesReason(l, f)).length < P.reasonDescriptions) {
+  // An approved point, or fresh wording the second model cleared (owner, 2026-12-26: thin approvals do not stop an ad).
+  const reason = (kind: LineKind) => (l: string) => givesReason(l, f) || !!readLine(l, kind, f).framing;
+  if (copy.headlines.filter(reason("headline")).length < P.reasonHeadlines || copy.descriptions.filter(reason("description")).length < P.reasonDescriptions) {
     out.push(TOO_FEW);
   }
   const lines = [...copy.headlines, ...copy.descriptions, ...(copy.paths ?? [])];
@@ -665,7 +684,9 @@ function pick(draft: AiCopy, theme: readonly string[], f: GroundedFacts, only: s
 export function pickCopy(draft: AiCopy, theme: readonly string[], f: GroundedFacts): { copy: AiCopy | null; refused: Refused[]; lacking: string[] } {
   const words = new Set(theme.flatMap(subjectWords));
   const scopes = Array.from(new Set([...draft.headlines, ...draft.descriptions].map((l) => serviceScope(l, f))))
-    .filter((s): s is string => !!s && subjectWords(s).every((w) => words.has(w)));
+    // The ad group may call the service what the approval calls it.
+    .filter((s): s is string => !!s && [s, ...(f.listed?.sellingPoints ?? []).filter((p) => quoted(scopedService(p, f.services) ?? "") === s).flatMap((p) => [p.scope as string, ...(p.aliases ?? [])])]
+      .some((n) => subjectWords(n).every((w) => words.has(w))));
   for (const only of scopes) {
     const got = pick(draft, theme, f, only);
     if (got.copy) return got;

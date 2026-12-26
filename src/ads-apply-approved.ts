@@ -385,7 +385,8 @@ export async function main(argv: string[] = process.argv.slice(2), api?: GoogleA
       if (!out.ok || !out.priorValues) {
         tally.failed++;
         console.log(`   ✖ apply failed: ${out.message.slice(0, 400)}`);
-        await logEvent(c, r.id, "apply_failed", ACTOR, out.priorValues ? out.message.slice(0, 500) : "No prior values were recorded, so the change was not treated as applied.", null);
+        await logEvent(c, r.id, "apply_failed", ACTOR, out.priorValues || out.createdAds ? out.message.slice(0, 500) : "No prior values were recorded, so the change was not treated as applied.",
+          out.createdAds ? JSON.stringify({ createdAds: out.createdAds }) : null);
         await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
         return;
       }
@@ -402,7 +403,8 @@ export async function main(argv: string[] = process.argv.slice(2), api?: GoogleA
       await logEvent(
         c, r.id, "applied", ACTOR,
         `Applied. Reversal recorded; 14- and 28-day checks scheduled.`,
-        JSON.stringify({ rollbackPlan: out.rollbackPlan, log: out.message.split("\n").slice(0, 40) }),
+        // Kept here as well: applying a reopened finding again replaces rollback_json, and what a model wrote must stay on record.
+        JSON.stringify({ rollbackPlan: out.rollbackPlan, log: out.message.split("\n").slice(0, 40), createdAds: (out.priorValues as { kind?: string }[]).filter((p) => p.kind === "ads_created") }),
       );
       tally.applied++;
       console.log(`   ✅ APPLIED — reversible, after-checks scheduled`);

@@ -1,7 +1,10 @@
 /**
- * Automatic ad copy: what may be said, and who writes it. PURE. No model call.
+ * Automatic ad copy: what may be said. PURE. No model call here.
  *
- * A line is accepted only where every part of it is supported by a confirmed
+ * Two sorts of wording, marked `copySource` on the payload: "ai_written" (the
+ * app's writer; rules in ad-copy-rules.ts) and "reused" (below).
+ *
+ * A reused line is accepted only where every part of it is supported by a confirmed
  * fact: an ad already running in the account, or a confirmed service. A part is
  * a stock call to action, or words that appear together, in that order, in one
  * fact. A part carrying a number, a price, a guarantee, a superlative or an
@@ -9,6 +12,9 @@
  * Healthcare copy is never automatic (LegitScript): it goes to a person.
  */
 import { matchesRecordedName } from "../competitor-names.js";
+import { AD_COPY_PARAMS, lawAd, lawLine, NEEDS_WHOLE, NEGATION, STOCK_CTAS, type LawContext, type SellingPoint } from "./ad-copy-rules.js";
+
+export { STOCK_CTAS };
 
 export interface AdCopy { headlines: string[]; descriptions: string[] }
 export interface CopyFacts {
@@ -17,21 +23,18 @@ export interface CopyFacts {
   adTexts: readonly string[];
   services: readonly string[];
   competitorNames: readonly string[] | null;
+  /** For the legal rules: approved points, other clients (null = unread), the client's names and places, and what the landing page says. */
+  points: readonly SellingPoint[];
+  otherClients: readonly string[] | null;
+  brandNames: readonly string[];
+  locations: readonly string[];
+  pageTexts: readonly string[];
 }
 
-export const HEADLINE_MAX = 30;
-export const DESCRIPTION_MAX = 90;
-export const HEADLINES: readonly [number, number] = [3, 15];
-export const DESCRIPTIONS: readonly [number, number] = [2, 4];
-
-/** Says nothing that could be untrue of a business that advertises. */
-export const STOCK_CTAS = new Set([
-  "call today", "call now", "call us today", "contact us", "contact us today", "get in touch", "get in touch today",
-  "learn more", "find out more", "request a quote", "get a quote",
-]);
-
-const NEEDS_WHOLE = /[0-9$%£€]|\b(best|top|number one|leading|fastest|cheapest|lowest|most|only|first|premier|guarantee[ds]?|guaranteed|warranty|risk|free|always|never|proven|certified|licensed|insured|accredited|award|cure[ds]?|heal\w*|treat\w*|recover\w*|relief|safe|safely|pain|results?|success\w*|save[sd]?|savings?|win|wins|trusted|approved|same day|24)\b/i;
-const NEGATION = /\b(no|not|never|without|cannot)\b|n't\b/i;
+export const HEADLINE_MAX = AD_COPY_PARAMS.headlineMax;
+export const DESCRIPTION_MAX = AD_COPY_PARAMS.descriptionMax;
+export const HEADLINES = AD_COPY_PARAMS.reused.headlines;
+export const DESCRIPTIONS = AD_COPY_PARAMS.reused.descriptions;
 
 const words = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}$%£€']+/gu, " ").trim()} `;
 
@@ -72,7 +75,46 @@ export function validateAdCopy(copy: AdCopy, facts: CopyFacts): string[] {
   };
   check(copy.headlines, "headline", HEADLINES, HEADLINE_MAX);
   check(copy.descriptions, "description", DESCRIPTIONS, DESCRIPTION_MAX);
+  return out.length ? out : lawRefusals(copy, facts);
+}
+
+/** shared legal rules (ad-copy-rules.ts, LAW) over every line and the whole ad. */
+export function lawRefusals(copy: AdCopy, facts: CopyFacts): string[] {
+  const c: LawContext = { healthcare: facts.healthcare, points: facts.points, competitorNames: facts.competitorNames, otherClients: facts.otherClients,
+    brandNames: facts.brandNames, services: facts.services, locations: facts.locations };
+  const out: string[] = [];
+  for (const [list, kind] of [[copy.headlines, "headline"], [copy.descriptions, "description"]] as const) {
+    for (const l of list) { const r = lawLine(l, kind, c); if (r) out.push(`${kind} "${l}": ${r.why} (rule ${r.rule})`); }
+  }
+  for (const r of lawAd(copy, c, facts.pageTexts)) out.push(`${r.why} (rule ${r.rule})`);
   return out;
+}
+
+/**
+ * Healthcare reuse-only ads. OFF (HEALTHCARE_REUSE_ADS in ad-copy-rules.ts): turning it on needs the owner's
+ * policy approval and Codex. No model and no new wording: whole, unedited lines from ads Google approved and
+ * that are running in the SAME campaign to the SAME landing page. `pool` is those ads and no others.
+ */
+export function reuseOnlyCopy(pool: readonly AdCopy[], facts: CopyFacts): AdCopy | null {
+  const c: LawContext = { healthcare: true, points: facts.points, competitorNames: facts.competitorNames, otherClients: facts.otherClients,
+    brandNames: facts.brandNames, services: facts.services, locations: facts.locations };
+  if (!facts.competitorNames?.length) return null;
+  const take = (kind: "headline" | "description", [, max]: readonly [number, number]) =>
+    Array.from(new Set(pool.flatMap((a) => a[`${kind}s`]))).filter((l) => !lawLine(l, kind, c)).slice(0, max);
+  const copy = { headlines: take("headline", HEADLINES), descriptions: take("description", DESCRIPTIONS) };
+  return reuseOnlyRefusals(copy, pool, facts).length ? null : copy;
+}
+
+export function reuseOnlyRefusals(copy: AdCopy, pool: readonly AdCopy[], facts: CopyFacts): string[] {
+  if (!facts.competitorNames?.length) return ["no competitor names are recorded, so the copy cannot be checked for one"];
+  const out: string[] = [];
+  for (const [kind, [min, max]] of [["headline", HEADLINES], ["description", DESCRIPTIONS]] as const) {
+    const list = copy[`${kind}s`];
+    const have = new Set(pool.flatMap((a) => a[`${kind}s`]));
+    if (list.length < min || list.length > max) out.push(`${min} to ${max} ${kind}s are needed`);
+    for (const l of list) if (!have.has(l)) out.push(`${kind} "${l}" is not a whole line already running in this campaign to this page`);
+  }
+  return out.length ? out : lawRefusals(copy, { ...facts, healthcare: true });
 }
 
 export interface AdCopyRequest {
@@ -83,8 +125,24 @@ export interface AdCopyRequest {
   services: readonly string[];
 }
 
-/** Whatever writes copy. Its output is always put through `validateAdCopy`.
- *  A model writer would implement this; none is wired (docs/ads-operations.md). */
+/** Stored on a new-ad finding as `evidence.copy`, for the app's writer (server/ads-copy-writer.ts).
+ *  The app writes; `createRsa` checks again against live facts, so nothing here is trusted later. */
+export interface AdCopyRequests {
+  paramsVersion: number;
+  /** Every running line, for what limits an area or reads like healthcare. Never a source for AI wording. */
+  accountTexts: string[];
+  services: string[];
+  locations: string[];
+  brandNames: string[];
+  groups: {
+    adGroupResourceName: string; adGroupName: string; keywords: string[]; finalUrl: string;
+    /** This ad group's running lines. Never a source for AI wording. */
+    adTexts: string[]; pageTexts: string[]; why: "thin" | "weak" | "quality";
+  }[];
+}
+
+/** Whatever reuses copy. Its output is always put through `validateAdCopy`. A
+ *  model writes in the app instead (docs/ads-operations.md). */
 export interface AdCopyWriter { write(req: AdCopyRequest): Promise<AdCopy | null> }
 
 /** No model: the ad group's own lines plus the services its name carries. Null

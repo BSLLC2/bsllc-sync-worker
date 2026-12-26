@@ -72,8 +72,8 @@ async function newAd(): Promise<DerivedFinding> {
   const customer = fakeCustomer({ ad_group_ad: [{ ad_group: { resource_name: group }, ad_group_ad: {
     resource_name: rn("adGroupAds", "55~1"), status: 2, policy_summary: { approval_status: 4 },
     ad: { type: 15, final_urls: ["https://example.com/roof"], responsive_search_ad: {
-      headlines: ["Invented Roofing Co", "Serving Sample Town", "Same Week Visits"].map((text) => ({ text })),
-      descriptions: ["Roof care for Sample Town homes. Call today.", "Free estimates on every visit. No obligation."].map((text) => ({ text })),
+      headlines: ["Invented Roofing Co", "Serving Sample Town", "Written Roof Quotes"].map((text) => ({ text })),
+      descriptions: ["Roof care for Sample Town homes. Call today.", "Written quotes come before work starts."].map((text) => ({ text })),
     } },
   } }] }).customer;
   const thin = { findingType: "thin_ad_group", entityType: "ad_group", entityId: "55", changePayload: null, applicability: "vendor", evidence: { metrics: {}, lines: [] }, guardNote: "" } as unknown as DerivedFinding;

@@ -310,7 +310,7 @@ async function scenarios() {
   await db.query(`UPDATE clients SET services_confirmed_at = now() WHERE id = 'c-other'`);
   await insert("ads_click_scans", { platform: "google_ads", account_id: o.account, ok: true, covered_from: day(-100), covered_to: day(0) });
   for (const name of ["roof repair", "gutter cleaning"]) await insert("client_services", { client_id: "c-other", name, active: true, stance: "offers", confirmed_at: new Date() });
-  await insert("seo_page_facts", { client_id: "c-other", url: PAGE, state: "read", status_code: 200, fetched_at: new Date() });
+  await insert("seo_page_facts", { client_id: "c-other", url: PAGE, state: "read", status_code: 200, fetched_at: new Date(), title: "Roof repair and gutter cleaning", h1: "Request a quote for roof repair or gutter cleaning" });
   await approve(o, { id: "neg", op: "campaignNegatives", by: "user-1", body: [{ campaign: "S", matchType: "EXACT", keywords: ["free widgets"], reason: "test" }] });
   await approve(o, { id: "kw", op: "addKeywords", by: "user-1", body: [{ campaignId: "9", term: "emergency roof repair", source: "search_term", reason: "test" }] });
   await approve(o, { id: "ad", op: "createRsa", by: "user-1", body: [{ adGroupResourceName: o.rn("adGroups", "55"), headlines: ["Roof Repair", "Gutter Cleaning", "Request a Quote"],
@@ -419,7 +419,7 @@ async function structureAndAudiences() {
     accounts.set(id, { f: { customer: s.customer } } as any);
     await register(client, id, { seo_location: "Cincinnati, OH", services_confirmed_at: new Date() });
     for (const name of ["roof repair", "gutter cleaning"]) await insert("client_services", { client_id: client, name, active: true, stance: "offers", confirmed_at: new Date() });
-    await insert("seo_page_facts", { client_id: client, url: SPLIT_PAGE, state: "read", status_code: 200, fetched_at: new Date() });
+    await insert("seo_page_facts", { client_id: client, url: SPLIT_PAGE, state: "read", status_code: 200, fetched_at: new Date(), title: "Roof repair and gutter cleaning", h1: "Request a quote for roof repair or gutter cleaning" });
     await insert("client_targets", { client_id: client, month: today.slice(0, 7), ad_budget_cents: 10_000_000 });
     await spendRecord(client, { account: id } as Account, 40e6);
     const C = `customers/${id}/campaigns/9`;
