@@ -1,7 +1,7 @@
 // Run: npm run verify:ads-autonomy (or tsx src/verify-ads-campaign-compare.ts)
 // Campaigns are ranked on confirmed return or like conversions, never a ticket's cost against an inquiry's. Invented accounts.
 import assert from "node:assert/strict";
-import { comparableOnCost, confirmedReturn, outcomeReads, spendBasisGap } from "./ads/campaign-compare.js";
+import { ceilingMayJudge, comparableOnCost, confirmedReturn, outcomeReads, spendBasisGap } from "./ads/campaign-compare.js";
 import { planPullback, pullbackApplyRefusal, pullbackFinding, type PullbackInput } from "./ads/budget-pullback.js";
 
 let passed = 0;
@@ -75,9 +75,21 @@ t("kinds are read per campaign; a mix or a wide value gap is unlike", () => {
   assert.equal(comparableOnCost([m.get("1"), m.get("1")]), true);
   assert.equal(comparableOnCost([m.get("1"), undefined]), false);
 });
-t("more spend needs all three", () => {
+t("capacity not recorded passes inside the approved budget and blocks past it; at capacity blocks both", () => {
+  assert.equal(spendBasisGap({ confirmedReturn: 3, capacity: null, room: true }), null);
+  assert.match(spendBasisGap({ confirmedReturn: 3, capacity: null, room: true, beyondApproved: true })!, /not recorded/);
+  assert.equal(spendBasisGap({ confirmedReturn: 3, capacity: "yes", room: true, beyondApproved: true }), null);
+  for (const beyondApproved of [false, true]) assert.match(spendBasisGap({ confirmedReturn: 3, capacity: "no", room: true, beyondApproved })!, /no capacity/);
+});
+t("the ceiling does not condemn a campaign whose confirmed sales pay, nor judge unlike kinds", () => {
+  const j = { confirmedReturn: null, costPerConversionCents: 5_000, ceilingCents: 4_000 };
+  assert.equal(ceilingMayJudge(j), true);
+  assert.equal(ceilingMayJudge({ ...j, confirmedReturn: 0.5 }), true);
+  for (const x of [{ confirmedReturn: 3 }, { outcomesUnlike: true }, { kind: "mixed" }]) assert.equal(ceilingMayJudge({ ...j, ...x }), false);
+});
+t("more spend needs a return and room", () => {
   assert.equal(spendBasisGap({ confirmedReturn: 3, capacity: "yes", room: true }), null);
-  for (const x of [{ confirmedReturn: null, capacity: "yes" as const, room: true }, { confirmedReturn: 3, capacity: null, room: true },
+  for (const x of [{ confirmedReturn: null, capacity: "yes" as const, room: true },
     { confirmedReturn: 3, capacity: "yes" as const, room: false }, { confirmedReturn: 3, capacity: "yes" as const, room: null }]) assert.ok(spendBasisGap(x));
   assert.equal(confirmedReturn({ valueCents: 500_000, sales: 2, costCents: 1_000 }), null);
 });

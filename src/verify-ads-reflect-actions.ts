@@ -137,7 +137,7 @@ const TRACKING: TrackingFacts = {
 const PAID_BACK = { valueCents: 5_000_000, sales: 6, costCents: 300_000 };
 const ECON: ClientEconomics = {
   // What a raise needs: a confirmed return above cost, capacity and an approved budget with room.
-  capacity: "yes", confirmedByCampaign: { "100": PAID_BACK, "200": PAID_BACK, "300": PAID_BACK, "400": PAID_BACK, "500": PAID_BACK, "600": PAID_BACK, "700": PAID_BACK, "800": PAID_BACK, "900": PAID_BACK, "901": PAID_BACK, "902": PAID_BACK },
+  capacity: "yes", confirmedByCampaign: { "100": PAID_BACK, "200": PAID_BACK, "300": PAID_BACK, "400": PAID_BACK, "500": PAID_BACK, "600": PAID_BACK, "700": PAID_BACK, "800": PAID_BACK, "902": PAID_BACK },
   customerValueCents: null, customerValueFromClient: false, closeRatePct: null,
   cplCeilingCents: 4_600, cplCeilingMonth: "2026-10",
   // Recorded for the month: about what the account's three budgets add up to.
@@ -516,7 +516,7 @@ section("6. budget_limited on an account spending the budget the client approved
     && atApprovedBudget(95_000, 100_000) === true && atApprovedBudget(94_999, 100_000) === false
     && APPROVED_BUDGET_REACHED_SHARE === 0.95);
 
-  const overTarget = evaluateAudit(och({ campaigns: [TCS, BRANDED, { ...BRAND_AWARENESS, costMicros: cost(14, 7_000) }] }));
+  const overTarget = evaluateAudit(och({ campaigns: [TCS, BRANDED, { ...BRAND_AWARENESS, costMicros: cost(14, 7_000) }], economics: { ...ECON, confirmedByCampaign: null } }));
   const ot = find(overTarget.findings, "budget_limited", "Brand Awareness")[0];
   ok("a campaign over its cost target is NOT routed: that row waits on the cost row, as it always did",
     ot?.evidence.metrics.atApprovedBudget === undefined && ot?.changePayload === null);

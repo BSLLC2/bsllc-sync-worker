@@ -4,7 +4,8 @@
  * A cost per platform conversion compares two campaigns only where they bring the same kind of thing. A $10 class ticket is not
  * "better" than a $43 private-event inquiry. So: rank by return on CONFIRMED value (won CRM sales traced to the campaign's own
  * clicks) where it is read; otherwise rank on cost only where the conversions are alike; otherwise do not rank at all.
- * More spend needs a confirmed return above cost, capacity and room in the approved budget. Lost impressions alone are not one.
+ * More spend needs a confirmed return above cost and room in the approved budget. A recorded "at capacity" blocks it. Capacity not
+ * recorded blocks only spend past the approved budget, or asking for more of it. Lost impressions alone are never a reason.
  */
 import type pg from "pg";
 
@@ -52,11 +53,22 @@ export function comparableOnCost(reads: readonly (OutcomeRead | null | undefined
 export const confirmedReturn = (r: ConfirmedRead | null | undefined): number | null =>
   r && r.sales >= MIN_CONFIRMED_SALES && r.valueCents > 0 && r.costCents > 0 ? r.valueCents / r.costCents : null;
 
-/** Why more spend may not be recommended, or null. `room` is null where no approved budget is recorded. */
-export function spendBasisGap(x: { confirmedReturn: number | null; capacity: Capacity | undefined; room: boolean | null }): string | null {
+export const CAPACITY_NOT_RECORDED = "Capacity to take on more work is not recorded.";
+
+/** May a campaign be judged against the cost-per-lead ceiling? Never where kinds are unlike, and a ceiling never condemns a campaign whose confirmed sales pay for it. */
+export function ceilingMayJudge(x: { outcomesUnlike?: boolean; kind?: string; confirmedReturn: number | null; costPerConversionCents: number | null; ceilingCents: number | null }): boolean {
+  if (x.outcomesUnlike || x.kind === "mixed") return false;
+  return !(x.confirmedReturn != null && x.confirmedReturn > 1 && x.costPerConversionCents != null && x.ceilingCents != null && x.costPerConversionCents > x.ceilingCents);
+}
+
+/**
+ * Why more spend may not be recommended, or null. `room` is null where no approved budget is recorded. `beyondApproved` is spend past
+ * the approved budget, or a request to raise it.
+ */
+export function spendBasisGap(x: { confirmedReturn: number | null; capacity: Capacity | undefined; room: boolean | null; beyondApproved?: boolean }): string | null {
   const gaps = [
     x.confirmedReturn == null ? "no confirmed return is recorded for it" : x.confirmedReturn <= 1 ? "its confirmed sales do not exceed what it costs" : null,
-    x.capacity === "no" ? "there is no capacity to take on more work" : x.capacity !== "yes" ? "capacity to take on more work is not recorded" : null,
+    x.capacity === "no" ? "there is no capacity to take on more work" : x.capacity !== "yes" && x.beyondApproved ? "capacity to take on more work is not recorded" : null,
     x.room === null ? "no approved ad budget is recorded" : !x.room ? "there is no room in the approved budget" : null,
   ].filter(Boolean) as string[];
   return gaps.length ? gaps.join(", ") : null;
