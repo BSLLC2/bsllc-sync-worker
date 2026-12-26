@@ -84,13 +84,29 @@ export function launchClientRefusal(facts: OpsFacts): void {
   if (facts.healthcare !== false) refuse("this client is healthcare, or that is not recorded.");
 }
 
+/** Answers that mean "ask again later": the site host sends 202 to a quick run of automated reads. */
+const LATER = new Set([202, 429, 503]);
+export const PAGE_RETRY = { tries: 4, waitMs: 12_000 };
+const pagesRead = new WeakMap<OpCtx, Map<string, Promise<string>>>();
+/** Each page is read once per run, however many ads and links point at it. */
+function readPage(ctx: OpCtx, url: string): Promise<string> {
+  const seen = pagesRead.get(ctx) ?? new Map<string, Promise<string>>();
+  pagesRead.set(ctx, seen);
+  if (!seen.has(url)) seen.set(url, fetchPage(ctx, url));
+  return seen.get(url)!;
+}
+
 /** What the page says, or a refusal where it does not answer 200 at this address. */
-async function readPage(ctx: OpCtx, url: string): Promise<string> {
+async function fetchPage(ctx: OpCtx, url: string): Promise<string> {
   if (!/^https:\/\/[^\s]+$/.test(url)) refuse(`"${url}" is not an https address.`);
   if (ctx.brokenUrls?.some((b) => url.startsWith(b))) refuse(`${url} is on the broken-URL list.`);
   let res: any;
   try {
-    res = await (ctx.fetch ?? fetch)(url, { redirect: "manual", signal: AbortSignal.timeout(20_000) });
+    for (let n = 1; ; n++) {
+      res = await (ctx.fetch ?? fetch)(url, { redirect: "manual", signal: AbortSignal.timeout(20_000) });
+      if (!LATER.has(res.status) || n >= PAGE_RETRY.tries) break;
+      await new Promise((r) => setTimeout(r, PAGE_RETRY.waitMs));
+    }
   } catch {
     return refuse(`${url} could not be read.`);
   }
