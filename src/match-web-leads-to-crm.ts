@@ -4,7 +4,7 @@ import pg from "pg";
 import { loadD365Config, getToken, classify, FTS, BILLABLE_CLOSED_WON_SINCE, type D365Config } from "./d365.js";
 import {
   type AttributionRow, type Bucket, type Stage, loadWebInquiryIndex, matchWebInquiry, looksLikeSample, hubspotBucket, isAttributed,
-  fetchHubspotDealsWithContacts, hsFetchAll, HS_CONTACT_PROPS, hubspotDealStage, hubspotDealSource, resolveHubspotToken,
+  fetchHubspotDealsWithContacts, hsFetchAll, HS_CONTACT_PROPS, hubspotDealStage, hubspotDealSource, resolveHubspotToken, hsContactPropertiesLabelled,
   ensureLeadAttributionsTable, writeAttributions, ymd,
 } from "./attribution.js";
 import { INQUIRY_RULES, CONVERSION_PROPS, addCrmInquiries, assertCompleteRead, inquiryReadKey, inquiryLines, isCrmOnlyInquiry, type InquiryRule } from "./crm-inquiries.js";
@@ -169,7 +169,11 @@ async function hubspotRows(token: string, client: ClientRow, idx: Awaited<Return
   const { deals, contactsById } = await fetchHubspotDealsWithContacts(token);
   // Inquiries from the CRM itself: only a client with a written rule, and never a healthcare client (a null flag is not a "no").
   const rule: InquiryRule | null = client.healthcare === false ? INQUIRY_RULES[client.id] ?? null : null;
-  const contacts = await hsFetchAll(token, "contacts", rule ? [...HS_CONTACT_PROPS, ...CONVERSION_PROPS] : HS_CONTACT_PROPS);
+  // A failed or ambiguous property read leaves every inquiry "not known", never unqualified.
+  const asked = rule?.qualifyingQuestion ? await hsContactPropertiesLabelled(token, rule.qualifyingQuestion).catch(() => null) : null;
+  const qualProp = asked?.length === 1 ? asked[0]! : null;
+  if (rule?.qualifyingQuestion && !qualProp) console.log(`  qualifying question: ${asked ? `${asked.length} contact properties carry it` : "could not be read"}; inquiries are stored as not known`);
+  const contacts = await hsFetchAll(token, "contacts", rule ? [...HS_CONTACT_PROPS, ...CONVERSION_PROPS, ...(qualProp ? [qualProp] : [])] : HS_CONTACT_PROPS);
   console.log(`  HubSpot: ${deals.length} deal(s), ${contacts.length} contact(s)`);
   const rows: AttributionRow[] = [];
   const slug = slugify(client.name);
@@ -215,7 +219,7 @@ async function hubspotRows(token: string, client: ClientRow, idx: Awaited<Return
   }
   if (!rule) return rows;
   assertCompleteRead(contacts, deals);
-  const found = addCrmInquiries(rows, contacts, deals, rule, { id: client.id, slug }, since);
+  const found = addCrmInquiries(rows, contacts, deals, rule, { id: client.id, slug }, since, qualProp);
   console.log(inquiryLines(found.counts, rule));
   return found.rows;
 }

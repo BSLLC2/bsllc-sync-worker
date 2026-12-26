@@ -76,6 +76,13 @@ const merged = addCrmInquiries([webRow], contacts, [], rule, { id: TABLESPOON, s
 ok("a web-matched contact keeps one row, with the inquiry on it", merged.length === 1 && merged[0]!.webInquiryId === "w1" && merged[0]!.inquiryKind === "inquiry" && !isCrmOnlyInquiry(merged[0]!));
 ok("the run log carries form names and counts, no person", !/@example|Pat/.test(inquiryLines(counts, rule)) && inquiryLines(counts, rule).includes("Private Events Inquiry"));
 
+const asked = [ct("800", { email: "a@example.com", budget_q: "Yes, that works", ...conv(FORM, "2026-09-02") }),
+  ct("801", { email: "b@example.com", budget_q: "Not sure", ...conv(FORM, "2026-09-02") }), ct("802", { email: "c@example.com", ...conv(FORM, "2026-09-02") })];
+const q = (prop: string | null) => addCrmInquiries([], asked, [], rule, { id: TABLESPOON, slug: "tablespoon" }, "2026-08-01", prop).rows.map((r) => r.qualified);
+ok("the qualifying answer is yes, not yes, or not known", JSON.stringify(q("budget_q")) === "[true,false,null]", JSON.stringify(q("budget_q")));
+ok("with the question not found nobody is called unqualified", q(null).every((v) => v === null));
+ok("the rule finds the question by its amount", rule.qualifyingQuestion!.test("Does $975 work for your group?") && !rule.qualifyingQuestion!.test("Group size"));
+
 console.log("\n2b. Ambiguity, partial reads and order");
 const share = [
   ct("100", { email: "a@kv.invalid", phone: "513-555-0100", ...conv(FORM, "2026-09-02") }),

@@ -27,6 +27,8 @@ export interface InquiryRule {
   inquiry: readonly RegExp[];
   /** Forms that are never an inquiry. Checked first. */
   notInquiry: readonly RegExp[];
+  /** The label of the form question that qualifies an inquiry. Read only where exactly one contact property carries it. */
+  qualifyingQuestion?: RegExp;
 }
 
 export const INQUIRY_RULES: Readonly<Record<string, InquiryRule>> = {
@@ -41,6 +43,8 @@ export const INQUIRY_RULES: Readonly<Record<string, InquiryRule>> = {
       /^meetings link\b/i,
     ],
     // A class or ticket form is excluded unless it says "private": a private cooking class is a private event.
+    // The strongest predictor of a booking on record: "does $975 work for the group".
+    qualifyingQuestion: /\$\s?975/,
     notInquiry: [/newsletter|subscri|sign[\s-]*up|waiver|gift\s*card/i, /^(?!.*private).*(ticket|class(es)?\b)/i],
   },
 };
@@ -109,7 +113,7 @@ export interface InquiryCounts { inquiries: number; unknown: number; duplicates:
  */
 export function addCrmInquiries(
   rows: readonly AttributionRow[], contactList: readonly HSObj[], dealList: readonly HSObj[], rule: InquiryRule,
-  client: { id: string; slug: string }, since: string,
+  client: { id: string; slug: string }, since: string, qualifyingProperty: string | null = null,
 ): { rows: AttributionRow[]; counts: InquiryCounts } {
   const counts: InquiryCounts = { inquiries: 0, unknown: 0, duplicates: 0, internal: 0, unlinkedAmbiguous: 0, events: new Map() };
   const contacts = byId(contactList, (c) => c.id);
@@ -159,7 +163,9 @@ export function addCrmInquiries(
   const leadAt = new Map(out.map((r, i) => [r.recordType === "lead" ? r.recordId : "", i] as const));
   for (const { ct, c } of chosen.sort((a, b) => a.ct.id.localeCompare(b.ct.id))) {
     const p = ct.properties;
-    const extra = { contactId: ct.id, inquiryKind: c.kind, inquiryOn: c.on };
+    const answer = qualifyingProperty ? p[qualifyingProperty]?.trim() : "";
+    // Only yes or not-yes is kept, never the answer's words.
+    const extra = { contactId: ct.id, inquiryKind: c.kind, inquiryOn: c.on, qualified: answer ? /^(yes|true)\b/i.test(answer) : null };
     const source = p.hs_analytics_source?.trim() || null;
     const gclid = p.hs_google_click_id?.trim() || null;
     const at = leadAt.get(ct.id);

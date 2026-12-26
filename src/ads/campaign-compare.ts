@@ -7,6 +7,7 @@
  * More spend needs a confirmed return above cost, capacity and room in the approved budget. Lost impressions alone are not one.
  */
 import type pg from "pg";
+import { INQUIRY_RULES, inquiryReadKey } from "../crm-inquiries.js";
 
 /** "lead", "sale", "mixed", or the platform's own category where it is neither. */
 export interface OutcomeRead { kind: string; valuePerConversion: number | null }
@@ -18,8 +19,8 @@ export const MIN_CONFIRMED_SALES = 3;
 export const CONFIRMED_WINDOW_DAYS = 90;
 /** Ours: platform values per conversion further apart than this are unlike things. */
 export const UNLIKE_VALUE_RATIO = 2;
-/** Clients whose recorded outcomes are known to be unlike (docs/client-knowledge/tablespoon.md: class tickets and private events). */
-export const UNLIKE_OUTCOME_CLIENTS: ReadonlySet<string> = new Set(["01c61562-a890-492c-88db-d658dce4d466"]);
+/** A client with a written inquiry rule sells unlike things: its inquiries are not its ticket sales. */
+export const UNLIKE_OUTCOME_CLIENTS: ReadonlySet<string> = new Set(Object.keys(INQUIRY_RULES));
 
 const LEAD = new Set(["SUBMIT_LEAD_FORM", "PHONE_CALL_LEAD", "LEAD", "CONTACT", "IMPORTED_LEAD", "QUALIFIED_LEAD", "CONVERTED_LEAD", "REQUEST_QUOTE", "BOOK_APPOINTMENT", "SIGNUP"]);
 const SALE = new Set(["PURCHASE", "STORE_SALE", "SUBSCRIBE_PAID"]);
@@ -94,10 +95,21 @@ export async function readConfirmedByCampaign(c: pg.Client, clientId: string, to
       `SELECT count(*) > 0 AND bool_and(ok AND covered_from <= $2) AS ok FROM ads_daily_scans WHERE client_id = $1 AND platform = 'google_ads'`,
       [clientId, from])).rows[0];
     if (!covered?.ok) return null;
+    // A client with an inquiry rule is joined only through the CRM's own contact: the linked inquiry's click id.
+    const viaInquiry = UNLIKE_OUTCOME_CLIENTS.has(clientId);
+    if (viaInquiry) {
+      const mark = (await c.query(`SELECT value FROM app_settings WHERE key = $1`, [inquiryReadKey(clientId)])).rows[0];
+      if (!mark?.value || JSON.parse(mark.value).ok !== true) return null;
+    }
+    const link = viaInquiry
+      ? `JOIN lead_attributions i ON i.client_id = la.client_id AND i.crm = la.crm AND i.record_type = 'lead' AND i.contact_id = la.contact_id
+           AND i.inquiry_kind = 'inquiry' AND NOT i.is_sample AND i.inquiry_on <= la.record_created_on AND i.inquiry_on <= la.won_on`
+      : "";
     const sales = (await c.query(
       `SELECT m.campaign_id, count(*)::int AS sales, sum(la.value_cents)::bigint AS cents
          FROM lead_attributions la
-         JOIN ads_click_map m ON m.client_id = la.client_id AND m.platform = 'google_ads' AND m.gclid = btrim(la.gclid)
+         ${link}
+         JOIN ads_click_map m ON m.client_id = la.client_id AND m.platform = 'google_ads' AND m.gclid = btrim(${viaInquiry ? "i" : "la"}.gclid)
         WHERE la.client_id = $1 AND la.record_type = 'deal' AND la.stage = 'won' AND NOT la.is_sample AND NOT la.sample_suspect
           AND la.value_cents > 0 AND m.click_date >= $2
         GROUP BY m.campaign_id`, [clientId, from])).rows;
