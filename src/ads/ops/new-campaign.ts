@@ -107,8 +107,11 @@ export async function resolvePlace(ctx: OpCtx, place: string | { id: string }): 
     ctx.say(`     location id ${place.id}`);
     return `geoTargetConstants/${place.id}`;
   }
-  const res: any = await ctx.customer.geoTargetConstants.suggestGeoTargetConstants({ locale: "en", location_names: { names: [place] } });
-  const found = (res?.geo_target_constant_suggestions ?? []).map((s: any) => s.geo_target_constant)
+  // Asked as a query: the suggest call signs in another way and fails on the workflow machine (2026-12-26).
+  const rows: any[] = (await ctx.customer.query(`
+    SELECT geo_target_constant.resource_name, geo_target_constant.canonical_name, geo_target_constant.target_type, geo_target_constant.status
+      FROM geo_target_constant WHERE geo_target_constant.name = ${gaqlString(place.split(",")[0]!.trim())}`)) ?? [];
+  const found = rows.map((r: any) => r.geo_target_constant)
     .filter((g: any) => g && (!g.status || enumName(enums.GeoTargetConstantStatus as any, g.status) === "ENABLED"));
   const want = squash(place);
   const hits = found.filter((g: any) => [want, `${want},united states`].includes(squash(String(g.canonical_name))));

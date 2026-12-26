@@ -30,13 +30,14 @@ function world(campaigns: any[] = []) {
   const customer: any = {
     query: async (q: string) => {
       if (/FROM change_event/.test(q)) return w.events;
+      const place = /geo_target_constant\.name = '([^']*)'/.exec(q)?.[1];
+      if (place !== undefined) return w.places.filter((g) => String(g.canonical_name).split(",")[0] === place).map((g) => ({ geo_target_constant: g }));
       const name = /campaign\.name = '([^']*)'/.exec(q)?.[1];
       const resource = /campaign\.resource_name = '([^']*)'/.exec(q)?.[1];
       if (name !== undefined) return live().filter((c) => c.name === name).map(row);
       if (resource !== undefined) return w.campaigns.filter((c) => c.resource_name === resource).map(row);
       return live().map(row);
     },
-    geoTargetConstants: { suggestGeoTargetConstants: async () => ({ geo_target_constant_suggestions: w.places.map((g) => ({ geo_target_constant: g })) }) },
     mutateResources: async (ops: any[], o?: { validate_only?: boolean }) => {
       if (o?.validate_only) { w.validated++; return {}; }
       if (w.timeout === "before") throw new Error("DEADLINE_EXCEEDED");
@@ -118,8 +119,8 @@ async function main() {
   await refused("over the approved month", /above the/, { dailyBudgetUsd: 100 });
   await refused("no approved budget on record", /no approved monthly budget/, {}, { approvedMonthlyCents: null });
   await refused("a client on hold", /status is paused/, {}, { clientStatus: "paused" });
-  await refused("a churned client", /status is churned/, {}, { clientStatus: "churned" });
-  await refused("a client with no status recorded", /status is not recorded/, {}, { clientStatus: null });
+  await refused("a churned client", /has churned/, {}, { clientStatus: "churned" });
+  await refused("a client with no status recorded", /status could not be read/, {}, { clientStatus: null });
   await refused("healthcare", /healthcare/, {}, { healthcare: true });
   await refused("no change authority", /authority/, {}, { launch: { ...known().launch!, writeAuthority: "advice" } });
   await refused("without the change-set command's records", /run by hand/, {}, { launch: undefined });
