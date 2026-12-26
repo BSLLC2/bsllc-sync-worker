@@ -12,6 +12,11 @@ import { readPullbackInput } from "./ads/budget-pullback-run.js";
 import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
+import { limitedWrite } from "./ads/ops/limits-apply.js";
+import { unrecordedApply } from "./ads/ops/change-limits.js";
+import { observe, resultUnknown, type Target } from "./ads/ops/settle.js";
+import { settleUnclear, startDetail } from "./ads/ops/settle-run.js";
+import { autoRequestRefusal, fileAutoUndos, monitorExperiments } from "./ads/ops/undo-run.js";
 import { isAutomationApproval } from "./ads/autonomy/recheck.js";
 import { gatherOpsFacts } from "./ads/ops/facts.js";
 import { OPEN_ROLLBACKS_SQL, settleRollback, UNDO_NEEDS_PERSON } from "./ads/ops/rollback-settle.js";
@@ -100,10 +105,11 @@ async function budgetConsentRefusal(c: pg.Client, r: Pending, google: GoogleAdsA
   return budgetConsentVerdict(after, approved, await budgetRaiseConsentFor(c, r.client_id));
 }
 
-async function main() {
-  const dryRun = process.argv.slice(2).includes("--dry-run");
+/** `api` is handed in only by the end-to-end check, which gives it a fake platform. */
+export async function main(argv: string[] = process.argv.slice(2), api?: GoogleAdsApi) {
+  const dryRun = argv.includes("--dry-run");
   const cfg = loadConfig();
-  const api = new GoogleAdsApi({ client_id: cfg.clientId, client_secret: cfg.clientSecret, developer_token: cfg.developerToken });
+  api ??= new GoogleAdsApi({ client_id: cfg.clientId, client_secret: cfg.clientSecret, developer_token: cfg.developerToken });
   const google = new GoogleAdsAdapter(api, cfg);
   const meta = new MetaAdapter(loadMetaConfig());
   const adapterFor = (platform: string) => (platform === "meta" ? meta : google);
@@ -112,6 +118,20 @@ async function main() {
   await c.connect();
   try {
     console.log(dryRun ? "DRY RUN — validating only, nothing will be applied.\n" : "Applying human-approved ads changes.\n");
+
+    // ── 0. Undos the system asks for itself. Each needs its own grant, which nobody has by default; both file a
+    // request on the same path a person's undo takes, just below.
+    if (!dryRun) {
+      const customerFor = (id: string) => google.handle(id);
+      await fileAutoUndos(c, { customerFor, actor: ACTOR, now: new Date(), log: (l) => console.log(l) }).catch((e) => console.log(`automatic undo: could not read: ${e.message}`));
+      await monitorExperiments(c, { customerFor, actor: ACTOR, now: new Date(), log: (l) => console.log(l) }).catch((e) => console.log(`bidding tests: could not read: ${e.message}`));
+    }
+
+    // Before anything is sent: what became of writes whose result is not known.
+    if (!dryRun) {
+      await settleUnclear(c, { customerFor: (id) => google.handle(id), actor: ACTOR, now: new Date(), log: (l) => console.log(l) })
+        .catch((e) => console.log(`unclear writes: could not read: ${e.message}`));
+    }
 
     // ── 1. Rollbacks first ──────────────────────────────────────────────────
     // A person asking to undo something is more urgent than a person asking to
@@ -124,6 +144,8 @@ async function main() {
       (adapter as GoogleAdsAdapter | MetaAdapter).bindAccount(accountId);
       console.log(`↩ rollback: ${r.title}`);
       if (dryRun) { console.log(`   (dry run — skipped)`); continue; }
+      const held = await autoRequestRefusal(c, r.id, r.client_id).catch(() => "could not read whether the automatic undo is still allowed");
+      if (held) { console.log(`   ⛔ ${held}`); continue; }
       const out = await adapter.rollback(JSON.parse(r.rollback_json ?? "[]"));
       const settled = await settleRollback(c, r.id, ACTOR, out);
       if (settled === "failed") console.log(`   ✖ failed: ${out.message.slice(0, 300)}`);
@@ -174,6 +196,13 @@ async function main() {
     }
 
     async function applyOne(r: Pending) {
+      // Sent by an earlier run and not yet settled from the account: never sent again meanwhile.
+      if (!dryRun && await unrecordedApply(c, r.id)) {
+        tally.blocked++;
+        console.log(`\n⏳ ${r.title}: an earlier send is not settled yet — skipped`);
+        return;
+      }
+
       // ── 000. Batch guards: contradiction, stacked budget, rank-limited.
       const g = guards.refused.get(r.id);
       if (g) {
@@ -300,9 +329,34 @@ async function main() {
         return;
       }
 
+      // R207: budgets, bids and targets are also held to the limits that count across runs, under the
+      // client's lock, so the write and its record (steps 3 to 5) happen before anyone else reads them.
+      const limited = await limitedWrite(c, {
+        clientId: r.client_id, payload, approvedBy: r.approved_by, evidenceJson: r.evidence_json, platform: r.platform,
+        customer: () => google.handle(accountId), now: new Date(),
+      }, async (moves) => {
+      // Written first: if the record after the platform write fails, this is what stops a second send.
+      // With what the account holds now, so an unclear result can be settled by reading it again.
+      let prior: Target[] | null = null;
+      try {
+        prior = r.platform === "google_ads" ? await observe(await google.handle(accountId), payload.op, payload.body) : null;
+      } catch (e) {
+        tally.failed++;
+        await logEvent(c, r.id, "apply_failed", ACTOR, `Could not read the account before writing, so nothing was sent: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`, null);
+        return;
+      }
+      await logEvent(c, r.id, "apply_started", ACTOR, "Sending this change to the platform.",
+        startDetail(moves, payload, prior, { ...before, windows: baselineWindows }, anchorAt));
       const out = r.platform === "google_ads"
         ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns, facts)
         : await adapter.apply(payload.op, payload.body);
+
+      if ((!out.ok || !out.priorValues) && resultUnknown(out.message)) {
+        tally.failed++;
+        console.log(`   ? result unknown, a later run reads the account: ${out.message.slice(0, 300)}`);
+        await logEvent(c, r.id, "apply_unclear", ACTOR, `The platform did not say whether this happened: ${out.message.slice(0, 300)}`, null);
+        return;
+      }
 
       if (!out.ok || !out.priorValues) {
         tally.failed++;
@@ -329,6 +383,13 @@ async function main() {
       tally.applied++;
       console.log(`   ✅ APPLIED — reversible, after-checks scheduled`);
       for (const line of out.rollbackPlan) console.log(`      reverse: ${line}`);
+      });
+      if (limited) {
+        tally.blocked++;
+        console.log(`   ⛔ ${limited}`);
+        await logEvent(c, r.id, "apply_failed", ACTOR, limited, null);
+        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+      }
     }
     emitJobSummary(formatJobSummary(
       { approved: tally.approved, applied: tally.applied, failed: tally.failed, blocked: tally.blocked, rollbacks: tally.rollbacks },
@@ -343,8 +404,10 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  const msg = e?.errors?.map((x: any) => x.message).join("; ") || (e instanceof Error ? e.message : String(e));
-  console.error(msg);
-  process.exit(1);
-});
+if (process.argv[1] && /ads-apply-approved\.(ts|js)$/.test(process.argv[1])) {
+  main().catch((e) => {
+    const msg = e?.errors?.map((x: any) => x.message).join("; ") || (e instanceof Error ? e.message : String(e));
+    console.error(msg);
+    process.exit(1);
+  });
+}

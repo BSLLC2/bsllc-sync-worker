@@ -16,6 +16,9 @@ import { applyPhraseNegatives, type PhraseNegativeItem } from "./ads/ops/phrase-
 import { applyCreateRsa, undoCreateRsa, type RsaItem } from "./ads/ops/create-rsa.js";
 import { applyBidTargets, undoBidTarget, type BidTargetItem } from "./ads/ops/bid-targets.js";
 import type { OpCtx, OpResult, OpsFacts } from "./ads/ops/common.js";
+import { applyBidExperiment, undoBidExperiment, type Experiment } from "./ads/ops/bid-experiment.js";
+import { applySplitAdGroup, undoSplitAdGroup, type SplitItem } from "./ads/ops/structure.js";
+import { applyAudiences, undoAudiences, type AudienceItem } from "./ads/ops/audiences.js";
 
 /**
  * Applies a reviewed change set to one Google Ads account.
@@ -88,6 +91,9 @@ export interface ChangeSet {
   createRsa?: RsaItem[];
   phraseNegatives?: PhraseNegativeItem[];
   addKeywords?: AddKeywordItem[];
+  bidExperiment?: Experiment[];
+  splitAdGroup?: SplitItem[];
+  audiences?: AudienceItem[];
   /**
    * Tell Smart Bidding to ignore conversion data over a stated date range.
    *
@@ -136,7 +142,11 @@ export type PriorValue =
   | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" }
   | { kind: "keywords_added"; resourceNames: string[]; terms: string[] }
   | { kind: "ads_created"; resourceNames: string[]; created: { headlines: string[]; descriptions: string[]; finalUrl: string }[] }
-  | { kind: "bid_target"; campaign: string; resourceName: string; holder: string; leaf: string; prior: number; next: number; permissionUsed: boolean };
+  | { kind: "bid_target"; campaign: string; resourceName: string; holder: string; leaf: string; prior: number; next: number; permissionUsed: boolean }
+  | { kind: "bid_experiment"; campaign: string; resourceName: string; experiment: Experiment }
+  | { kind: "ad_group_created"; resourceName: string; campaignId: string; name: string; oldAdGroup: string; oldCriteria: string[] }
+  | { kind: "audiences_observed"; campaign: string; resourceNames: string[]; priorRestrictions: unknown[] }
+  | { kind: "audience_bid"; campaign: string; resourceName: string; prior: number | null; next: number };
 
 /** The operations in src/ads/ops/. Each needs the client's records (`facts`) and
  *  refuses without them, so the hand-run CLI cannot use them. */
@@ -147,6 +157,10 @@ const ADDED_OPS: [keyof ChangeSet, (ctx: OpCtx, body: unknown) => Promise<OpResu
   ["createRsa", applyCreateRsa],
   ["phraseNegatives", applyPhraseNegatives],
   ["addKeywords", applyAddKeywords],
+  // Wrapped so the send switch always takes its default here.
+  ["bidExperiment", (ctx, body) => applyBidExperiment(ctx, body)],
+  ["splitAdGroup", applySplitAdGroup],
+  ["audiences", applyAudiences],
 ];
 
 export interface ApplyOutcome {
@@ -750,6 +764,16 @@ export async function rollbackChangeSet(
         break;
       case "bid_target":
         undone(await undoBidTarget(ctx, pv), `target on "${pv.campaign}"`);
+        break;
+      case "bid_experiment":
+        undone(await undoBidExperiment(ctx, pv), "ended the bidding test");
+        break;
+      case "ad_group_created":
+        undone(await undoSplitAdGroup(ctx, pv), `removed the new ad group "${pv.name}"`);
+        break;
+      case "audiences_observed":
+      case "audience_bid":
+        undone(await undoAudiences(ctx, pv), "put the audience settings back");
         break;
       case "asset_detached": {
         say(`  ⚠ asset "${pv.label}" (${pv.assetId}) was detached at ${pv.level} level — re-linking needs the original field type, so this one is manual.`);

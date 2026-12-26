@@ -11,6 +11,9 @@ import type { ConfirmedService } from "../service-relevance.js";
 import type { Lead } from "./exact-negatives-read.js";
 import type { AppliedRecord, PersonSet } from "./applied-record.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
+import type { ResearchKeyword } from "../keyword-gap.js";
+import type { Loss, Test } from "./change-limits.js";
+import type { SplitItem } from "./structure.js";
 
 /** A keyword the automation itself added, from the applied record. */
 export interface OwnKeyword {
@@ -49,6 +52,20 @@ export interface OpsFacts {
   ownKeywords?: readonly OwnKeyword[] | null;
   /** The client's recorded search location. */
   serviceArea?: string | null;
+  /** The places the account's ads target, read just before judging a keyword. */
+  places?: readonly string[] | null;
+  /** Stored keyword research no older than 30 days. */
+  research?: readonly ResearchKeyword[] | null;
+  /** The month projects at or past the approved budget. Null = cannot say. */
+  overPace?: boolean | null;
+  /** What any enabled automation actor is permitted to do. Null = unread. */
+  grants?: readonly string[] | null;
+  openTests?: readonly Test[] | null;
+  losses?: readonly Loss[] | null;
+  approvedMonthlyCents?: number | null;
+  /** Applied ad group splits and watched audience lists, from the record. Null = unread. */
+  splits?: readonly { newAdGroup: string; item: SplitItem; appliedAt: string }[] | null;
+  observed?: readonly { campaignResourceName: string; resourceNames: readonly string[]; appliedAt: string }[] | null;
   /** True where no person pressed Approve. */
   automation: boolean;
   now: Date;
