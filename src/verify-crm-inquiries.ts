@@ -5,7 +5,7 @@
  *   npm run verify-crm-inquiries
  */
 import { INQUIRY_RULES, addCrmInquiries, assertCompleteRead, classifyContact, isCrmOnlyInquiry, inquiryLines } from "./crm-inquiries.js";
-import { loadKnownClickIds } from "./ads/click-map.js";
+import { loadKnownClickIds, crmBackfillOwed, markCrmBackfill } from "./ads/click-map.js";
 import { runClient, type RunDeps } from "./ads/offline-upload-run.js";
 import { parseAllowList } from "./ads/offline-upload.js";
 import type { AttributionRow, HSObj } from "./attribution.js";
@@ -144,6 +144,20 @@ const partial = await runClient("tablespoon", { action: "Booking (offline)", sou
 ok("after a failed or partial CRM read nothing is sent", partial.status === "stopped" && sent === 0);
 const wrong = await runClient("tablespoon", { action: "Closed deal (offline)", source: "crm_deals" }, "dry", deps);
 ok("BS LLC's own deals are refused under a client's name", wrong.status === "stopped" && sent === 0);
+
+console.log("\n6. Older days are read again once, when the CRM's click ids first arrive");
+const settings = new Set<string>();
+const db = (ids: number) => ({ query: async (sql: string, params: any[] = []) => {
+  if (sql.includes("to_regclass")) return { rows: [{ ok: true }] };
+  if (sql.includes("FROM lead_attributions")) return { rows: Array(ids).fill({}) };
+  if (sql.startsWith("INSERT INTO app_settings")) { settings.add(params[0]); return { rows: [] }; }
+  return { rows: settings.has(params[0]) ? [{}] : [] };
+} }) as any;
+ok("nothing is owed with no CRM click id", !(await crmBackfillOwed(db(0), TABLESPOON, "1")));
+await markCrmBackfill(db(0), TABLESPOON, "1");
+ok("the full window is owed when ids arrive, even after an empty read", await crmBackfillOwed(db(1), TABLESPOON, "1"));
+await markCrmBackfill(db(1), TABLESPOON, "1");
+ok("…once only", !(await crmBackfillOwed(db(1), TABLESPOON, "1")));
 
 console.log(failures ? `\n${failures} failure(s)` : "\nAll CRM inquiry checks passed.");
 process.exit(failures ? 1 : 0);

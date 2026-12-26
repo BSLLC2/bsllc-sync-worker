@@ -137,6 +137,23 @@ export async function loadKnownClickIds(c: pg.Client, clientSlug: string, today:
   return out;
 }
 
+const backfillKey = (accountId: string) => `click_map_crm_backfill:${accountId}`;
+async function hasCrmClickIds(c: pg.Client, clientId: string): Promise<boolean> {
+  const t = await c.query<{ ok: boolean }>(`SELECT to_regclass('lead_attributions') IS NOT NULL AS ok`);
+  if (!t.rows[0]?.ok) return false;
+  return (await c.query(`SELECT 1 FROM lead_attributions WHERE client_id = $1 AND btrim(coalesce(gclid, '')) <> '' AND NOT is_sample LIMIT 1`, [clientId])).rows.length > 0;
+}
+/** True once per account: the CRM holds click ids and the full window has not been read since it did. */
+export async function crmBackfillOwed(c: pg.Client, clientId: string, accountId: string): Promise<boolean> {
+  if (!(await hasCrmClickIds(c, clientId))) return false;
+  return (await c.query(`SELECT 1 FROM app_settings WHERE key = $1`, [backfillKey(accountId)])).rows.length === 0;
+}
+/** After a stored read: nothing more is owed if the CRM ids were already known to it. */
+export async function markCrmBackfill(c: pg.Client, clientId: string, accountId: string): Promise<void> {
+  if (!(await hasCrmClickIds(c, clientId))) return;
+  await c.query(`INSERT INTO app_settings (key, value) VALUES ($1, now()::text) ON CONFLICT (key) DO NOTHING`, [backfillKey(accountId)]);
+}
+
 export async function loadClickCoverage(c: pg.Client, accountId: string): Promise<{ coveredFrom: string; coveredTo: string } | null> {
   const { rows } = await c.query<{ covered_from: string; covered_to: string }>(
     `SELECT covered_from, covered_to FROM ads_click_scans WHERE platform = $1 AND account_id = $2`, [PLATFORM, accountId]);
