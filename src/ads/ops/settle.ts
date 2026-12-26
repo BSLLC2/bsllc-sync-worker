@@ -130,6 +130,39 @@ export async function observe(customer: any, op: string, body: unknown): Promise
       const name = `Bidding test ${String(b.campaignResourceName).split("/").pop()} ${b.startDate}`;
       const rows = await customer.query(`SELECT experiment.resource_name FROM experiment WHERE experiment.name = ${gaqlString(name)} AND experiment.status != 'REMOVED'`);
       out.push({ id, now: (rows as any[]).map((r) => String(r.experiment.resource_name)), extra: { experiment: b } });
+    } else if (op === "removeCampaignNegatives") {
+      const c = await campaignBy(customer, `campaign.name = ${gaqlString(String(b.campaign))} AND campaign.status = 'ENABLED'`);
+      const rows = await customer.query(`SELECT campaign_criterion.resource_name, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type, campaign.id
+        FROM campaign_criterion WHERE campaign_criterion.negative = TRUE AND campaign_criterion.type = 'KEYWORD' AND campaign.id = ${Number(c.id)}`);
+      for (const [k, text] of (b.keywords as string[]).entries()) {
+        const hits = (rows as any[]).filter((r) => low(r.campaign_criterion?.keyword?.text) === low(text) && (!b.matchType || match(r.campaign_criterion?.keyword?.match_type) === b.matchType));
+        const names = hits.map((r) => String(r.campaign_criterion.resource_name)).sort();
+        out.push({ id: `${n}.${k}`, now: names.join(), sent: "", extra: { names, campaign: c.name, campaignRn: `customers/${names[0]?.split("/")[1]}/campaigns/${c.id}`,
+          keywords: hits.map((r) => ({ text: String(r.campaign_criterion.keyword.text), matchType: match(r.campaign_criterion.keyword.match_type) })) } });
+      }
+    } else if (op === "keywordFinalUrls") {
+      const rows = await customer.query(`SELECT ad_group_criterion.resource_name, ad_group_criterion.keyword.text, ad_group_criterion.final_urls, campaign.name, ad_group.name
+        FROM ad_group_criterion WHERE ad_group_criterion.type = 'KEYWORD' AND ad_group_criterion.negative = FALSE AND ad_group_criterion.status = 'ENABLED'
+        AND ad_group.status = 'ENABLED' AND campaign.status = 'ENABLED'`);
+      for (const [k, m] of (b.map as { keyword: string; url: string }[]).entries()) {
+        // The same row the write picks: the last one with that text.
+        const row = (rows as any[]).filter((r) => low(r.ad_group_criterion?.keyword?.text) === low(m.keyword)).pop();
+        if (!row) continue;
+        const urls: string[] = row.ad_group_criterion.final_urls ?? [];
+        out.push({ id: `${n}.${k}`, now: urls.join(), sent: m.url, resource: String(row.ad_group_criterion.resource_name), extra: { keyword: m.keyword, urls } });
+      }
+    } else if (op === "removeAssets") {
+      const links: { resourceName: string; level: string }[] = [];
+      for (const [table, level] of [["campaign_asset", "campaign"], ["ad_group_asset", "ad group"], ["customer_asset", "account"]] as const) {
+        const rows = await customer.query(`SELECT ${table}.resource_name, ${table}.asset FROM ${table} WHERE ${table}.status != 'REMOVED'`);
+        for (const r of rows as any[]) if (String(r[table]?.asset).endsWith(`/assets/${b.assetId}`)) links.push({ resourceName: String(r[table].resource_name), level });
+      }
+      const names = links.map((l) => l.resourceName).sort();
+      out.push({ id, now: names.join(), sent: "", extra: { names, links, assetId: b.assetId, label: b.label } });
+    } else if (op === "dataExclusions") {
+      const rows = await customer.query(`SELECT bidding_data_exclusion.resource_name, bidding_data_exclusion.name FROM bidding_data_exclusion`);
+      out.push({ id, now: (rows as any[]).filter((r) => r.bidding_data_exclusion?.name === b.name).map((r) => String(r.bidding_data_exclusion.resource_name)),
+        extra: { name: b.name, startDateTime: b.startDateTime, endDateTime: b.endDateTime } });
     } else return null;
   }
   return out;
@@ -152,7 +185,15 @@ function undoRecords(op: string, body: any[], pairs: { before: Target; now: Targ
   if (op === "campaignNegatives" || op === "phraseNegatives") return [{ kind: "negatives_added", campaign: Array.from(new Set(pairs.map((p) => e(p).campaign))).join(", "), resourceNames: names() }];
   if (op === "addKeywords") return [{ kind: "keywords_added", resourceNames: names(), terms: pairs.map((p) => e(p).term) }];
   if (op === "createRsa") return [{ kind: "ads_created", resourceNames: names(), created: pairs.map((p) => ({ headlines: e(p).headlines, descriptions: e(p).descriptions, finalUrl: e(p).finalUrl })) }];
+  if (op === "removeCampaignNegatives") return Array.from(new Set(pairs.map((p) => e(p).campaignRn as string))).map((rn) => {
+    const mine = pairs.filter((p) => e(p).campaignRn === rn);
+    return { kind: "negatives_removed", campaign: e(mine[0]!).campaign, campaignResourceName: rn, keywords: mine.flatMap((p) => e(p).keywords) };
+  });
+  if (op === "keywordFinalUrls") return pairs.map((p) => ({ kind: "keyword_final_urls", keyword: e(p).keyword, resourceName: p.before.resource!, finalUrls: e(p).urls }));
+  if (op === "removeAssets") return pairs.flatMap((p) => (e(p).links as { resourceName: string; level: string }[])
+    .map((l) => ({ kind: "asset_detached" as const, assetId: e(p).assetId, label: e(p).label, level: l.level, resourceName: l.resourceName })));
   const first = e(pairs[0]!);
+  if (op === "dataExclusions") return [{ kind: "data_exclusion_created", name: first.name, startDateTime: first.startDateTime, endDateTime: first.endDateTime, resourceNames: names() }];
   if (op === "splitAdGroup") return [{ kind: "ad_group_created", resourceName: names()[0]!, campaignId: first.campaignId, name: first.name, oldAdGroup: first.oldAdGroup, oldCriteria: first.oldCriteria }];
   if (op === "audiences" && body[0].step === "observe") return [{ kind: "audiences_observed", campaign: first.campaign, resourceNames: names(), priorRestrictions: first.restrictions }];
   if (op === "audiences") return pairs.map((p) => ({ kind: "audience_bid", campaign: e(p).campaign, resourceName: p.before.resource!, prior: p.before.now === 1 ? null : (p.before.now as number), next: p.before.sent as number }));
@@ -164,8 +205,8 @@ export async function judge(customer: any, op: string, body: unknown, before: re
   const after = before ? await observe(customer, op, body) : null;
   if (!before || !after) return { kind: "hold", found: "this kind of change cannot be read back" };
   const pairs = before.map((b) => ({ before: b, now: after.find((a) => a.id === b.id)! }));
-  // Something that already existed was never going to be created again.
-  const moved = pairs.filter((p) => p.before.sent !== undefined || !(p.before.now as string[]).length);
+  // What was already as wanted, or already existed, was never going to be written.
+  const moved = pairs.filter((p) => (p.before.sent !== undefined ? p.before.now !== p.before.sent : !(p.before.now as string[]).length));
   const states = moved.map((p) => {
     if (p.before.sent !== undefined) return p.now.now === p.before.now ? "prior" : p.now.now === p.before.sent ? "sent" : "other";
     const made = fresh(p.now, p.before).length;
@@ -179,7 +220,7 @@ export async function judge(customer: any, op: string, body: unknown, before: re
   if (!events) return { kind: "hold", found: "what was sent is in the account, but the change history could not be read to say who made it" };
   // The history is stamped in the account's own time zone, so a day either side is allowed.
   const from = new Date(since.getTime() - 86_400_000).toISOString().slice(0, 10);
-  const touched = moved.flatMap((p) => (p.before.sent !== undefined ? [p.before.resource!] : fresh(p.now, p.before)));
+  const touched = moved.flatMap((p) => (p.before.sent !== undefined ? (p.before.extra.names as string[] | undefined) ?? [p.before.resource!] : fresh(p.now, p.before)));
   for (const rn of touched) {
     const mine = events.filter((ev) => ev.changeResourceName === rn && ev.changedAt.slice(0, 10) >= from);
     if (mine.some((ev) => ev.actorKind !== "api")) return { kind: "hold", found: "what was sent is in the account, but a person has edited it since" };
