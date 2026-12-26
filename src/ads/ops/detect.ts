@@ -6,6 +6,7 @@
  *
  * A row without a payload keeps its text; keyword rows say why.
  */
+import { ceilingMayJudge, confirmedReturn } from "../campaign-compare.js";
 import type pg from "pg";
 import type { AuditAccounting, AuditInput, DerivedFinding } from "../rules.js";
 import { BIDDING_STRATEGY_TYPE, enumName } from "../google-ads-adapter.js";
@@ -27,14 +28,18 @@ import { audienceFindings, structureFindings } from "./structure-findings.js";
 import { decideBidTarget, TARGET_STEP } from "./bid-decision.js";
 import { TARGET_MIN_CONVERSIONS } from "../evidence-strength.js";
 import { adKey, keywordKey } from "../list-items.js";
-import { factsWriter, validateAdCopy, type AdCopyWriter } from "./ad-copy.js";
-import { nearCopy, pageRefusal, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
+import { factsWriter, reuseOnlyCopy, validateAdCopy, type AdCopyRequests, type AdCopyWriter } from "./ad-copy.js";
+import { AD_COPY_PARAMS, healthRefusal } from "./ad-copy-rules.js";
+import { QS_COMPONENT_CODE, QS_COMPONENT_METRIC } from "../qs-components.js";
+import { copyFactsFor, reusePool, nearCopy, pageRefusal, mayHoldAi, notOurs, pageTextsFor, provableAds, readAds, runningTexts, MAX_RSA_ITEMS, MAX_RSAS_PER_GROUP, type RsaItem } from "./create-rsa.js";
 import { gatherOpsFacts } from "./facts.js";
 import { EXACT_MATCH, leadTied, ownKeywordRefusal } from "./entity-status.js";
 import { ENTITY_STATUS } from "../google-ads-adapter.js";
 import { gaqlString, recentChanges, type OpsFacts } from "./common.js";
 import { targetedPlaces } from "./targeted-places.js";
 
+/** Ad groups a finding asks the app to write for. The app reads no more. */
+export const MAX_COPY_REQUESTS = 5;
 export const PHRASE_FINDING_TYPE = "phrase_negative_term";
 export const BID_STEP = 0.15;
 
@@ -264,6 +269,15 @@ export async function ownKeywordFindings(a: DetectArgs): Promise<{ added: Derive
   return { added, unjudged };
 }
 
+/** The ceiling in micros where it may judge this campaign: not unlike kinds, and never against a value that is confirmed. */
+function judgedCeiling(a: DetectArgs, c: DetectArgs["input"]["campaigns"][number], ceilingCents: number | null): number | null {
+  const ok = ceilingMayJudge({
+    outcomesUnlike: a.input.economics?.outcomesUnlike, kind: c.outcome?.kind, confirmedReturn: confirmedReturn(a.input.economics?.confirmedByCampaign?.[c.id]),
+    costPerConversionCents: c.conversions > 0 ? c.costMicros / 10_000 / c.conversions : null, ceilingCents,
+  });
+  return ok && ceilingCents != null ? ceilingCents * 10_000 : null;
+}
+
 /** Over target: tighten a set target, or lower manual bids. Rank-limited and manual: raise proven keywords under 20%. */
 export async function biddingPayloads(a: DetectArgs, log: string[] = []): Promise<void> {
   // Every campaign's strategy is logged, and a set target is judged here.
@@ -272,9 +286,11 @@ export async function biddingPayloads(a: DetectArgs, log: string[] = []): Promis
   for (const c of a.input.campaigns) {
     const strategy = c.bidStrategyType ?? null;
     const live = c.resourceName && (strategy === "MAXIMIZE_CONVERSIONS" || strategy === "TARGET_CPA") ? await liveTarget(a.customer, c.resourceName) : null;
+    const unlike = a.input.economics?.outcomesUnlike || c.outcome?.kind === "mixed";
     const d = live && decideBidTarget({
+      outcomesUnlike: unlike,
       strategy, portfolio: live.portfolio, targetCpaMicros: live.field === "targetCpaMicros" ? live.value : null,
-      conversions: c.conversions, costMicros: c.costMicros, ceilingMicros: ceilingCents == null ? null : ceilingCents * 10_000,
+      conversions: c.conversions, costMicros: c.costMicros, ceilingMicros: judgedCeiling(a, c, ceilingCents),
       rankLostShare: c.rankLostShare, overPace: a.facts.overPace ?? null,
     });
     log.push(`bidding: campaign ${c.id} on ${strategy ?? "an unreported strategy"}${d ? ` · ${d.action}: ${d.reason}` : ""}`);
@@ -292,7 +308,8 @@ export async function biddingPayloads(a: DetectArgs, log: string[] = []): Promis
   for (const f of a.findings) {
     if (f.findingType !== "cpa_above_target" && f.findingType !== "rank_limited") continue;
     const campaign = a.input.campaigns.find((c) => c.id === f.campaignId);
-    if (!campaign) continue;
+    // Keyword bids are picked by cost per conversion too, so unlike kinds move none.
+    if (!campaign || a.input.economics?.outcomesUnlike || campaign.outcome?.kind === "mixed") continue;
     const down = f.findingType === "cpa_above_target";
     const ceiling = down ? Number((f.evidence.metrics as Record<string, number>).targetCents ?? 0) * 10_000 : campaign.conversions > 0 ? campaign.costMicros / campaign.conversions : 0;
     if (!(ceiling > 0)) continue;
@@ -352,7 +369,8 @@ export function experimentFindings(a: DetectArgs, log: string[] = []): DerivedFi
       campaign: { resourceName: c.resourceName, strategy: c.bidStrategyType ?? null, portfolio: c.bidTargetRead === false,
         targetCpaMicros: c.bidTargetMicros ?? (c.hasBidTarget === false ? null : 1), conversions: c.conversions, costMicros: c.costMicros, dailyBudgetMicros: c.dailyBudgetMicros },
       approvedMonthlyCents: a.facts.approvedMonthlyCents ?? null, overPace: a.facts.overPace ?? null,
-      ceilingMicros: ceilingCents == null ? null : ceilingCents * 10_000, openTests: a.facts.openTests ?? null, losses: a.facts.losses ?? null,
+      ceilingMicros: judgedCeiling(a, c, ceilingCents), outcomesUnlike: a.input.economics?.outcomesUnlike || c.outcome?.kind === "mixed",
+      openTests: a.facts.openTests ?? null, losses: a.facts.losses ?? null,
       clickToLeadDays: null, leadToSaleDays: null, now: a.facts.now,
     });
     if (!plan.ok) { log.push(`bidding test: campaign ${c.id} none, ${plan.why}`); continue; }
@@ -374,24 +392,49 @@ export function experimentFindings(a: DetectArgs, log: string[] = []): DerivedFi
 }
 
 /** One more ad for thin or weak ad groups, from confirmed facts only. */
+/** The ad groups whose expected click rate or ad relevance Google rates below average. Null = not an ad-wording row. */
+function lowScoreGroups(a: DetectArgs, f: DerivedFinding): Set<string> | null {
+  if (f.findingType !== "low_quality_score") return null;
+  const code = (f.evidence.metrics as Record<string, unknown>)[QS_COMPONENT_METRIC];
+  const field = code === QS_COMPONENT_CODE.expected_ctr ? "qsExpectedCtr" : code === QS_COMPONENT_CODE.ad_relevance ? "qsAdRelevance" : null;
+  if (!field) return null;
+  return new Set((a.input.existingKeywords ?? []).filter((k) => keywordCanServe(k) === "yes" && k[field] === "below")
+    .map((k) => /\/adGroupCriteria\/(\d+)~/.exec(k.criterionResourceName ?? "")?.[1] ?? "").filter(Boolean));
+}
+
 export async function rsaPayloads(a: DetectArgs): Promise<void> {
-  const rows = a.findings.filter((f) => f.findingType === "thin_ad_group" || f.findingType === "weak_ad_strength");
+  // Thin and weak groups first: each ad group gets one new ad a run, whatever the reason.
+  const rows = [...a.findings.filter((f) => f.findingType === "thin_ad_group" || f.findingType === "weak_ad_strength"),
+    ...a.findings.filter((f) => !!lowScoreGroups(a, f)?.size)];
   if (!rows.length) return;
-  if (a.facts.healthcare !== false) {
+  const reuseOnly = a.facts.healthcare === true && a.facts.healthcareReuse === true;
+  if (a.facts.healthcare !== false && !reuseOnly) {
     for (const f of rows) f.evidence = { ...f.evidence, notes: ["New ad copy for this client is written by a person (healthcare, or not recorded)."] } as DerivedFinding["evidence"];
     return;
   }
   const writer = a.writer ?? factsWriter;
   const ads = await readAds(a.customer);
   const services = (a.facts.services ?? []).map((s) => s.name);
+  // An ad a model wrote is never proof.
+  const proof = provableAds(ads, a.facts);
+  // The allowlist gates only AI wording: reused wording is raised for every client as before.
+  const noAi = healthRefusal({ healthcare: a.facts.healthcare, listed: a.facts.aiClient ?? null, brandNames: a.facts.brandNames ?? [], industry: a.facts.industry ?? [], services,
+    adTexts: runningTexts(ads), otherTexts: (a.facts.pages ?? []).flatMap((p) => p.texts ?? []) });
+  if (noAi && a.facts.aiClient) {
+    for (const f of rows) f.evidence = { ...f.evidence, notes: [`AI wording is not asked for: ${noAi}.`] } as DerivedFinding["evidence"];
+  }
   const done = new Set<string>();
   for (const f of rows) {
     const thin = f.findingType === "thin_ad_group";
+    const scored = lowScoreGroups(a, f);
+    const why = thin ? "thin" : scored ? "quality" : "weak";
+    const reasonOf = (name: string) => `"${name}" has ${thin ? "one ad" : scored ? "a below average click rate or ad relevance score" : "weak ad strength"}.`;
     const list: RsaItem[] = [];
+    const asked: AdCopyRequests["groups"] = [];
     const notes: string[] = [];
     for (const row of a.input.ads) {
       if (list.length >= MAX_RSA_ITEMS) break;
-      if (!thin && !["POOR", "AVERAGE"].includes(String(row.adStrength ?? "").toUpperCase())) continue;
+      if (scored ? !scored.has(String(row.adGroupId)) : !thin && !["POOR", "AVERAGE"].includes(String(row.adStrength ?? "").toUpperCase())) continue;
       if (thin && a.input.ads.filter((x) => x.adGroupId === row.adGroupId).length >= 2) continue;
       const group = `customers/${a.accountId}/adGroups/${row.adGroupId}`;
       if (done.has(group) || a.input.appliedItems?.has(adKey(group))) continue;
@@ -401,15 +444,34 @@ export async function rsaPayloads(a: DetectArgs): Promise<void> {
       if (own.filter((x) => x.rsa && x.status === "ENABLED").length >= MAX_RSAS_PER_GROUP) continue;
       const running = own.filter((x) => x.status === "ENABLED" && x.approved);
       const finalUrl = running[0]?.finalUrls[0];
-      const copy = finalUrl && await writer.write({ adGroupName: row.adGroupName, services,
-        ownHeadlines: running.flatMap((x) => x.headlines), ownDescriptions: running.flatMap((x) => x.descriptions) });
-      if (!finalUrl || !copy || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
-      if (validateAdCopy(copy, { healthcare: a.facts.healthcare, adTexts: runningTexts(ads), services, competitorNames: a.facts.competitorNames }).length) continue;
+      if (!finalUrl || pageRefusal(finalUrl, a.facts.pages, a.facts.now)) continue;
+      if (reuseOnly) {
+        const pool = reusePool(ads, a.facts, group, finalUrl);
+        const got = reuseOnlyCopy(pool, copyFactsFor(a.facts, runningTexts(pool), finalUrl));
+        if (got && !nearCopy(got, own.filter((x) => x.status === "ENABLED"))) list.push({ adGroupResourceName: group, ...got, finalUrl, copySource: "reused", reason: reasonOf(row.adGroupName) });
+        continue;
+      }
+      const mine = running.filter((x) => proof.includes(x));
+      const ownHeadlines = notOurs(mine.flatMap((x) => x.headlines), a.facts);
+      const ownDescriptions = notOurs(mine.flatMap((x) => x.descriptions), a.facts);
+      if (!noAi && a.facts.aiAdNames != null && asked.length < MAX_COPY_REQUESTS) {
+        asked.push({ adGroupResourceName: group, adGroupName: row.adGroupName, finalUrl,
+          adTexts: notOurs(mine.flatMap((x) => [...x.headlines, ...x.descriptions]), a.facts).slice(0, 100),
+          pageTexts: pageTextsFor(finalUrl, a.facts.pages).slice(0, 40), why,
+          keywords: Array.from(new Set((a.input.existingKeywords ?? []).filter((k) => k.criterionResourceName?.includes(`/adGroupCriteria/${row.adGroupId}~`)).map((k) => k.text))).slice(0, 30) });
+      }
+      const copy = await writer.write({ adGroupName: row.adGroupName, services, ownHeadlines, ownDescriptions });
+      if (!copy || (a.facts.aiAdNames == null && mayHoldAi(a.facts))) continue;
+      if (validateAdCopy(copy, copyFactsFor(a.facts, notOurs(runningTexts(proof), a.facts), finalUrl)).length) continue;
       if (nearCopy(copy, own.filter((x) => x.status === "ENABLED"))) {
         notes.push(`"${row.adGroupName}" gets no new ad: most of its headlines and descriptions already run together in one ad there.`);
         continue;
       }
-      list.push({ adGroupResourceName: group, ...copy, finalUrl, reason: `"${row.adGroupName}" has ${thin ? "one ad" : "weak ad strength"}.` });
+      list.push({ adGroupResourceName: group, ...copy, finalUrl, copySource: "reused", reason: reasonOf(row.adGroupName) });
+    }
+    if (asked.length) {
+      f.evidence = { ...f.evidence, copy: { paramsVersion: AD_COPY_PARAMS.version, accountTexts: Array.from(new Set(runningTexts(ads))).slice(0, 400), services,
+        locations: [...(a.facts.locations ?? [])], brandNames: [...(a.facts.brandNames ?? [])], groups: asked } };
     }
     note(f, notes);
     if (list.length) {

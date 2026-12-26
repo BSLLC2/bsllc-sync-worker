@@ -195,7 +195,7 @@ async function bid(ctx: OpCtx, facts: OpsFacts, i: AudienceItem, rn: string, row
   const p = (plan as { item: AudienceItem }).item;
   if (p.to !== i.to) refuse("what was observed no longer supports that change.");
   if (p.to! > 1 && facts.overPace !== false) refuse("the month is over pace, or its pace could not be read.");
-  const why = testRefusal(p.test!, facts.openTests ?? null, facts.approvedMonthlyCents ?? null, facts.healthcare)
+  const why = testRefusal(p.test!, facts.openTests ?? null, facts.approvedMonthlyCents ?? null, facts.healthcare, facts.outcomesUnlike)
     ?? retryRefusal({ changeKey: p.changeKey!, hypothesis: p.hypothesis!, conditions: p.conditions! }, facts.losses ?? null);
   if (why) refuse(`${why}.`);
   const ops = [{ entity: "campaign_criterion", operation: "update", resource: { resource_name: i.criterionResourceName, bid_modifier: p.to } }];

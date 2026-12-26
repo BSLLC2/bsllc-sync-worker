@@ -32,6 +32,10 @@ export interface OpsFacts {
   /** The client row's status. */
   clientStatus: string | null;
   healthcare: boolean | null;
+  /** Other clients' names, so no ad names one. Null = unread. */
+  otherClients: string[] | null;
+  /** HEALTHCARE_REUSE_ADS, set where the facts are gathered. */
+  healthcareReuse?: boolean;
   protectedPatterns: readonly string[] | null;
   brandPatterns: readonly string[] | null;
   competitorNames: readonly string[] | null;
@@ -45,7 +49,21 @@ export interface OpsFacts {
   /** When a person last edited a bid or target, from the stored history. */
   personSets: readonly PersonSet[];
   /** Fetched pages and whether each answered. Null = unread. */
-  pages: readonly { url: string; ok: boolean; readAt: string }[] | null;
+  pages: readonly { url: string; ok: boolean; readAt: string; texts?: readonly string[] }[] | null;
+  /** For AI-written ads. Competitor names are null where none is recorded. */
+  recordedCompetitors?: readonly string[] | null;
+  locations?: readonly string[];
+  brandNames?: readonly string[];
+  /** The client's row on AI_COPY_CLIENTS. Null = not listed: no new ad. */
+  aiClient?: import("./ad-copy-rules.js").AiCopyClient | null;
+  /** Lines a model composed, as recorded when its ad was added: never proof, under any ad's id. */
+  aiLines?: readonly string[];
+  /** Recorded industry, from the client's company records. */
+  industry?: readonly string[];
+  /** Ads a model wrote: never proof for the next one. Null = unread. */
+  aiAdNames?: readonly string[] | null;
+  /** On AI_COPY_EVER: unread AI records then refuse reuse. */
+  aiEver?: boolean;
   /** Resource names this system paused and has not undone. */
   pausedByUs: readonly string[] | null;
   /** Null = unread. Absent = not gathered, so nothing is judged. */
@@ -60,6 +78,8 @@ export interface OpsFacts {
   overPace?: boolean | null;
   /** What any enabled automation actor is permitted to do. Null = unread. */
   grants?: readonly string[] | null;
+  /** The client's results are of unlike kinds: nothing is judged or tested on a conversion count. */
+  outcomesUnlike?: boolean;
   openTests?: readonly Test[] | null;
   losses?: readonly Loss[] | null;
   approvedMonthlyCents?: number | null;

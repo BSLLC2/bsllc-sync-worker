@@ -42,6 +42,15 @@ export interface AttributionRow {
   sampleSuspect: boolean;
   /** One plain sentence naming what was seen. Null when nothing was. */
   sampleReason: string | null;
+  /** The CRM contact behind the row, the key that joins an inquiry to its deals. Set only for a client with an inquiry rule (src/crm-inquiries.ts). */
+  contactId?: string | null;
+  /** "inquiry" counts; "unknown" is a form conversion the evidence cannot classify and is never counted; null is not an inquiry row. */
+  inquiryKind?: "inquiry" | "unknown" | null;
+  inquiryOn?: string | null; // YYYY-MM-DD
+  /** On a deal row: why it was deliberately tied to no inquiry. */
+  linkNote?: string | null;
+  /** The inquiry form's qualifying question: true yes, false any other answer, null not answered or not read. */
+  qualified?: boolean | null;
 }
 
 // ── Web-inquiry index: the leads WE captured, by the keys a CRM record can carry ──
@@ -213,6 +222,11 @@ export async function hsFetchAll(token: string, object: string, properties: stri
   } while (after);
   return out;
 }
+/** Contact property names whose label matches. THROWS on a failed read. */
+export async function hsContactPropertiesLabelled(token: string, label: RegExp): Promise<string[]> {
+  const data = await hsGet(token, "/crm/v3/properties/contacts");
+  return ((data.results ?? []) as Array<{ name: string; label?: string }>).filter((p) => label.test(p.label ?? "")).map((p) => p.name);
+}
 export const HS_DEAL_PROPS = ["dealname", "amount", "closedate", "createdate", "hs_is_closed_won", "hs_is_closed", "dealstage", "hs_analytics_source", "hs_analytics_source_data_1", "hs_analytics_source_data_2"];
 export const HS_CONTACT_PROPS = ["email", "phone", "mobilephone", "firstname", "lastname", "createdate", "hs_analytics_source", "hs_google_click_id"];
 
@@ -270,6 +284,12 @@ export async function ensureLeadAttributionsTable(c: pg.Client): Promise<void> {
   // ensureSchema carries the same two columns).
   await c.query(`ALTER TABLE lead_attributions ADD COLUMN IF NOT EXISTS sample_suspect BOOLEAN NOT NULL DEFAULT false`);
   await c.query(`ALTER TABLE lead_attributions ADD COLUMN IF NOT EXISTS sample_reason TEXT`);
+  // v360: the inquiry to booking chain.
+  await c.query(`ALTER TABLE lead_attributions ADD COLUMN IF NOT EXISTS contact_id TEXT`);
+  await c.query(`ALTER TABLE lead_attributions ADD COLUMN IF NOT EXISTS inquiry_kind TEXT`);
+  await c.query(`ALTER TABLE lead_attributions ADD COLUMN IF NOT EXISTS inquiry_on TEXT`);
+  await c.query(`ALTER TABLE lead_attributions ADD COLUMN IF NOT EXISTS link_note TEXT`);
+  await c.query(`ALTER TABLE lead_attributions ADD COLUMN IF NOT EXISTS qualified BOOLEAN`);
   await c.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_lead_attributions_record ON lead_attributions (client_id, crm, record_type, record_id)`);
   await c.query(`CREATE INDEX IF NOT EXISTS idx_lead_attributions_client ON lead_attributions (client_id, stage)`);
 }
@@ -281,12 +301,14 @@ export async function writeAttributions(c: pg.Client, clientId: string, crm: "d3
     // OCH (handoff 150): a record is stored under a label, never under the person's name.
     const recordName = r.clientSlug === OCH_SLUG && r.recordName && !isScrubbed(r.recordName) ? scrubLabel("Record", r.recordCreatedOn, r.recordId) : r.recordName;
     return [randomUUID(), r.clientId, r.clientSlug, r.crm, r.recordType, r.recordId, recordName, r.recordCreatedOn, r.sourceValue, r.bucket,
-      r.matchMethod, r.webInquiryId, r.webInquiryAt, r.gclid, r.stage, r.wonOn, r.valueCents, r.isSample, r.sampleSuspect, r.sampleReason];
+      r.matchMethod, r.webInquiryId, r.webInquiryAt, r.gclid, r.stage, r.wonOn, r.valueCents, r.isSample, r.sampleSuspect, r.sampleReason,
+      r.contactId ?? null, r.inquiryKind ?? null, r.inquiryOn ?? null, r.linkNote ?? null, r.qualified ?? null];
   });
   await bulkInsert(c, {
     table: "lead_attributions",
     columns: ["id", "client_id", "client_slug", "crm", "record_type", "record_id", "record_name", "record_created_on", "source_value", "bucket",
-      "match_method", "web_inquiry_id", "web_inquiry_at", "gclid", "stage", "won_on", "value_cents", "is_sample", "sample_suspect", "sample_reason"],
+      "match_method", "web_inquiry_id", "web_inquiry_at", "gclid", "stage", "won_on", "value_cents", "is_sample", "sample_suspect", "sample_reason",
+      "contact_id", "inquiry_kind", "inquiry_on", "link_note", "qualified"],
     nowColumns: ["synced_at"],
     key: ["client_id", "crm", "record_type", "record_id"],
     onConflict: `ON CONFLICT (client_id, crm, record_type, record_id) DO UPDATE SET
@@ -294,7 +316,8 @@ export async function writeAttributions(c: pg.Client, clientId: string, crm: "d3
       bucket = EXCLUDED.bucket, match_method = EXCLUDED.match_method, web_inquiry_id = EXCLUDED.web_inquiry_id,
       web_inquiry_at = EXCLUDED.web_inquiry_at, gclid = EXCLUDED.gclid, stage = EXCLUDED.stage, won_on = EXCLUDED.won_on,
       value_cents = EXCLUDED.value_cents, is_sample = EXCLUDED.is_sample,
-      sample_suspect = EXCLUDED.sample_suspect, sample_reason = EXCLUDED.sample_reason, synced_at = now()`,
+      sample_suspect = EXCLUDED.sample_suspect, sample_reason = EXCLUDED.sample_reason,
+      contact_id = EXCLUDED.contact_id, inquiry_kind = EXCLUDED.inquiry_kind, inquiry_on = EXCLUDED.inquiry_on, link_note = EXCLUDED.link_note, qualified = EXCLUDED.qualified, synced_at = now()`,
   }, values);
   const upserted = rows.length;
   const keep = rows.map((r) => `${r.recordType}:${r.recordId}`);

@@ -22,6 +22,8 @@ export interface BidDecisionFacts {
   ceilingMicros: number | null;
   rankLostShare: number | null;
   overPace: boolean | null;
+  /** Conversions of unlike kinds: their cost is not judged. */
+  outcomesUnlike?: boolean;
 }
 export interface BidDecision { action: "tighten" | "loosen" | "hold" | "needs_decision"; to: number | null; reason: string }
 
@@ -30,6 +32,7 @@ const usd = (micros: number) => `$${(micros / 1e6).toFixed(2)}`;
 
 export function decideBidTarget(f: BidDecisionFacts): BidDecision {
   const out = (action: BidDecision["action"], reason: string, to: number | null = null): BidDecision => ({ action, to, reason });
+  if (f.outcomesUnlike) return out("hold", "its results are of unlike kinds, so cost per conversion is not judged");
   if (f.strategy !== "MAXIMIZE_CONVERSIONS" && f.strategy !== "TARGET_CPA") return out("hold", f.strategy ? "not on cost-per-conversion bidding" : "the bidding strategy was not reported");
   if (f.portfolio) return out("hold", "it bids through a shared strategy");
   if (!f.targetCpaMicros) return out("needs_decision", "no target is set, and a first target is a person's decision");

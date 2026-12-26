@@ -100,6 +100,8 @@ function campaign(over: Partial<CampaignRow>): CampaignRow {
     ...over,
   };
 }
+// What a raise needs: a confirmed return above cost, capacity and an approved budget with room.
+const PAID_BACK = { valueCents: 5_000_000, sales: 6, costCents: 300_000 };
 function input(over: Partial<AuditInput>): AuditInput {
   return {
     platform: "google_ads", accountId: "1234567890",
@@ -107,7 +109,8 @@ function input(over: Partial<AuditInput>): AuditInput {
     campaigns: [campaign({})], searchTerms: [], keywords: [], ads: [],
     existingNegatives: new Set<string>(), negativesByCampaign: new Map([["900", new Set<string>()]]),
     protectedPatterns: [], tracking: TRACKING,
-    economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: 4_600, cplCeilingMonth: "2026-10" },
+    economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: 4_600, cplCeilingMonth: "2026-10", adBudgetMonthlyCents: 10_000_000,
+      capacity: "yes" },
     conversionLag: [], searchTermSpendByCampaign: { "900": 750_000_000 }, existingKeywords: [], dailyConversions: [],
     ...over,
   } as AuditInput;
@@ -144,8 +147,15 @@ console.log("\n7. Money moves between campaigns with no increase in the total");
   ok("a donor with too few conversions gives nothing", !moveOf({ ...donor, conversions: 14 }, receiver));
   ok("a gap inside the noise gives nothing", !moveOf({ ...donor, costMicros: 1_000_000_000 }, receiver));
   ok("no approved ceiling, no move", !moveOf(donor, receiver, { economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: null, cplCeilingMonth: null } }));
-  ok("with no donor the capped row is as it was", evaluate(input({ campaigns: [receiver] })).find((f) => f.findingType === "budget_limited")?.changePayload?.op === "budgets"
-    && (evaluate(input({ campaigns: [receiver] })).find((f) => f.findingType === "budget_limited")!.changePayload!.body as any[]).length === 1);
+  const sold = (cents: number) => ({ valueCents: cents, sales: 5, costCents: 100_000 });
+  const econ = (confirmed: Record<string, unknown>) => ({ economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: null, cplCeilingMonth: null,
+    adBudgetMonthlyCents: 10_000_000, outcomesUnlike: true, confirmedByCampaign: confirmed } as never });
+  ok("confirmed returns decide a move where no ceiling is used", !!moveOf(donor, receiver, econ({ [donor.id]: sold(120_000), [receiver.id]: sold(900_000) })));
+  ok("…never toward the lower return", !moveOf(donor, receiver, econ({ [donor.id]: sold(900_000), [receiver.id]: sold(120_000) })));
+  ok("…and not on one side's return alone", !moveOf(donor, receiver, econ({ [receiver.id]: sold(900_000) })));
+  const paid = econ({ [receiver.id]: PAID_BACK }).economics;
+  ok("with no donor the capped row is as it was", evaluate(input({ campaigns: [receiver], economics: { ...(paid as any), outcomesUnlike: false, cplCeilingCents: 4_600 } })).find((f) => f.findingType === "budget_limited")?.changePayload?.op === "budgets"
+    && (evaluate(input({ campaigns: [receiver], economics: { ...(paid as any), outcomesUnlike: false, cplCeilingCents: 4_600 } })).find((f) => f.findingType === "budget_limited")!.changePayload!.body as any[]).length === 1);
 }
 
 console.log("\n5. dead_keyword: the real rule honours the click line");

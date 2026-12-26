@@ -147,7 +147,7 @@ export type PriorValue =
   | { kind: "keyword_bid"; keyword: string; resourceName: string; priorCpcMicros: number; priorEffectiveMicros: number; newCpcMicros: number; permissionUsed: boolean }
   | { kind: "entity_status"; entity: EntityKind; label: string; resourceName: string; from: "ENABLED" | "PAUSED"; to: "ENABLED" | "PAUSED" }
   | { kind: "keywords_added"; resourceNames: string[]; terms: string[] }
-  | { kind: "ads_created"; resourceNames: string[]; created: { headlines: string[]; descriptions: string[]; finalUrl: string }[] }
+  | { kind: "ads_created"; resourceNames: string[]; created: { headlines: string[]; descriptions: string[]; finalUrl: string; copySource?: "ai_written" | "reused"; composed?: string[]; pins?: { text: string; field: string }[] }[] }
   | { kind: "bid_target"; campaign: string; resourceName: string; holder: string; leaf: string; prior: number; next: number; permissionUsed: boolean }
   | { kind: "bid_experiment"; campaign: string; resourceName: string; experiment: Experiment }
   | { kind: "ad_group_created"; resourceName: string; campaignId: string; name: string; oldAdGroup: string; oldCriteria: string[] }

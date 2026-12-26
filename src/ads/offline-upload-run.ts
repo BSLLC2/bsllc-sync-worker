@@ -56,6 +56,29 @@ interface Item {
   gclid?: string; gbraid?: string; wbraid?: string; ids: import("./user-identifiers.js").UserIdentifier[] | null;
 }
 
+/**
+ * A client's own CRM bookings (lead_attributions, written by match-web-leads-to-crm): won deals linked to a documented inquiry
+ * that carries a click id, the deal created and won on or after the inquiry. The click id is the INQUIRY's, never another
+ * contact's on the deal. The click date is the platform's own (ads_click_map); a click that record does not hold has no date and
+ * is not sent. Null: could not read, or the last CRM read was not whole.
+ */
+async function crmBookings(db: Db, clientId: string): Promise<Win[] | null> {
+  try {
+    const mark = (await db.query(`SELECT value FROM app_settings WHERE key = $1`, [`crm_inquiry_read:${clientId}`])).rows[0];
+    if (!mark?.value || JSON.parse(mark.value).ok !== true) return null;
+    const { rows } = await db.query(
+      `SELECT la.won_on, la.value_cents, btrim(i.gclid) AS gclid, m.click_date
+         FROM lead_attributions la
+         JOIN lead_attributions i ON i.client_id = la.client_id AND i.crm = la.crm AND i.record_type = 'lead'
+          AND i.contact_id = la.contact_id AND i.inquiry_kind = 'inquiry' AND NOT i.is_sample
+          AND i.inquiry_on <= la.record_created_on AND i.inquiry_on <= la.won_on
+         LEFT JOIN ads_click_map m ON m.client_id = la.client_id AND m.platform = 'google_ads' AND m.gclid = btrim(i.gclid)
+        WHERE la.client_id = $1 AND la.record_type = 'deal' AND la.stage = 'won' AND NOT la.is_sample AND NOT la.sample_suspect
+        ORDER BY la.won_on, la.record_id`, [clientId]);
+    return rows.map((r: any, i: number) => ({ row: i + 1, closed: String(r.won_on ?? ""), cents: r.value_cents == null ? NaN : Number(r.value_cents), gclid: r.gclid || null, clickOn: r.click_date ?? null }));
+  } catch { return null; }
+}
+
 /** Won, new-business deals with their contact. Read only; the contact's details stay in memory (hashed or dropped by planCrmDeals). Null: could not read. */
 async function crmDeals(db: Db): Promise<DealFact[] | null> {
   try {
@@ -82,6 +105,9 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
   const clientId = client[0]!.id;
 
   const crm = entry.source === "crm_deals";
+  const bookings = entry.source === "crm_bookings";
+  // The CRM deals read is BS LLC's own sales board with no client filter: under any other name it would send our sales to their account.
+  if (crm && slug !== "bs-llc-internal") return stop("The CRM deals source is BS LLC's own sales and is not allowed for another client.");
   const sentRows = (await d.db.query(`SELECT gclid, admission_date FROM offline_conversion_uploads WHERE client_slug = $1`, [slug])).rows as { gclid: string; admission_date: string }[];
   const sent = new Set(sentRows.map((r) => `${r.gclid}|${String(r.admission_date).slice(0, 10)}`));
   // One shape for both sources: the key recorded as sent, the closed day, the value, the order id, the ad identifiers and,
@@ -95,14 +121,14 @@ export async function runClient(slug: string, entry: AllowEntry, mode: RunMode, 
     d.log(crmCountsLine(cp.counts));
     items = cp.rows.map((r) => ({ key: dealKey(r.dealId), closed: r.closed, valueCents: r.valueCents, transactionId: r.dealId, gclid: r.gclid, gbraid: r.gbraid, wbraid: r.wbraid, ids: r.userIdentifiers, matchedBy: "crm_deal+data_manager" }));
   } else {
-    const wins = await winsFor(d.db, clientId);
-    if (!wins) return stop("The sales sheet has not been read, or its stored reading cannot be read.");
+    const wins = bookings ? await crmBookings(d.db, clientId) : await winsFor(d.db, clientId);
+    if (!wins) return stop(bookings ? "The CRM bookings could not be read." : "The sales sheet has not been read, or its stored reading cannot be read.");
     const setRow = (await d.db.query(`SELECT value FROM app_settings WHERE key = $1`, [`offline_value:${clientId}`])).rows[0];
     const plan: Plan = planUpload(wins, d.today, sent, parseValueSetting(setRow?.value));
     if (!plan.ok) return stop(plan.refusal!);
     const c = plan.counts;
     d.log(`  wins ${c.total}: ready ${c.ready}, no click id ${c.no_click_id + c.bad_click_id}, no click date ${c.no_click_date}, outside 90 days ${c.too_late + c.before_click}, closed today or later ${c.future_or_today}, already sent ${c.already_sent}, cut to ceiling ${c.cut}`);
-    items = plan.rows.map((r) => ({ key: r.gclid, closed: r.closed, valueCents: r.valueCents, transactionId: r.transactionId, gclid: r.gclid, ids: null, matchedBy: "tracker_sheet+data_manager" }));
+    items = plan.rows.map((r) => ({ key: r.gclid, closed: r.closed, valueCents: r.valueCents, transactionId: r.transactionId, gclid: r.gclid, ids: bookings ? [] : null, matchedBy: bookings ? "crm_booking+data_manager" : "tracker_sheet+data_manager" }));
   }
   if (mode === "dry") { d.log("  dry run: nothing sent, nothing recorded."); return { slug, status: "dry", stop: null, ready: items.length, accepted: 0, rejected: 0 }; }
   if (items.length === 0) { d.log("  nothing is ready."); return { slug, status: mode === "validate" ? "validated" : "sent", stop: null, ready: 0, accepted: 0, rejected: 0 }; }

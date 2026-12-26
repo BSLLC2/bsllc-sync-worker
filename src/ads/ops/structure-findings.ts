@@ -15,7 +15,7 @@ import { AUDIENCE_TYPE, marketRefusal, matchInterests, OBSERVE_DAYS, planBid, re
 interface Args { customer: any; facts: OpsFacts; input: AuditInput }
 
 const open = (a: Args, test: Test, changeKey: string, hypothesis: string, conditions: Record<string, string | number>) =>
-  testRefusal(test, a.facts.openTests ?? null, a.facts.approvedMonthlyCents ?? null, a.facts.healthcare)
+  testRefusal(test, a.facts.openTests ?? null, a.facts.approvedMonthlyCents ?? null, a.facts.healthcare, a.facts.outcomesUnlike)
   ?? retryRefusal({ changeKey, hypothesis, conditions }, a.facts.losses ?? null);
 
 const days = (a: Args, since: string) => Math.floor((a.facts.now.getTime() - Date.parse(since)) / 86_400_000);

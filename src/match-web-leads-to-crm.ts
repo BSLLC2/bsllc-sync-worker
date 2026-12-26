@@ -4,9 +4,10 @@ import pg from "pg";
 import { loadD365Config, getToken, classify, FTS, BILLABLE_CLOSED_WON_SINCE, type D365Config } from "./d365.js";
 import {
   type AttributionRow, type Bucket, type Stage, loadWebInquiryIndex, matchWebInquiry, looksLikeSample, hubspotBucket, isAttributed,
-  fetchHubspotDealsWithContacts, hsFetchAll, HS_CONTACT_PROPS, hubspotDealStage, hubspotDealSource, resolveHubspotToken,
+  fetchHubspotDealsWithContacts, hsFetchAll, HS_CONTACT_PROPS, hubspotDealStage, hubspotDealSource, resolveHubspotToken, hsContactPropertiesLabelled,
   ensureLeadAttributionsTable, writeAttributions, ymd,
 } from "./attribution.js";
+import { INQUIRY_RULES, CONVERSION_PROPS, addCrmInquiries, assertCompleteRead, inquiryReadKey, inquiryLines, isCrmOnlyInquiry, type InquiryRule } from "./crm-inquiries.js";
 import { detectSampleRecords, suspicionLine, verdictFor, type CrmRecordShape } from "./sample-detect.js";
 
 /**
@@ -32,7 +33,7 @@ const onlySlug = (argv.find((a) => a.startsWith("--client="))?.slice("--client="
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 const usd = (cents: number) => "$" + Math.round(cents / 100).toLocaleString("en-US");
 
-interface ClientRow { id: string; name: string; contract_start: string | null; sources: string[] }
+interface ClientRow { id: string; name: string; contract_start: string | null; healthcare: boolean | null; sources: string[] }
 
 // ── D365 ──
 const FTS_LABEL = new Map<number, string>(Object.entries(FTS).map(([k, v]) => [v, k.toLowerCase().replace(/_/g, " ")]));
@@ -166,7 +167,13 @@ async function d365Rows(cfg: D365Config, client: ClientRow, idx: Awaited<ReturnT
 // ── HubSpot ──
 async function hubspotRows(token: string, client: ClientRow, idx: Awaited<ReturnType<typeof loadWebInquiryIndex>>, since: string): Promise<AttributionRow[]> {
   const { deals, contactsById } = await fetchHubspotDealsWithContacts(token);
-  const contacts = await hsFetchAll(token, "contacts", HS_CONTACT_PROPS);
+  // Inquiries from the CRM itself: only a client with a written rule, and never a healthcare client (a null flag is not a "no").
+  const rule: InquiryRule | null = client.healthcare === false ? INQUIRY_RULES[client.id] ?? null : null;
+  // A failed or ambiguous property read leaves every inquiry "not known", never unqualified.
+  const asked = rule?.qualifyingQuestion ? await hsContactPropertiesLabelled(token, rule.qualifyingQuestion).catch(() => null) : null;
+  const qualProp = asked?.length === 1 ? asked[0]! : null;
+  if (rule?.qualifyingQuestion && !qualProp) console.log(`  qualifying question: ${asked ? `${asked.length} contact properties carry it` : "could not be read"}; inquiries are stored as not known`);
+  const contacts = await hsFetchAll(token, "contacts", rule ? [...HS_CONTACT_PROPS, ...CONVERSION_PROPS, ...(qualProp ? [qualProp] : [])] : HS_CONTACT_PROPS);
   console.log(`  HubSpot: ${deals.length} deal(s), ${contacts.length} contact(s)`);
   const rows: AttributionRow[] = [];
   const slug = slugify(client.name);
@@ -210,7 +217,11 @@ async function hubspotRows(token: string, client: ClientRow, idx: Awaited<Return
       sampleSuspect: false, sampleReason: null,
     });
   }
-  return rows;
+  if (!rule) return rows;
+  assertCompleteRead(contacts, deals);
+  const found = addCrmInquiries(rows, contacts, deals, rule, { id: client.id, slug }, since, qualProp);
+  console.log(inquiryLines(found.counts, rule));
+  return found.rows;
 }
 
 function summarize(rows: AttributionRow[], webCount: number, crm: "d365" | "hubspot"): string {
@@ -223,7 +234,7 @@ function summarize(rows: AttributionRow[], webCount: number, crm: "d365" | "hubs
   const won = rows.filter((r) => r.stage === "won" && attributed(r) && (!floor || (!!r.wonOn && r.wonOn >= floor)));
   const pipeline = rows.filter((r) => r.recordType !== "lead" && (r.stage === "open" || r.stage === "qualified") && attributed(r));
   const matched = new Set(rows.filter((r) => r.webInquiryId && !r.isSample).map((r) => r.webInquiryId)).size;
-  const leadsOurs = rows.filter((r) => r.recordType === "lead" && attributed(r)).length;
+  const leadsOurs = rows.filter((r) => r.recordType === "lead" && !isCrmOnlyInquiry(r) && attributed(r)).length;
   const unsourced = rows.filter((r) => r.stage === "won" && !r.isSample && r.bucket === "unknown" && !r.webInquiryId).length;
   // Matched, unsourced, and the record already existed when our lead arrived —
   // a repeat customer who happened to touch a tracked channel. Counted by
@@ -249,15 +260,21 @@ function summarize(rows: AttributionRow[], webCount: number, crm: "d365" | "hubs
   ].join("\n    ");
 }
 
+async function markInquiryRead(c: pg.Client, cl: ClientRow, read: { ok: boolean; from: string }): Promise<void> {
+  if (cl.healthcare !== false || !INQUIRY_RULES[cl.id]) return;
+  await c.query(`INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [inquiryReadKey(cl.id), JSON.stringify({ ...read, at: new Date().toISOString() })]);
+}
+
 async function main() {
   const c = new pg.Client({ connectionString: (process.env.DATABASE_URL || "").trim() });
   await c.connect();
   let failures = 0;
   try {
     const { rows: clients } = await c.query<ClientRow>(
-      `SELECT c.id, c.name, c.contract_start, array_agg(cm.source) AS sources FROM clients c
+      `SELECT c.id, c.name, c.contract_start, c.healthcare, array_agg(cm.source) AS sources FROM clients c
          JOIN connector_mappings cm ON cm.client_id = c.id AND cm.enabled AND cm.source IN ('d365', 'hubspot')
-        WHERE c.status IN ('launch', 'active') GROUP BY c.id, c.name, c.contract_start ORDER BY c.name`);
+        WHERE c.status IN ('launch', 'active') GROUP BY c.id, c.name, c.contract_start, c.healthcare ORDER BY c.name`);
     const targets = clients.filter((cl) => !onlySlug || slugify(cl.name) === onlySlug);
     console.log(`match-web-leads-to-crm — ${targets.length} client(s) with a CRM connector${dryRun ? " (dry-run, nothing written)" : ""}`);
     if (!dryRun) await ensureLeadAttributionsTable(c);
@@ -289,8 +306,11 @@ async function main() {
           }
           const w = await writeAttributions(c, cl.id, crm, rows);
           console.log(`  ${crm}: ${w.upserted} upserted, ${w.removed} removed (no longer in CRM)`);
+          if (crm === "hubspot") await markInquiryRead(c, cl, { ok: true, from: since });
         } catch (e) {
           failures++;
+          // A failed or partial read is recorded, so the earlier rows are not read as current.
+          if (crm === "hubspot" && !dryRun) await markInquiryRead(c, cl, { ok: false, from: since }).catch(() => {});
           console.error(`  ${crm}: FAILED — ${e instanceof Error ? e.message : e}`);
         }
       }

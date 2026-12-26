@@ -109,7 +109,7 @@ async function main() {
       costMicros: 2_400_000_000, clicks: 1180, impressions: 41000, conversions: 36,
       impressionShare: 0.42, budgetLostShare: 0.31, rankLostShare: 0.27,
     };
-    const base = { accountId: "1", windowStart: "2026-06-13", windowEnd: "2026-09-10", campaigns: [camp],
+    const base = { economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: null, cplCeilingMonth: null, adBudgetMonthlyCents: 10_000_000, capacity: "yes", confirmedByCampaign: { "555": { valueCents: 5_000_000, sales: 6, costCents: 300_000 } } }, accountId: "1", windowStart: "2026-06-13", windowEnd: "2026-09-10", campaigns: [camp],
       searchTerms: [], keywords: [], ads: [], existingNegatives: null, protectedPatterns: [], negativesByCampaign: new Map(), tracking: { status: "CONVERSION_TRACKING_MANAGED_BY_SELF", actions: [{ id: "500", name: "Contact form", status: "ENABLED", category: "SUBMIT_LEAD_FORM", actionType: "WEBPAGE", primaryForGoal: true, countsIntoConversionsColumn: true, conversionsInWindow: 40, defaultValue: null, alwaysUseDefaultValue: null }] } } as unknown as AuditInput;
     const budgetOf = (platform: "meta" | "google_ads") =>
       evaluate({ ...base, platform, campaigns: [{ ...camp, budgetResourceName: platform === "meta" ? null : "customers/1/campaignBudgets/9" }] }).find((f) => f.changePayload?.op === "budgets")?.changePayload;

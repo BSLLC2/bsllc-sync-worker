@@ -58,6 +58,7 @@ export async function liveTarget(customer: any, rn: string) {
 
 export async function applyBidTargets(ctx: OpCtx, body: unknown): Promise<OpResult> {
   const facts = requireClient(ctx.facts);
+  if (facts.automation && facts.outcomesUnlike) refuse("this client's results are of unlike kinds, so no bid is moved on cost per conversion without a person.");
   const list = items<BidTargetItem>(body, MAX_TARGET_ITEMS, "bid target");
   const events = await recentChanges(ctx.customer, facts.now);
   const payload: any[] = [];

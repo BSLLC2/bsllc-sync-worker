@@ -176,6 +176,41 @@
     "evidence": {
       "metrics": {},
       "lines": [],
+      "copy": {
+        "paramsVersion": 9,
+        "accountTexts": [
+          "Invented Roofing Co",
+          "Serving Sample Town",
+          "Written Roof Quotes",
+          "Roof care for Sample Town homes. Call today.",
+          "Written quotes come before work starts."
+        ],
+        "services": [
+          "roof repair",
+          "gutter cleaning"
+        ],
+        "locations": [],
+        "brandNames": [],
+        "groups": [
+          {
+            "adGroupResourceName": "customers/1234567890/adGroups/55",
+            "adGroupName": "Roof and Gutter",
+            "finalUrl": "https://example.com/roof",
+            "adTexts": [
+              "Invented Roofing Co",
+              "Serving Sample Town",
+              "Written Roof Quotes",
+              "Roof care for Sample Town homes. Call today.",
+              "Written quotes come before work starts."
+            ],
+            "pageTexts": [
+              "Roof repair and gutter cleaning in Austin"
+            ],
+            "why": "thin",
+            "keywords": []
+          }
+        ]
+      },
       "operation": "create_rsa"
     },
     "changePayload": {
@@ -188,13 +223,14 @@
             "Gutter Cleaning",
             "Invented Roofing Co",
             "Serving Sample Town",
-            "Same Week Visits"
+            "Written Roof Quotes"
           ],
           "descriptions": [
             "Roof care for Sample Town homes. Call today.",
-            "Free estimates on every visit. No obligation."
+            "Written quotes come before work starts."
           ],
           "finalUrl": "https://example.com/roof",
+          "copySource": "reused",
           "reason": "\"Roof and Gutter\" has one ad."
         }
       ],

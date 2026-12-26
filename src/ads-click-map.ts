@@ -8,7 +8,7 @@ import { mappedAccounts } from "./ads/store.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import {
   CLICK_GAQL, MAX_DAY_ROWS, NO_ACCOUNTS_NOTE, PLATFORM, accountLine, ensureClickTables, hasSpan, keepKnown, loadClickCoverage,
-  loadKnownClickIds, readDays, recordClickFailure, storeClicks,
+  crmBackfillOwed, markCrmBackfill, loadKnownClickIds, readDays, recordClickFailure, storeClicks,
 } from "./ads/click-map.js";
 
 /**
@@ -62,7 +62,9 @@ async function main() {
       try {
         const known = await loadKnownClickIds(c, slugify(t.clientName), today, t.clientId);
         const prev = await loadClickCoverage(c, accountId).catch((e) => { if (dryRun) return null; throw e; });
-        const days = readDays(today, !hasSpan(prev), daysArg);
+        // The first time the CRM's click ids are known, the days already read are read again, or the older ones are never placed.
+        const owed = hasSpan(prev) && await crmBackfillOwed(c, t.clientId, accountId);
+        const days = readDays(today, !hasSpan(prev) || owed, daysArg);
         const window = { start: days[0]!, end: days[days.length - 1]! };
         if (!known.size) {
           // Nothing to place, and that is a read: the coverage still moves so a lead that arrives later is not mistaken for unread.
@@ -86,6 +88,7 @@ async function main() {
         console.log(accountLine(t.clientName, days.length, rows.length, known.size, hasSpan(prev) ? "" : "first run, backfilled"));
         if (dryRun) { console.log(`      (dry run, nothing written)`); continue; }
         const cov = await storeClicks(c, t.clientId, accountId, rows, window, days.length, `${rows.length} of ${known.size} known click ids, ${window.start} to ${window.end}`);
+        if (daysArg == null) await markCrmBackfill(c, t.clientId, accountId);
         if (cov.restarted) problems.push(`${t.clientName}: the last good read was more than a day before this window, so coverage restarts at ${cov.coveredFrom}`);
       } catch (e) {
         failed += 1;

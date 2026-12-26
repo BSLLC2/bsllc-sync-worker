@@ -4,6 +4,7 @@
  * a budget, bid or target passes here, whoever approved it. Only ever refuses
  * more; no grant or permission rule is changed.
  */
+import { UNLIKE_OUTCOME_CLIENTS } from "../campaign-compare.js";
 import type pg from "pg";
 import { isPullback, isRestore } from "../budget-pullback.js";
 import { isAutomationApproval } from "../autonomy/recheck.js";
@@ -84,7 +85,7 @@ export async function limitedWrite(c: pg.Client, x: LimitedChange, write: (moves
         const approved = Number((await c.query(`SELECT ad_budget_cents FROM client_targets WHERE client_id = $1 AND month <= $2 ORDER BY month DESC LIMIT 1`,
           [x.clientId, x.now.toISOString().slice(0, 7)])).rows[0]?.ad_budget_cents) || null;
         const healthcare = (await c.query(`SELECT healthcare FROM clients WHERE id = $1`, [x.clientId])).rows[0]?.healthcare;
-        const why = testRefusal(test, open, approved, typeof healthcare === "boolean" ? healthcare : null);
+        const why = testRefusal(test, open, approved, typeof healthcare === "boolean" ? healthcare : null, UNLIKE_OUTCOME_CLIENTS.has(x.clientId));
         if (why) return `Refused: ${why}. Nothing was changed.`;
       }
       if (moving) {

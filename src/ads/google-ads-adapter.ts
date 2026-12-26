@@ -14,6 +14,7 @@
  */
 
 import { readDailySpend } from "./budget-move.js";
+import { outcomeReads, readOutcomeRows } from "./campaign-compare.js";
 import { GoogleAdsApi, enums } from "google-ads-api";
 import { enumName as libraryEnumName } from "./serving-status.js";
 import {
@@ -504,6 +505,9 @@ export class GoogleAdsAdapter implements PlatformAdapter {
 
     // Null = unread, so no budget is moved off anything.
     const dailySpend = await readDailySpend(customer, new Date()).catch(() => null);
+    // Null = unread, so no campaign is ranked against another on cost.
+    const outcomes = await readOutcomeRows(customer, addDaysYmd(new Date().toISOString().slice(0, 10), -30), addDaysYmd(new Date().toISOString().slice(0, 10), -1))
+      .then(outcomeReads).catch(() => null);
     const campaigns: CampaignRow[] = campaignRows.map((r: any) => ({
       id: String(r.campaign?.id ?? ""),
       name: String(r.campaign?.name ?? ""),
@@ -515,6 +519,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       dailyBudgetMicros: Number(r.campaign_budget?.amount_micros ?? 0),
       budgetResourceName: r.campaign_budget?.resource_name ?? null,
       dailySpend: dailySpend?.get(String(r.campaign?.id ?? "")) ?? null,
+      outcome: outcomes ? outcomes.get(String(r.campaign?.id ?? "")) : null,
       budgetShared: r.campaign_budget?.explicitly_shared == null ? null : Boolean(r.campaign_budget.explicitly_shared),
       costMicros: Number(r.metrics?.cost_micros ?? 0),
       clicks: Number(r.metrics?.clicks ?? 0),
@@ -1097,7 +1102,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       };
     } catch (e: any) {
       const msg = e?.errors?.map((x: any) => x.message).join("; ") || (e instanceof Error ? e.message : String(e));
-      return { ok: false, message: msg, result: null, priorValues: null, rollbackPlan: [] };
+      return { ok: false, message: msg, result: null, priorValues: null, rollbackPlan: [], createdAds: e?.createdAds };
     }
   }
 
