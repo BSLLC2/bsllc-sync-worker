@@ -247,8 +247,8 @@ export function headroomReading(i: HeadroomInput): HeadroomReading {
     `Impression share ${pct(i.impressionShare)} — ${pct(rankLost ?? 0)} lost to Ad Rank, ${pct(budgetLost ?? 0)} lost to budget`,
     `Each conversion comes in ${pct(marginShare)} under the $${(i.targetCents / 100).toFixed(2)} ${i.targetBasis === "stated" ? "ceiling this client stated" : "figure modelled from this client's customer value and close rate"}`,
     lever === "rank"
-      ? "Most of what it gives up goes to Ad Rank, so the lever is what we are willing to pay for a conversion — the bid, or the target on the strategy — not the daily budget."
-      : "Most of what it gives up goes to the daily cap, under the floor at which the budget rule raises its own row. Raising the cap is the cheap first move here.",
+      ? "Most of what it gives up goes to Ad Rank, not the daily budget: the ads, the landing page and the bid decide it."
+      : "Most of what it gives up goes to the daily cap, under the floor at which the budget rule raises its own row.",
   ];
 
   const blockers: string[] = [];

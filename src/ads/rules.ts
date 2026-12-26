@@ -20,6 +20,7 @@
  * rather than today's.
  */
 
+import { comparableOnCost, confirmedReturn, spendBasisGap, type Capacity, type ConfirmedRead, type OutcomeRead } from "./campaign-compare.js";
 import { createHash } from "node:crypto";
 import {
   biddingReadiness, TARGET_STRATEGY_MIN_CONVERSIONS_30D,
@@ -335,6 +336,8 @@ export interface CampaignRow {
    * can be told apart from no target.
    */
   bidTargetMicros?: number | null;
+  /** What its conversions are. Null = could not be read; absent = the platform reader does not say. */
+  outcome?: OutcomeRead | null;
 }
 
 /**
@@ -552,6 +555,12 @@ export interface ClientEconomics {
    */
   closeRateWhy?: MissingFigureWhy | null;
   customerValueWhy?: MissingFigureWhy | null;
+  /** The client's outcomes are known to be of unlike kinds: cost per platform conversion is not judged or compared. */
+  outcomesUnlike?: boolean;
+  /** Whether more work can be taken on. Null = not recorded. */
+  capacity?: Capacity;
+  /** By campaign id: confirmed sales traced to its clicks. Null = not read. */
+  confirmedByCampaign?: Record<string, ConfirmedRead> | null;
 }
 
 export interface MissingFigureWhy {
@@ -1667,7 +1676,7 @@ export interface BudgetMove { donor: CampaignRow; downCents: number; upCents: nu
 function budgetMoves(input: AuditInput, biddingAllows: (c: CampaignRow) => boolean, targetCents: number | null): Map<string, BudgetMove> {
   const out = new Map<string, BudgetMove>();
   const ceiling = input.economics?.cplCeilingCents ?? null;
-  if (ceiling == null || !(ceiling > 0)) return out;
+  if (ceiling == null || !(ceiling > 0) || input.economics?.outcomesUnlike) return out;
   const read = input.campaigns
     .filter((c) => c.budgetResourceName && c.budgetShared === false && c.dailyBudgetMicros > 0
       && c.costMicros >= THRESHOLDS.campaignMinSpendMicros && c.conversions >= TARGET_MIN_CONVERSIONS)
@@ -1691,6 +1700,8 @@ function budgetMoves(input: AuditInput, biddingAllows: (c: CampaignRow) => boole
       // The raise is at most what the donor really stops spending, not what its budget drops by.
       const real = Math.floor(realReductionMicros(d.c.dailySpend, d.c.dailyBudgetMicros - downCents * 10_000) / 10_000);
       const upCents = Math.min(downCents, receiverCap, real);
+      // Unlike or unread kinds of result are not ranked against each other on cost.
+      if ((d.c.outcome !== undefined || r.c.outcome !== undefined) && !comparableOnCost([d.c.outcome, r.c.outcome])) continue;
       if (!(upCents > 0)) continue;
       donors.splice(i, 1);
       out.set(r.c.id, { donor: d.c, downCents, upCents, spend: d.c.dailySpend!, donorCpaCents: d.cpa, receiverCpaCents: r.cpa, ceilingCents: ceiling });
@@ -1878,6 +1889,8 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
     ? budgetMoves(input, (c) => biddingByCampaign.get(c.id)?.mayProposeBudgetStep !== false, target?.cents ?? null)
     : new Map<string, BudgetMove>();
 
+  const accountTarget = target;
+
   // ── 1. Campaign-level: budget-limited, rank-limited, converting nothing ────
   for (const c of input.campaigns) {
     if (c.costMicros < THRESHOLDS.campaignMinSpendMicros) continue;
@@ -1889,6 +1902,8 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
     const cpaCents = costPerOutcomeReadable && c.conversions >= 1
       ? Math.round(microsToCents(c.costMicros) / c.conversions)
       : null;
+    // A cost-per-lead figure judges leads. Not a campaign whose conversions mix kinds, nor a client whose outcomes do.
+    const target = input.economics?.outcomesUnlike || c.outcome?.kind === "mixed" ? null : accountTarget;
     /** Over target by enough to be a finding rather than rounding. */
     const overTarget = cpaCents != null && target != null
       && cpaCents > Math.round(target.cents * THRESHOLDS.cpaOverTargetRatio);
@@ -1971,14 +1986,24 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       // budget, then Ask the client) and this row is marked for it instead of
       // standing as a separate thing to approve. Nothing is dropped: the row
       // stays, carries `atApprovedBudget`, and feeds that card.
-      const routedToClient = !move && (approvedBudgetReached === true || consentClampedOut) && converting && !overTarget && biddingAllowsBudget;
+      // Asking the client for more needs the same return and capacity; the room is what is being asked for.
+      const askable = spendBasisGap({ confirmedReturn: confirmedReturn(input.economics?.confirmedByCampaign?.[c.id]), capacity: input.economics?.capacity, room: true }) == null;
+      const routedToClient = !move && askable && (approvedBudgetReached === true || consentClampedOut) && converting && !overTarget && biddingAllowsBudget;
       if (routedToClient) {
         accounting.budgetRoutedToClient.push({
           campaignName: c.name, accountMonthlyCents: accountBudgetMonthlyCents,
           approvedMonthlyCents: approvedBudgetMonthlyCents as number,
         });
       }
-      const propose = converting && !overTarget && biddingAllowsBudget && (Boolean(c.budgetResourceName) || isMeta) && !routedToClient;
+      // Lost impressions are not a reason to spend. A raise needs confirmed return, capacity and room in the approved budget.
+      const gap = spendBasisGap({
+        confirmedReturn: confirmedReturn(input.economics?.confirmedByCampaign?.[c.id]), capacity: input.economics?.capacity,
+        room: !hasApproved ? null : reliesOnConsent || reliesOnAutoConsent
+          || (!consentClampedOut && approvedBudgetReached !== true && accountMonthlyAfterCents <= (approvedBudgetMonthlyCents as number)),
+      });
+      const wouldPropose = converting && !overTarget && biddingAllowsBudget && (Boolean(c.budgetResourceName) || isMeta) && !routedToClient;
+      const propose = wouldPropose && (Boolean(move) || gap == null);
+      const observe = wouldPropose && !propose;
 
       const headline = routedToClient
         ? `"${c.name}" is capped at the budget the client approved — more is the client's decision`
@@ -1990,6 +2015,8 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
             ? `"${c.name}" is budget-capped, and each conversion costs $${((cpaCents ?? 0) / 100).toFixed(2)} against a $${((target?.cents ?? 0) / 100).toFixed(2)} target`
             : !biddingAllowsBudget
               ? `"${c.name}" is budget-capped, and its bidding does not have the conversions to survive being moved`
+            : observe
+              ? `"${c.name}" is held back by its daily budget, and no increase is recommended`
             : underTarget
               ? `"${c.name}" is budget-capped and converting under target — it loses ${pct(budgetLost)} of impressions to budget`
               : `"${c.name}" is budget-capped and converting — it loses ${pct(budgetLost)} of impressions to budget`;
@@ -2017,6 +2044,9 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
                 + `a month — under the ${TARGET_STRATEGY_MIN_CONVERSIONS_30D} per campaign per 30 days the platform publishes as the minimum for one. A budget move of this size `
                 + `restarts that strategy's learning period, and this campaign has nothing to come out of it with. Get the conversions up, or move it to a `
                 + `strategy with no target, and then the cap is worth lifting.`
+            : observe
+              ? `The campaign gave up ${pct(budgetLost)} of its available impressions to its daily budget. That alone is not a reason to spend more: ${gap}. `
+                + `Look at what it buys and how it ranks: the searches, the ads and the page they land on.`
             : `The campaign gave up ${pct(budgetLost)} of its available impressions because the daily budget ran out, while producing `
               + `${c.conversions.toFixed(1)} conversions on ${usd(c.costMicros)}${cpaCents != null ? ` at $${(cpaCents / 100).toFixed(2)} each` : ""}. `
               + `Raising budget buys more of what already works.`;
@@ -2085,6 +2115,8 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
         impactAssumption: !propose
           ? (routedToClient
             ? `No impact claimed: the cap is the budget the client approved, so more budget is a request to them and not a change this proposes.`
+            : observe
+              ? `No impact claimed: no increase is recommended because ${gap}.`
             : !zeroMeansZero
               ? `No figure claimed: the conversion column on this account cannot be read, so there is nothing to work a return out of.`
               : !converting
@@ -2120,6 +2152,8 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
           ? "Budget guard: max 2× and max $100/day movement per run, and refused entirely if the budget has moved since this was worked out."
           : routedToClient
             ? "No API change proposed — this account is spending the budget the client approved, so more is the client's decision to make."
+          : observe
+            ? "No API change proposed: more spend needs a confirmed return, capacity and room in the approved budget."
           : !zeroMeansZero
             ? "No API change proposed — this engine does not spend more on an account whose conversion column it cannot read."
             : overTarget
@@ -2430,6 +2464,10 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       rankRuleAlsoFired: rankLost > THRESHOLDS.rankLostShare,
     });
     headroomReadings.push({ verdict: head.verdict, silence: head.silence });
+    const headGap = spendBasisGap({
+      confirmedReturn: confirmedReturn(input.economics?.confirmedByCampaign?.[c.id]), capacity: input.economics?.capacity,
+      room: !hasApproved ? null : approvedBudgetReached !== true,
+    });
     if (head.verdict === "room" && head.extraConversions != null && head.extraSpendMicros != null) {
       out.push({
         entityType: "campaign", entityId: `${c.id}:headroom`, entityName: c.name, campaignId: c.id,
@@ -2446,7 +2484,10 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
         title: head.lever === "rank"
           ? `"${c.name}" buys conversions ${pct(head.marginShare ?? 0)} under target and gives up ${pct(head.lostShare ?? 0)} of its impressions to Ad Rank`
           : `"${c.name}" buys conversions ${pct(head.marginShare ?? 0)} under target and gives up ${pct(head.lostShare ?? 0)} of its impressions`,
-        summary: head.lever === "rank"
+        summary: headGap
+          ? `Each conversion costs $${((cpaCents ?? 0) / 100).toFixed(2)} against $${((target?.cents ?? 0) / 100).toFixed(2)}, and the campaign is reaching ${pct(c.impressionShare ?? 0)} of the `
+            + `searches it could. That is not a reason to spend more: ${headGap}. Ad relevance and the landing page win more of these searches without paying more.`
+          : head.lever === "rank"
           ? `Each conversion costs $${((cpaCents ?? 0) / 100).toFixed(2)} against $${((target?.cents ?? 0) / 100).toFixed(2)}, and the campaign is only reaching ${pct(c.impressionShare ?? 0)} of the `
             + `searches it could. What it gives up goes to Ad Rank rather than to the daily budget, so the money lever is what we are willing to pay `
             + `for a conversion — a higher bid, or a looser target on the strategy — and the margin against what a lead is worth is what makes paying `
@@ -2463,9 +2504,9 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
         // measured against what a lead is worth, and running that same figure
         // through the projected volume as well would turn one recorded number
         // into a dollar forecast of a change nobody has made.
-        estImpactCents: Math.round(head.extraConversions * 100),
+        estImpactCents: headGap ? 0 : Math.round(head.extraConversions * 100),
         impactUnit: "leads_month",
-        impactAssumption: headroomClaim(head, BUDGET_CAPTURE_RATE),
+        impactAssumption: headGap ? `No figure claimed: no increase is recommended because ${headGap}.` : headroomClaim(head, BUDGET_CAPTURE_RATE),
         changePayload: null,
         guardNote: "No API change proposed. A bid or a bid target is deliberately outside the guarded path, and the daily cap here is under the floor at which this engine proposes a budget move at all.",
       });

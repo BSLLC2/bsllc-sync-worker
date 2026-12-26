@@ -134,7 +134,10 @@ const TRACKING: TrackingFacts = {
     { id: "500", name: "Contact form", status: "ENABLED", category: "SUBMIT_LEAD_FORM", actionType: "WEBPAGE", primaryForGoal: true, countsIntoConversionsColumn: true, conversionsInWindow: 60, defaultValue: null, alwaysUseDefaultValue: null },
   ],
 };
+const PAID_BACK = { valueCents: 5_000_000, sales: 6, costCents: 300_000 };
 const ECON: ClientEconomics = {
+  // What a raise needs: a confirmed return above cost, capacity and an approved budget with room.
+  capacity: "yes", confirmedByCampaign: { "100": PAID_BACK, "200": PAID_BACK, "300": PAID_BACK, "400": PAID_BACK, "500": PAID_BACK, "600": PAID_BACK, "700": PAID_BACK, "800": PAID_BACK, "900": PAID_BACK, "901": PAID_BACK, "902": PAID_BACK },
   customerValueCents: null, customerValueFromClient: false, closeRatePct: null,
   cplCeilingCents: 4_600, cplCeilingMonth: "2026-10",
   // Recorded for the month: about what the account's three budgets add up to.
@@ -470,8 +473,8 @@ section("6. budget_limited on an account spending the budget the client approved
 
   const unset = evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: null, adBudgetMonth: null } }));
   const ur = find(unset.findings, "budget_limited", "Brand Awareness")[0];
-  ok("control: with no approved budget recorded the row is the ordinary Grow row, with its payload",
-    ur?.changePayload != null && ur.evidence.metrics.atApprovedBudget === undefined
+  ok("control: with no approved budget recorded nothing is routed and no spend is recommended",
+    ur != null && ur.changePayload == null && ur.evidence.metrics.atApprovedBudget === undefined
     && /No ad budget is recorded for this client/.test(ur.evidence.lines.join(" ")));
   const roomLeft = evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: 600_000 } }));
   ok("control: with room left under the approved budget raising it is not the client's decision",

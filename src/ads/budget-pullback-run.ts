@@ -6,6 +6,7 @@ import type pg from "pg";
 import { mappedAccounts, upsertFinding, supersedeFindings } from "./store.js";
 import { recentChanges, changesTo } from "./ops/common.js";
 import { readDailySpend } from "./budget-move.js";
+import { outcomeReads, readConfirmedByCampaign, readOutcomeRows, UNLIKE_OUTCOME_CLIENTS } from "./campaign-compare.js";
 import {
   PERSON_DAYS, PULLBACK_TYPE, RANK_DAYS, AVERAGE_DAYS, planPullback, planRestore, pullbackFinding, restoreFinding,
   type CutRecord, type PullbackBudget, type PullbackInput, type SpendDay,
@@ -115,6 +116,13 @@ export async function readPullbackInput(
     }
     return { thisMonth, last };
   });
+  // What each campaign's conversions are, and what is confirmed to have sold. Unread = no ranking on cost.
+  const outcomes = await orNull(async () => {
+    const out: Parameters<typeof outcomeReads>[0][number][] = [];
+    for (const accountId of accounts) out.push(...await readOutcomeRows(await args.customerFor(accountId), addDays(today, -RANK_DAYS), addDays(today, -1)));
+    return Object.fromEntries(outcomeReads(out));
+  });
+  const confirmed = await readConfirmedByCampaign(c, args.clientId, today);
   // A person's change since the first cut, not only in the last week.
   if (cuts && budgets && historyRead) {
     for (const [rn, cut] of Object.entries(cuts.last)) {
@@ -122,6 +130,7 @@ export async function readPullbackInput(
     }
   }
   return {
+    outcomes, confirmed, outcomesUnlike: UNLIKE_OUTCOME_CLIENTS.has(args.clientId),
     today, approvedCents: approved ? approved.cents : undefined, days, avgDaily, budgets,
     firstCutPrior: cuts?.thisMonth ?? null, lastMonthCuts: cuts?.last ?? null, personChanged: budgets && historyRead ? personChanged : null,
   };

@@ -27,6 +27,7 @@ import type pg from "pg";
 import { randomUUID } from "node:crypto";
 import { COUNTED_LEAD_SQL } from "./lead-filter.js";
 import { evidenceHash, materiallyChanged, ADS_RULESET_VERSION, type DerivedFinding, type ClientEconomics, type OutcomeFeedFacts, type MissingFigureWhy } from "./rules.js";
+import { readConfirmedByCampaign, UNLIKE_OUTCOME_CLIENTS } from "./campaign-compare.js";
 import { isListFinding, baseEntityId, batchOf, payloadKeys, withoutApplied } from "./list-items.js";
 import type { ClientServiceFacts } from "./service-relevance.js";
 import type { ResearchFacts, ResearchKeyword } from "./keyword-gap.js";
@@ -781,7 +782,11 @@ export async function clientEconomicsFor(
     budgetRaiseConsentCapPct: null,
     budgetRaiseAuto: false,
     budgetRaiseClientCeilingCents: null,
+    // Nothing records capacity yet: unanswered, so no rule says spend more on it.
+    capacity: null,
+    outcomesUnlike: UNLIKE_OUTCOME_CLIENTS.has(clientId),
   };
+  out.confirmedByCampaign = await readConfirmedByCampaign(c, clientId, windowEnd);
 
   try {
     const { rows } = await c.query<{

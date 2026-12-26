@@ -93,6 +93,7 @@ const usd = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
 // that converts and is budget-capped, one that spends without converting, a
 // spread of search terms either side of the $25/90d waste floor, and a branded
 // term that MUST be protected. No real client's numbers are in this file.
+const PAID_BACK = { valueCents: 5_000_000, sales: 6, costCents: 300_000 };
 const FIXTURE: AuditInput = {
   platform: "google_ads",
   accountId: "1234567890",
@@ -214,6 +215,9 @@ const FIXTURE: AuditInput = {
   // cost-per-lead ceiling they stated, plus the two figures a modelled
   // break-even is built from.
   economics: {
+    // What a raise needs: a confirmed return above cost, capacity and an approved budget with room.
+    adBudgetMonthlyCents: 10_000_000,
+    capacity: "yes", confirmedByCampaign: { "100": PAID_BACK, "200": PAID_BACK, "300": PAID_BACK, "400": PAID_BACK },
     customerValueCents: 240_000,       // $2,400 a customer
     customerValueFromClient: true,
     closeRatePct: 5,                   // → $120 a lead, modelled
@@ -722,7 +726,8 @@ async function main() {
     /over its cost target/.test(cappedUnderCheap?.guardNote ?? ""),
     cappedUnderCheap?.title ?? "none");
 
-  const noGoal = evaluate(withEconomics(null));
+  // No goal recorded, but the return, capacity and budget a raise needs are.
+  const noGoal = evaluate(withEconomics({ ...FIXTURE.economics!, customerValueCents: null, closeRatePct: null, cplCeilingCents: null }));
   const cappedNoGoal = noGoal.find((f) => f.findingType === "budget_limited" && f.entityName === "Search — Core Services");
   ok("with no goal recorded the budget increase is still proposed",
     cappedNoGoal?.applicability === "api", "a missing target is not a reason to stop working the account");
@@ -730,6 +735,16 @@ async function main() {
     cappedNoGoal?.estImpactCents === 0
       && /nothing on this client's record says what one is worth/.test(cappedNoGoal?.impactAssumption ?? ""),
     "spending more is not a benefit, and without a customer value there is nothing to price the extra conversions against");
+  const unproven = evaluate(withEconomics(null)).find((f) => f.findingType === "budget_limited" && f.entityName === "Search — Core Services");
+  ok("lost impressions alone recommend no spend: no confirmed return, capacity or approved budget is an observation",
+    unproven?.applicability === "vendor" && unproven.changePayload == null && unproven.estImpactCents === 0
+      && /no increase is recommended/.test(unproven.title) && /no confirmed return is recorded for it, capacity to take on more work is not recorded, no approved ad budget is recorded/.test(unproven.summary),
+    unproven?.summary ?? "none");
+  for (const [name, over] of [["a return at or under cost", { confirmedByCampaign: { "100": { valueCents: 100, sales: 6, costCents: 300_000 } } }],
+    ["capacity not recorded", { capacity: null }], ["no capacity", { capacity: "no" as const }], ["two sales only", { confirmedByCampaign: { "100": { valueCents: 5_000_000, sales: 2, costCents: 300_000 } } }]] as const) {
+    const f = evaluate(withEconomics({ ...FIXTURE.economics!, ...over })).find((x) => x.findingType === "budget_limited" && x.entityName === "Search — Core Services");
+    ok(`no raise with ${name}`, f?.changePayload == null, f?.title ?? "none");
+  }
   ok("…and the evidence names the gap where the figure would have been",
     (cappedNoGoal?.evidence.lines ?? []).some((l) => l.includes("No cost-per-lead ceiling")),
     "silence is never a pass");
