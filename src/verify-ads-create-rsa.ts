@@ -50,7 +50,7 @@ async function healthcare_reuse() {
 }
 
 /** The app's tests pin the same hash: change both copies and both pins together. */
-const RULES_SHA = "c72c150ccf9f0bacf7f69fa898998ee9ec0ced0a23703d6d592dc8dd37785c1d";
+const RULES_SHA = "36d3450ad1a84b9b34f5ba6a1032c4ab1f3588208d4bf6accdaed58f39d89217";
 
 /** The pin, from payload to read-back and undo. */
 async function pinned_ads() {
@@ -112,7 +112,7 @@ async function written_by_ai() {
   for (const word of HEALTH_WORDS) ok(`the word list backs the allowlist up on ${word}`, healthRefusal(grounded({ services: [word] })) != null);
   for (const word of NOT_HEALTH_WORDS) ok(`a listed client is not blocked on ${word}`, healthRefusal(grounded({ adTexts: [word], industry: [word] })) == null);
   for (const [a, b] of LIMITED_ADS) ok(`nothing is taken from a running ad with ${a} / ${b}`, [a!, b!].every((l) => lineRefusal(l, "headline", base({ services: ["roof repair"], adTexts: [a!, b!] })) != null));
-  ok("three clients are listed, and each approved point names who, when and the record", AI_COPY_CLIENTS.length === 3 && AI_COPY_CLIENTS.map((c) => c.sellingPoints.length).join() === "3,0,19"
+  ok("three clients are listed, and each approved point names who, when and the record", AI_COPY_CLIENTS.length === 3 && AI_COPY_CLIENTS.map((c) => c.sellingPoints.length).join() === "6,0,19"
     && AI_COPY_CLIENTS.every((c) => c.sellingPoints.every((p) => approvalStands(p, "2026-12-26"))) && aiCopyClient("lbl-law") === null);
   ok("each client has its own frozen list", new Set(AI_COPY_CLIENTS.map((c) => c.sellingPoints)).size === 3 && AI_COPY_CLIENTS.every((c) => Object.isFrozen(c.sellingPoints)));
   const filled = AI_COPY_CLIENTS.map((c, n) => (n === 0 ? { ...c, sellingPoints: [...c.sellingPoints, { text: "A line", scope: "business", ...APPROVED }] } : c));
