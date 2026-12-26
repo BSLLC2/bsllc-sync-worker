@@ -173,17 +173,37 @@ export function historyFrom(rows: readonly AppliedRow[]): Applied[] {
 
 const FIELD_KIND: [string, ChangeKind][] = [["amount_micros", "budget"], ["cpc_bid_micros", "cpc_bid"], ["target_cpa_micros", "target_cpa"], ["target_roas", "target_roas"]];
 
-/** The client's applied changes, and platform edits by a person to `entities`. THROWS on a failed read. */
+/**
+ * A write that was started and never recorded: the platform may or may not hold it. A person approving the
+ * finding again afterwards is their record that they looked. Needs `e` (the event) and `f` (the finding).
+ */
+const UNRESOLVED = `e.action = 'apply_started' AND (f.applied_at IS NULL OR f.applied_at < e.at)
+  AND NOT EXISTS (SELECT 1 FROM ads_finding_events d WHERE d.finding_id = e.finding_id AND d.action IN ('applied','apply_failed') AND d.at > e.at)
+  AND NOT COALESCE(f.approved_at > e.at AND f.approved_by NOT LIKE 'automation:%', false)`;
+
+/** True where this finding has such a write. THROWS on a failed read. */
+export async function unrecordedApply(c: pg.Client, findingId: string): Promise<boolean> {
+  return (await c.query(`SELECT 1 FROM ads_finding_events e JOIN ads_findings f ON f.id = e.finding_id WHERE e.finding_id = $1 AND ${UNRESOLVED} LIMIT 1`, [findingId])).rows.length > 0;
+}
+
+/** The client's applied changes, writes that may have happened, and platform edits by a person to `entities`. THROWS on a failed read. */
 export async function readHistory(c: pg.Client, clientId: string, entities: readonly string[]): Promise<Applied[]> {
   // Reverted rows stay in: undoing a change does not give its allowance back.
   const { rows } = await c.query(
     `SELECT rollback_json, change_payload_json, evidence_json, applied_at, verify_at_28 FROM ads_findings
       WHERE client_id = $1 AND rollback_json IS NOT NULL AND applied_at IS NOT NULL`, [clientId]);
+  // Counted as if they happened: the cautious reading of "we do not know".
+  const unsure = (await c.query(`SELECT e.detail_json, e.at, f.evidence_json FROM ads_finding_events e JOIN ads_findings f ON f.id = e.finding_id
+      WHERE f.client_id = $1 AND ${UNRESOLVED}`, [clientId])).rows as any[];
   const people = (await c.query(
     `SELECT change_resource_name, changed_fields, changed_at FROM ads_change_events
       WHERE actor_kind = 'person' AND change_resource_name = ANY($1::text[])`, [entities])).rows as any[];
   return [
     ...historyFrom(rows as AppliedRow[]),
+    ...unsure.flatMap((r) => (JSON.parse(r.detail_json).intent as Proposed[]).map((m): Applied => ({
+      entity: m.entity, kind: m.kind, before: m.before, after: m.after, at: new Date(r.at).toISOString(), personEdit: false, measuredUntil: null,
+      pace: isPullback(r.evidence_json) ? "cut" : isRestore(r.evidence_json) ? "restore" : null,
+    }))),
     ...people.flatMap((r) => FIELD_KIND.filter(([f]) => String(r.changed_fields ?? "").includes(f)).map(([, kind]): Applied => ({
       entity: String(r.change_resource_name), kind, before: 1, after: 1, at: new Date(r.changed_at).toISOString(), personEdit: true, measuredUntil: null, pace: null,
     }))),

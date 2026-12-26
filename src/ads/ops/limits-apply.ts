@@ -62,7 +62,7 @@ export async function proposalsOf(x: LimitedChange): Promise<Proposed[] | null> 
  * `write` must apply AND record the change before it returns, so the next holder
  * of the lock sees it. A refusal or a failed read means `write` is never called.
  */
-export async function limitedWrite(c: pg.Client, x: LimitedChange, write: () => Promise<void>): Promise<string | null> {
+export async function limitedWrite(c: pg.Client, x: LimitedChange, write: (moves: Proposed[]) => Promise<void>): Promise<string | null> {
   if (x.payload.op === "bidExperiment") {
     // One test per account and the share of the month, judged again with the tests read under the lock.
     return underClientLock(c, x.clientId, async () => {
@@ -77,12 +77,12 @@ export async function limitedWrite(c: pg.Client, x: LimitedChange, write: () => 
       } catch {
         return "Refused: could not read the tests already running. Nothing was changed.";
       }
-      await write();
+      await write([]);
       return null;
     });
   }
   if (!["budgets", "keywordBids", "bidTargets"].includes(x.payload.op)) {
-    await write();
+    await write([]);
     return null;
   }
   return underClientLock(c, x.clientId, async () => {
@@ -100,7 +100,7 @@ export async function limitedWrite(c: pg.Client, x: LimitedChange, write: () => 
       const why = limitRefusal({ ...p, overPace }, history, x.now);
       if (why) return `Refused: ${why}. Nothing was changed.`;
     }
-    await write();
+    await write(proposals);
     return null;
   });
 }

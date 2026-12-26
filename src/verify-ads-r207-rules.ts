@@ -146,6 +146,7 @@ async function database(x: Experiment | null) {
       evidence_json text, applied_at timestamptz, verify_at_28 timestamptz);
     CREATE TABLE ads_change_events (actor_kind text, change_resource_name text, changed_fields text, changed_at timestamptz);
     CREATE TABLE ads_finding_events (id text, finding_id text, action text, actor text, note text, detail_json text, at timestamptz DEFAULT now());
+    ALTER TABLE ads_findings ADD approved_at timestamptz, ADD approved_by text;
     CREATE TABLE ads_autonomy_switches (scope text, client_id text, operation text, stopped boolean, covers text);
     CREATE TABLE app_settings (key text, value text); CREATE TABLE automation_actors (enabled boolean, permissions_json text);
     CREATE TABLE clients (id text, status text, healthcare boolean);

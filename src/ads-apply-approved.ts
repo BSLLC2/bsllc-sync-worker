@@ -13,6 +13,7 @@ import { budgetConsentVerdict } from "./ads/budget-consent.js";
 import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
 import { limitedWrite } from "./ads/ops/limits-apply.js";
+import { unrecordedApply } from "./ads/ops/change-limits.js";
 import { autoRequestRefusal, fileAutoUndos, monitorExperiments } from "./ads/ops/undo-run.js";
 import { isAutomationApproval } from "./ads/autonomy/recheck.js";
 import { gatherOpsFacts } from "./ads/ops/facts.js";
@@ -102,10 +103,11 @@ async function budgetConsentRefusal(c: pg.Client, r: Pending, google: GoogleAdsA
   return budgetConsentVerdict(after, approved, await budgetRaiseConsentFor(c, r.client_id));
 }
 
-async function main() {
-  const dryRun = process.argv.slice(2).includes("--dry-run");
+/** `api` is handed in only by the end-to-end check, which gives it a fake platform. */
+export async function main(argv: string[] = process.argv.slice(2), api?: GoogleAdsApi) {
+  const dryRun = argv.includes("--dry-run");
   const cfg = loadConfig();
-  const api = new GoogleAdsApi({ client_id: cfg.clientId, client_secret: cfg.clientSecret, developer_token: cfg.developerToken });
+  api ??= new GoogleAdsApi({ client_id: cfg.clientId, client_secret: cfg.clientSecret, developer_token: cfg.developerToken });
   const google = new GoogleAdsAdapter(api, cfg);
   const meta = new MetaAdapter(loadMetaConfig());
   const adapterFor = (platform: string) => (platform === "meta" ? meta : google);
@@ -186,6 +188,17 @@ async function main() {
     }
 
     async function applyOne(r: Pending) {
+      // An earlier run sent this and could not record it. Never sent again without a person approving it anew.
+      if (!dryRun && await unrecordedApply(c, r.id)) {
+        tally.blocked++;
+        const why = "Refused: an earlier run started this change and did not record the result. Check it in the account, then approve it again if it is still needed. Nothing was changed.";
+        console.log(`\n⛔ ${r.title}\n   ${why}`);
+        const { rows: last } = await c.query<{ action: string }>(`SELECT action FROM ads_finding_events WHERE finding_id = $1 ORDER BY at DESC LIMIT 1`, [r.id]);
+        if (last[0]?.action !== "apply_unconfirmed") await logEvent(c, r.id, "apply_unconfirmed", ACTOR, why, null);
+        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+        return;
+      }
+
       // ── 000. Batch guards: contradiction, stacked budget, rank-limited.
       const g = guards.refused.get(r.id);
       if (g) {
@@ -317,7 +330,9 @@ async function main() {
       const limited = await limitedWrite(c, {
         clientId: r.client_id, payload, approvedBy: r.approved_by, evidenceJson: r.evidence_json, platform: r.platform,
         customer: () => google.handle(accountId), now: new Date(),
-      }, async () => {
+      }, async (moves) => {
+      // Written first: if the record after the platform write fails, this is what stops a second send.
+      await logEvent(c, r.id, "apply_started", ACTOR, "Sending this change to the platform.", JSON.stringify({ intent: moves }));
       const out = r.platform === "google_ads"
         ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns, facts)
         : await adapter.apply(payload.op, payload.body);
@@ -368,8 +383,10 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  const msg = e?.errors?.map((x: any) => x.message).join("; ") || (e instanceof Error ? e.message : String(e));
-  console.error(msg);
-  process.exit(1);
-});
+if (process.argv[1] && /ads-apply-approved\.(ts|js)$/.test(process.argv[1])) {
+  main().catch((e) => {
+    const msg = e?.errors?.map((x: any) => x.message).join("; ") || (e instanceof Error ? e.message : String(e));
+    console.error(msg);
+    process.exit(1);
+  });
+}
