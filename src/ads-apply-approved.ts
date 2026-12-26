@@ -16,6 +16,7 @@ import { limitedWrite } from "./ads/ops/limits-apply.js";
 import { unrecordedApply } from "./ads/ops/change-limits.js";
 import { observe, resultUnknown, type Target } from "./ads/ops/settle.js";
 import { settleUnclear, startDetail } from "./ads/ops/settle-run.js";
+import { planUndo } from "./ads/ops/undo-settle.js";
 import { autoRequestRefusal, fileAutoUndos, monitorExperiments } from "./ads/ops/undo-run.js";
 import { isAutomationApproval } from "./ads/autonomy/recheck.js";
 import { gatherOpsFacts } from "./ads/ops/facts.js";
@@ -144,13 +145,36 @@ export async function main(argv: string[] = process.argv.slice(2), api?: GoogleA
       (adapter as GoogleAdsAdapter | MetaAdapter).bindAccount(accountId);
       console.log(`↩ rollback: ${r.title}`);
       if (dryRun) { console.log(`   (dry run — skipped)`); continue; }
-      const held = await autoRequestRefusal(c, r.id, r.client_id).catch(() => "could not read whether the automatic undo is still allowed");
-      if (held) { console.log(`   ⛔ ${held}`); continue; }
-      const out = await adapter.rollback(JSON.parse(r.rollback_json ?? "[]"));
-      const settled = await settleRollback(c, r.id, ACTOR, out);
-      if (settled === "failed") console.log(`   ✖ failed: ${out.message.slice(0, 300)}`);
-      else if (settled === "manual") console.log(`   ⚠ not finished, needs a person: ${out.rollbackPlan.join(" · ")}`);
-      else console.log(`   ✅ restored`);
+      // One run at a time: an undo another run is still sending is not one that got no answer.
+      const key = `ads-apply:${r.id}`;
+      if (!(await c.query<{ ok: boolean }>(`SELECT pg_try_advisory_lock(hashtext($1)) AS ok`, [key])).rows[0]?.ok) continue;
+      try {
+        const held = await autoRequestRefusal(c, r.id, r.client_id).catch(() => "could not read whether the automatic undo is still allowed");
+        if (held) { console.log(`   ⛔ ${held}`); continue; }
+        const plan = await planUndo(c, { findingId: r.id, platform: r.platform, priorValues: JSON.parse(r.rollback_json ?? "[]"), customer: () => google.handle(accountId), now: new Date() });
+        if (plan.kind === "wait") { console.log(`   ⏳ the last undo got no answer, too soon to try again`); continue; }
+        if (plan.kind === "hold") {
+          await settleRollback(c, r.id, ACTOR, { ok: true, message: "", result: null, rollbackPlan: [`${plan.found}. Check the account.`] });
+          console.log(`   ⚠ held for a person: ${plan.found}`);
+          continue;
+        }
+        let out = { ok: true, message: "", result: { confirmedFromAccount: true } as unknown, rollbackPlan: [] as string[] };
+        if (plan.kind === "send") {
+          await logEvent(c, r.id, "rollback_started", ACTOR, "Sending the undo to the platform.", null);
+          out = await adapter.rollback(plan.priorValues);
+          if (!out.ok && resultUnknown(out.message)) {
+            await logEvent(c, r.id, "rollback_unclear", ACTOR, `The platform did not say whether the undo happened: ${out.message.slice(0, 300)}`, null);
+            console.log(`   ? result unknown, a later run reads the account: ${out.message.slice(0, 300)}`);
+            continue;
+          }
+        }
+        const settled = await settleRollback(c, r.id, ACTOR, out);
+        if (settled === "failed") console.log(`   ✖ failed: ${out.message.slice(0, 300)}`);
+        else if (settled === "manual") console.log(`   ⚠ not finished, needs a person: ${out.rollbackPlan.join(" · ")}`);
+        else console.log(`   ✅ restored`);
+      } finally {
+        await c.query(`SELECT pg_advisory_unlock(hashtext($1))`, [key]);
+      }
     }
 
     // ── 2. Approved changes ─────────────────────────────────────────────────

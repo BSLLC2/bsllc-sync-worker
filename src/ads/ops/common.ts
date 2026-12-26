@@ -66,6 +66,8 @@ export interface OpsFacts {
   /** Applied ad group splits and watched audience lists, from the record. Null = unread. */
   splits?: readonly { newAdGroup: string; item: SplitItem; appliedAt: string }[] | null;
   observed?: readonly { campaignResourceName: string; resourceNames: readonly string[]; appliedAt: string }[] | null;
+  /** Loaded only by the change-set command: what a new campaign is checked against. */
+  launch?: { clientId: string; clientName: string; otherClients: readonly string[] | null; writeAuthority: string | null };
   /** True where no person pressed Approve. */
   automation: boolean;
   now: Date;
@@ -79,6 +81,8 @@ export interface OpCtx {
   facts: OpsFacts;
   /** URLs known to be failing policy review. */
   brokenUrls?: readonly string[];
+  /** Reads a landing page. Handed in only by checks. */
+  fetch?: (url: string, init?: any) => Promise<{ status: number; text: () => Promise<string> }>;
 }
 
 export interface OpResult { priorValues: PriorValue[]; rollback: string[]; results: { op: string; detail: unknown }[] }

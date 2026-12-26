@@ -261,7 +261,7 @@ async function scenarios() {
   await spendRecord("c-undo", u, 40e6);
   await run();
   ok("granted: it files, undoes and records", writes(u) === 1 && (await finding("u1")).status === "reverted" && status() !== 3
-    && (await events("u1")).map((x) => x.action).join() === "rollback_requested,rolled_back", await said("u1"));
+    && (await events("u1")).map((x) => x.action).join() === "rollback_requested,rollback_started,rolled_back", await said("u1"));
   await db.query(`UPDATE automation_actors SET permissions_json = '["budget_return"]'`);
 
   // The write happens and the record fails.
@@ -293,6 +293,7 @@ async function scenarios() {
 
   await unclear();
   await structureAndAudiences();
+  await undoUnclear();
 
   // Other operations go through the same run untouched by the limits.
   const PAGE = "https://example.com/roof";
@@ -365,6 +366,48 @@ async function unclear() {
   dark.a.down = false;
   await run();
   ok("a held one is read again, and settles when the account answers", (await finding(dark.id)).status === "verifying" && writes(dark.a) === 1, await said(dark.id));
+  await clear();
+}
+
+/** An undo with no answer: read first, send only what is not back. */
+async function undoUnclear() {
+  const made = async (client: string) => {
+    const a = await account(client);
+    const id = `u-${client}`;
+    await approve(a, { id, op: "budgets", body: cut(100, 90) });
+    await run();
+    await db.query(`INSERT INTO ads_finding_events (id, finding_id, action, actor, at) VALUES (gen_random_uuid()::text, $1, 'rollback_requested', 'user-1', now())`, [id]);
+    return { a, id };
+  };
+  let x = await made("c-u-landed");
+  x.a.timeout = "after";
+  await run();
+  x.a.timeout = "";
+  ok("a timed-out undo is not recorded as failed", /rollback_started,rollback_unclear$/.test(await actions(x.id)) && (await finding(x.id)).status === "verifying", await actions(x.id));
+  const sent = writes(x.a);
+  await run();
+  ok("it had landed: recorded as reverted from the account, not sent again", (await finding(x.id)).status === "reverted" && writes(x.a) === sent, await said(x.id));
+
+  x = await made("c-u-lost");
+  x.a.timeout = "before";
+  await run();
+  x.a.timeout = "";
+  const before = writes(x.a);
+  await run();
+  ok("not landed: too soon to try again", writes(x.a) === before && (await finding(x.id)).status === "verifying");
+  await age(x.id);
+  await run();
+  ok("later it is sent again, once", (await finding(x.id)).status === "reverted" && writes(x.a) === before + 1, await said(x.id));
+
+  x = await made("c-u-dark");
+  x.a.timeout = "before";
+  await run();
+  x.a.timeout = "";
+  x.a.down = true;
+  const held = writes(x.a);
+  await run();
+  await run();
+  ok("an unread account is handed to a person, saying so, and nothing is sent", writes(x.a) === held && /could not be read/.test(await said(x.id)) && (await finding(x.id)).status === "verifying", await said(x.id));
   await clear();
 }
 
