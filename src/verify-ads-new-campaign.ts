@@ -117,7 +117,9 @@ async function main() {
   await refused("an unknown field", /does not know/, { network: "display" } as any);
   await refused("over the approved month", /above the/, { dailyBudgetUsd: 100 });
   await refused("no approved budget on record", /no approved monthly budget/, {}, { approvedMonthlyCents: null });
-  await refused("a client on hold", /on hold/, {}, { clientStatus: "paused" });
+  await refused("a client on hold", /status is paused/, {}, { clientStatus: "paused" });
+  await refused("a churned client", /status is churned/, {}, { clientStatus: "churned" });
+  await refused("a client with no status recorded", /status is not recorded/, {}, { clientStatus: null });
   await refused("healthcare", /healthcare/, {}, { healthcare: true });
   await refused("no change authority", /authority/, {}, { launch: { ...known().launch!, writeAuthority: "advice" } });
   await refused("without the change-set command's records", /run by hand/, {}, { launch: undefined });
@@ -154,7 +156,7 @@ async function main() {
   y = two();
   r = await run(y, enable([rn("campaigns", "50")]), { approvedMonthlyCents: 200_000 });
   ok("within it, the campaign is turned on", !r.error && y.w.campaigns[1].status === 2, r.error);
-  for (const [name, over, want] of [["by the automation", { automation: true }, /person/], ["for a client on hold", { clientStatus: "paused" }, /on hold/], ["for healthcare", { healthcare: true }, /healthcare/]] as const) {
+  for (const [name, over, want] of [["by the automation", { automation: true }, /person/], ["for a client on hold", { clientStatus: "paused" }, /status is paused/], ["for healthcare", { healthcare: true }, /healthcare/]] as const) {
     y = two();
     r = await run(y, enable([rn("campaigns", "50")]), over);
     ok(`not turned on ${name}`, want.test(r.error) && y.w.campaigns[1].status === 3, r.error);
