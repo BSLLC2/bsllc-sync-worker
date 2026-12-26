@@ -5,6 +5,7 @@
  * is the contract between the two, committed byte-identical in both repos.
  */
 import type { DerivedFinding } from "./rules.js";
+import { comparableOnCost, confirmedReturn, type ConfirmedRead, type OutcomeRead } from "./campaign-compare.js";
 
 export const PULLBACK_KIND = "budget_pullback";
 export const PULLBACK_TYPE = "budget_return";
@@ -42,6 +43,12 @@ export interface PullbackInput {
   personChanged: string[] | null;
   /** Budget resource name -> last month's cut. null = could not be read; absent = none. */
   lastMonthCuts?: Record<string, CutRecord> | null;
+  /** By campaign id, over RANK_DAYS. null or absent = not read: campaigns are then not ranked on cost against each other. */
+  outcomes?: Record<string, OutcomeRead> | null;
+  /** By campaign id: confirmed sales traced to its clicks. */
+  confirmed?: Record<string, ConfirmedRead> | null;
+  /** The client's outcomes are known to be of unlike kinds. */
+  outcomesUnlike?: boolean;
 }
 
 /** A budget the system lowered last month. */
@@ -78,6 +85,8 @@ export interface PullbackItem {
   floorMicros: number;
   fromDailyMicros: number;
   toDailyMicros: number;
+  /** Cut by the same share as others, because nothing here can rank them. */
+  equalShare?: true;
 }
 
 export interface PullbackPlan {
@@ -113,25 +122,44 @@ export function project(x: {
   };
 }
 
-/** Worst first: spend with nothing to show, then dearer than the client's average, then too little data by spend, then good ones. */
-function ranked(budgets: readonly PullbackBudget[], days: readonly SpendDay[], today: string): PullbackBudget[] {
-  const from = addDays(today, -RANK_DAYS);
-  const window = days.filter((r) => r.day >= from && r.day < today);
+/**
+ * The order to cut in, as groups: a group of one is cut as far as needed before the next; a larger group shares its cut by the
+ * same share of what each spends. Spend with nothing to show goes first. Then the lowest confirmed return, where every one left
+ * has one; else dearest per conversion, only where the conversions are alike; else all that are left, together.
+ */
+function ranked(x: PullbackInput, budgets: readonly PullbackBudget[]): PullbackBudget[][] {
+  const from = addDays(x.today, -RANK_DAYS);
+  const window = x.days!.filter((r) => r.day >= from && r.day < x.today);
   const stats = budgets.map((b) => {
     const ids = new Set(b.campaigns.map((c) => key(b.accountId, c.id)));
     const mine = window.filter((r) => ids.has(key(r.accountId, r.campaignId)));
     const answered = mine.filter((r) => r.conversions != null);
-    return { b, cost: sum(mine, (r) => r.costMicros), conv: answered.length ? sum(answered, (r) => r.conversions!) : null };
+    const sales = b.campaigns.map((c) => x.confirmed?.[c.id]).filter((s): s is ConfirmedRead => !!s);
+    const back = confirmedReturn(sales.length ? {
+      sales: sum(sales, (s) => s.sales), valueCents: sum(sales, (s) => s.valueCents), costCents: sum(sales, (s) => s.costCents),
+    } : null);
+    return { b, cost: sum(mine, (r) => r.costMicros), conv: answered.length ? sum(answered, (r) => r.conversions!) : null, sold: sales.length > 0, back };
   });
   const converting = stats.filter((s) => s.conv != null && s.conv > 0);
   const average = converting.length ? sum(stats, (s) => s.cost) / sum(converting, (s) => s.conv!) : null;
-  const scored = stats.map((s) => {
-    if (s.conv === 0 && s.cost >= (average ?? MEANINGFUL_MICROS)) return { ...s, tier: 0, score: s.cost };
+  const alike = !x.outcomesUnlike && (converting.length < 2 || (!!x.outcomes && comparableOnCost(
+    // On a shared budget, a campaign with no read converted nothing and has nothing to compare.
+    converting.flatMap((s) => s.b.campaigns.map((c) => x.outcomes![c.id]).filter((r) => r !== undefined || s.b.campaigns.length === 1)))));
+  // Across unlike things an average cost per conversion says nothing about how much spend should have brought one.
+  const bar = alike ? average ?? MEANINGFUL_MICROS : Math.max(average ?? 0, MEANINGFUL_MICROS);
+  type S = (typeof stats)[number];
+  const nothing = (s: S) => s.conv === 0 && !s.sold && s.cost >= bar;
+  const tie = (a: S, b: S) => a.b.budgetResourceName.localeCompare(b.b.budgetResourceName);
+  const first = stats.filter(nothing).sort((a, b) => b.cost - a.cost || tie(a, b)).map((s) => [s.b]);
+  const rest = stats.filter((s) => !nothing(s));
+  if (rest.length && rest.every((s) => s.back != null)) return [...first, ...rest.sort((a, b) => a.back! - b.back! || tie(a, b)).map((s) => [s.b])];
+  if (!alike || rest.some((s) => s.sold)) return rest.length ? [...first, rest.sort(tie).map((s) => s.b)] : first;
+  const scored = rest.map((s) => {
     if (s.conv == null || s.conv === 0) return { ...s, tier: 2, score: s.cost };
     const cpa = s.cost / s.conv;
     return { ...s, tier: cpa > average! ? 1 : 3, score: cpa };
   });
-  return scored.sort((a, b) => a.tier - b.tier || b.score - a.score || a.b.budgetResourceName.localeCompare(b.b.budgetResourceName)).map((s) => s.b);
+  return [...first, ...scored.sort((a, b) => a.tier - b.tier || b.score - a.score || tie(a, b)).map((s) => [s.b])];
 }
 
 const stop = (state: PullbackPlan["state"], why: string, projection: Projection | null = null): PullbackPlan =>
@@ -280,26 +308,43 @@ export function planPullback(x: PullbackInput, restoring: readonly string[] = []
   const items: PullbackItem[] = [];
   const skipped: PullbackPlan["skipped"] = [];
   let need = Math.ceil((over * CENT) / p.daysLeft);
-  for (const b of ranked(x.budgets, x.days, x.today)) {
+  for (const group of ranked(x, x.budgets)) {
     if (need < CENT) break;
-    const skip = (why: string) => skipped.push({ budgetResourceName: b.budgetResourceName, why });
-    if (restoring.includes(b.budgetResourceName)) { skip("It is being put back after last month's cut."); continue; }
-    if (person.has(b.budgetResourceName)) { skip("A person changed this budget in the last 7 days."); continue; }
-    const campaigns = b.campaigns.map((c) => ({ ...c, avgDailyMicros: Math.round(avg[key(b.accountId, c.id)] ?? 0) }));
-    const spend = sum(campaigns, (c) => c.avgDailyMicros);
-    const rate = Math.min(b.dailyMicros, spend);
-    // A cut of last month that was never restored still sets the floor.
-    const prior = x.firstCutPrior[b.budgetResourceName] ?? carried(x, b)?.priorMicros ?? b.dailyMicros;
-    const floor = Math.max(CENT, Math.ceil((prior * FLOOR_SHARE) / CENT) * CENT);
-    if (rate <= floor) { skip("Lowering it to half would save nothing."); continue; }
-    // Below what it really spends: a budget above that saves nothing.
-    const to = Math.max(floor, Math.floor((rate - need) / CENT) * CENT);
-    if (b.dailyMicros - to < MIN_CHANGE_MICROS) { skip("The change would be under $1 a day."); continue; }
-    items.push({
-      accountId: b.accountId, budgetResourceName: b.budgetResourceName, campaigns, avgDailyMicros: spend,
-      priorBudgetMicros: prior, floorMicros: floor, fromDailyMicros: b.dailyMicros, toDailyMicros: to,
-    });
-    need -= rate - to;
+    const pool: { b: PullbackBudget; campaigns: PullbackItem["campaigns"]; spend: number; rate: number; prior: number; floor: number }[] = [];
+    for (const b of group) {
+      const skip = (why: string) => skipped.push({ budgetResourceName: b.budgetResourceName, why });
+      if (restoring.includes(b.budgetResourceName)) { skip("It is being put back after last month's cut."); continue; }
+      if (person.has(b.budgetResourceName)) { skip("A person changed this budget in the last 7 days."); continue; }
+      const campaigns = b.campaigns.map((c) => ({ ...c, avgDailyMicros: Math.round(avg[key(b.accountId, c.id)] ?? 0) }));
+      const spend = sum(campaigns, (c) => c.avgDailyMicros);
+      const rate = Math.min(b.dailyMicros, spend);
+      // A cut of last month that was never restored still sets the floor.
+      const prior = x.firstCutPrior[b.budgetResourceName] ?? carried(x, b)?.priorMicros ?? b.dailyMicros;
+      const floor = Math.max(CENT, Math.ceil((prior * FLOOR_SHARE) / CENT) * CENT);
+      if (rate <= floor) { skip("Lowering it to half would save nothing."); continue; }
+      pool.push({ b, campaigns, spend, rate, prior, floor });
+    }
+    if (!pool.length) continue;
+    // The smallest same share of each one's spend that covers what is still needed, none below its floor.
+    let low = 0, share = 1;
+    if (pool.length > 1) for (let n = 0; n < 50; n++) {
+      const mid = (low + share) / 2;
+      if (sum(pool, (m) => Math.min(mid * m.rate, m.rate - m.floor)) >= need) share = mid; else low = mid;
+    }
+    const wanted = need;
+    for (const m of pool) {
+      if (need < CENT) break;
+      const cut = pool.length === 1 ? need : Math.min(share * m.rate, m.rate - m.floor, wanted);
+      // Below what it really spends: a budget above that saves nothing.
+      const to = Math.max(m.floor, Math.floor((m.rate - cut) / CENT) * CENT);
+      if (m.b.dailyMicros - to < MIN_CHANGE_MICROS) { skipped.push({ budgetResourceName: m.b.budgetResourceName, why: "The change would be under $1 a day." }); continue; }
+      items.push({
+        accountId: m.b.accountId, budgetResourceName: m.b.budgetResourceName, campaigns: m.campaigns, avgDailyMicros: m.spend,
+        priorBudgetMicros: m.prior, floorMicros: m.floor, fromDailyMicros: m.b.dailyMicros, toDailyMicros: to,
+        ...(pool.length > 1 ? { equalShare: true as const } : {}),
+      });
+      need -= m.rate - to;
+    }
   }
   const saved = sum(items, (i) => Math.min(i.fromDailyMicros, i.avgDailyMicros) - i.toDailyMicros);
   const remainingOverCents = Math.max(0, over - Math.round((saved * p.daysLeft) / CENT));
@@ -319,6 +364,7 @@ export function pullbackFinding(plan: PullbackPlan, i: PullbackItem, today: stri
     `Approved for the month: ${money(p.approvedCents)}. Spent so far: ${money(p.monthToDateCents)}.`,
     `At ${usd(p.dailyRateMicros)} a day for ${p.daysLeft} more day(s) the month reaches ${money(p.projectionCents)}.`,
     `This budget spent ${usd(i.avgDailyMicros)} a day over the last ${AVERAGE_DAYS} days.`,
+    ...(i.equalShare ? ["These campaigns cannot be ranked against each other on what is recorded, so each is lowered by the same share."] : []),
     ...(plan.remainingOverCents ? [`Even after today's changes the month projects ${money(plan.remainingOverCents)} over: no budget goes below half of where it started.`] : []),
   ];
   return {

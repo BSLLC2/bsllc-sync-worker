@@ -191,7 +191,7 @@
     "typecheck": "tsc --noEmit",
     "report-suspect-outcomes": "tsx src/report-suspect-outcomes.ts",
     "verify-r207-measurement": "tsx src/verify-r207-measurement.ts",
-    "verify:ads-autonomy": "tsx src/verify-ads-autonomy.ts && tsx src/verify-ads-acceptance.ts && tsx src/verify-ads-budget-pullback.ts",
+    "verify:ads-autonomy": "tsx src/verify-ads-autonomy.ts && tsx src/verify-ads-acceptance.ts && tsx src/verify-ads-budget-pullback.ts && tsx src/verify-ads-campaign-compare.ts",
     "set-task-category": "tsx src/set-task-category.ts",
     "set-client-status": "tsx src/set-client-status.ts",
     "set-client-modules": "tsx src/set-client-modules.ts",
