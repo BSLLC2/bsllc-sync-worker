@@ -14,6 +14,8 @@
  *   approved/applied/verifying/won/lost → do not touch the status. A change is
  *                      in flight or has been measured; a fresh detection must
  *                      not drag it backwards into the review queue.
+ *                      A LIST finding's applied row (list-items.ts) is left as
+ *                      it is, and items not yet applied go to a further row.
  *   reverted         → treat like dismissed. We put it back on purpose.
  *
  * Every branch writes an ads_finding_events row, including the machine ones, so
@@ -25,6 +27,7 @@ import type pg from "pg";
 import { randomUUID } from "node:crypto";
 import { COUNTED_LEAD_SQL } from "./lead-filter.js";
 import { evidenceHash, materiallyChanged, ADS_RULESET_VERSION, type DerivedFinding, type ClientEconomics, type OutcomeFeedFacts, type MissingFigureWhy } from "./rules.js";
+import { isListFinding, baseEntityId, batchOf, payloadKeys, withoutApplied } from "./list-items.js";
 import type { ClientServiceFacts } from "./service-relevance.js";
 import type { ResearchFacts, ResearchKeyword } from "./keyword-gap.js";
 import type { IdeaReview } from "./idea-relevance.js";
@@ -42,11 +45,50 @@ export type Actor = string;
 export interface UpsertResult {
   id: string;
   outcome: "created" | "refreshed" | "reopened" | "left_dismissed" | "left_in_flight";
+  /** The key of the row, which for a list finding can be `<entity id>#2`. */
+  entityId: string;
 }
 
 /** Statuses where a human decision or a live change is already in play. */
 const IN_FLIGHT = ["approved", "applied", "verifying", "won", "lost"];
 const SETTLED = ["dismissed", "reverted"];
+
+interface KeyRow { id: string; entity_id: string; status: string; applied_at: Date | null; change_payload_json: string | null }
+
+/** A row whose change reached the account: the record of what was done, never rewritten. */
+const APPLIED_SQL = "(applied_at IS NOT NULL OR status IN ('applied','verifying','won','lost'))";
+const parsePayload = (t: string | null) => (t ? JSON.parse(t) as DerivedFinding["changePayload"] : null);
+
+/** Every list item already approved or applied on an account. THROWS on a failed read. */
+export async function appliedListItems(c: pg.Client, clientId: string, platform: string, accountId: string): Promise<Set<string>> {
+  const { rows } = await c.query<KeyRow>(
+    `SELECT entity_id, change_payload_json FROM ads_findings
+      WHERE client_id = $1 AND platform = $2 AND account_id = $3 AND (status = 'approved' OR ${APPLIED_SQL})`,
+    [clientId, platform, accountId]);
+  return new Set(rows.flatMap((r) => payloadKeys(parsePayload(r.change_payload_json), r.entity_id)));
+}
+
+/**
+ * Which row of a list a detection belongs to: the newest, or a further one when
+ * the newest is an applied record and the detection holds something not yet in
+ * any record. A record with no stored items says nothing about what was done,
+ * so it keeps the list locked.
+ */
+async function listSlot(c: pg.Client, key: unknown[], f: DerivedFinding): Promise<DerivedFinding> {
+  const base = baseEntityId(f.entityId);
+  const { rows } = await c.query<KeyRow & { is_record: boolean }>(
+    `SELECT entity_id, change_payload_json, ${APPLIED_SQL} AS is_record FROM ads_findings
+      WHERE client_id = $1 AND platform = $2 AND account_id = $3 AND finding_type = $5
+        AND (entity_id = $4 OR starts_with(entity_id, $4 || '#'))`,
+    [...key, base, f.findingType]);
+  const latest = rows.sort((a, b) => batchOf(b.entity_id) - batchOf(a.entity_id))[0];
+  if (!latest) return f;
+  const records = rows.filter((r) => r.is_record);
+  const done = records.map((r) => payloadKeys(parsePayload(r.change_payload_json), r.entity_id));
+  const changePayload = withoutApplied(f.changePayload, base, new Set(done.flat()));
+  const next = latest.is_record && changePayload != null && done.every((keys) => keys.length > 0);
+  return { ...f, changePayload, entityId: next ? `${base}#${batchOf(latest.entity_id) + 1}` : latest.entity_id };
+}
 
 export async function upsertFinding(
   c: pg.Client,
@@ -56,6 +98,7 @@ export async function upsertFinding(
   f: DerivedFinding,
   actor: Actor,
 ): Promise<UpsertResult> {
+  if (isListFinding(f.findingType)) f = await listSlot(c, [clientId, platform, accountId], f);
   const hash = evidenceHash(f.evidence.metrics);
   /**
    * WHERE THE ORDER IS PERSISTED, so the app never re-decides it.
@@ -116,7 +159,7 @@ export async function upsertFinding(
     const newId = rows[0]?.id;
     if (!newId) throw new Error("ads_findings insert returned no id.");
     await logEvent(c, newId, "detected", actor, f.title, JSON.stringify({ hash, estImpactCents: f.estImpactCents }));
-    return { id: newId, outcome: "created" };
+    return { id: newId, outcome: "created", entityId: f.entityId };
   }
 
   // A change is in flight or already measured. Refresh nothing that would
@@ -125,7 +168,7 @@ export async function upsertFinding(
   // the 14/28-day check depends on.
   if (IN_FLIGHT.includes(existing.status)) {
     await c.query(`UPDATE ads_findings SET last_seen_at = now(), times_seen = times_seen + 1 WHERE id = $1`, [existing.id]);
-    return { id: existing.id, outcome: "left_in_flight" };
+    return { id: existing.id, outcome: "left_in_flight", entityId: f.entityId };
   }
 
   // Settled by a human. The ONLY thing that brings it back is the evidence
@@ -139,7 +182,7 @@ export async function upsertFinding(
     const machineClosed = isMachineClosure(existing.dismissed_by, existing.dismissed_reason, actor);
     if (!machineClosed && !materiallyChanged(existing.evidence_hash, hash)) {
       await c.query(`UPDATE ads_findings SET last_seen_at = now() WHERE id = $1`, [existing.id]);
-      return { id: existing.id, outcome: "left_dismissed" };
+      return { id: existing.id, outcome: "left_dismissed", entityId: f.entityId };
     }
     await c.query(
       `UPDATE ads_findings SET
@@ -168,7 +211,7 @@ export async function upsertFinding(
         : `Evidence moved since it was dismissed — re-raised for another look.`,
       JSON.stringify({ previousHash: existing.evidence_hash, hash, estImpactCents: f.estImpactCents }),
     );
-    return { id: existing.id, outcome: "reopened" };
+    return { id: existing.id, outcome: "reopened", entityId: f.entityId };
   }
 
   // Still awaiting a decision: same finding, newer numbers.
@@ -196,7 +239,7 @@ export async function upsertFinding(
   if (materiallyChanged(existing.evidence_hash, hash)) {
     await logEvent(c, existing.id, "updated", actor, "Evidence refreshed.", JSON.stringify({ previousHash: existing.evidence_hash, hash }));
   }
-  return { id: existing.id, outcome: "refreshed" };
+  return { id: existing.id, outcome: "refreshed", entityId: f.entityId };
 }
 
 /**
@@ -604,7 +647,7 @@ export function derivedBrandPatterns(r: { name: string; aliases: string | null; 
   for (const a of (r.aliases ?? "").split(",")) add(a);
   // The bare domain label ("ohiocommunityhealth" from ohiocommunityhealth.com)
   // catches branded queries typed as a URL.
-  if (r.seo_domain) add(r.seo_domain.replace(/^www\./, "").split(".")[0]);
+  if (r.seo_domain) add(r.seo_domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(".")[0]);
   return Array.from(out);
 }
 

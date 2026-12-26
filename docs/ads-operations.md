@@ -59,3 +59,10 @@ The model call is in the app (`server/ads-copy-writer.ts`); this repo has no mod
 - No recorded competitor names (null or empty): no AI wording.
 - Healthcare: `clients.healthcare` true always refuses; the list is the gate; health words in the name, industry, services, ads or page text still refuse.
 - Order: this repo first (the app writes nothing until `evidence.copy` exists), then the app.
+
+## Legal copy rules and fresh wording (2026-12-26, held for Codex)
+
+- `ad-copy-rules.ts` (same file in the app, hash pinned, params version 9): every line, AI or reused, passes `lawLine`, and every ad `lawAd`, each refusal naming its rule. Checked when written and again before apply. Objective claims run only as approved points (who, when, record).
+- Fresh wording with no checkable fact may run for a listed non-healthcare client. The app's second model must classify it and find no claim off record; the worker accepts it only where the item lists it in `checked`.
+- A below-average expected click rate or ad relevance also asks for a new ad, with the same caps.
+- Healthcare reuse-only ads (`HEALTHCARE_REUSE_ADS`) are OFF. Turning them on needs the owner's policy approval and Codex, plus the app's `ad_wording` gate and manual-approve refusal.

@@ -12,13 +12,15 @@
  */
 import { negTokens, negativeBlocks, type NegativeMatchType } from "../negative-match.js";
 
+import { MIN_CLICKS_FOR_WASTED_TERM } from "../evidence-strength.js";
 import { matchesRecordedName } from "../competitor-names.js";
 import { serviceBlockVerdict, type ConfirmedService } from "../service-relevance.js";
 
 export const OPERATION = "exact_negative" as const;
 export const FINDING_TYPE = "exact_negative_term" as const;
 
-/** Spend on a term must pass this share of the value of one lead. */
+/** Spend on a term must pass this share of the value of one lead, or the
+ *  client's approved cost-per-lead ceiling, whichever is smaller. */
 export const CUT_VALUE_SHARE = 0.5;
 /** …or this smaller share where the term carries another business's recorded name. */
 export const NAMED_CUT_VALUE_SHARE = 0.2;
@@ -33,6 +35,8 @@ export type BlockReason =
   | "protected" | "brand" | "service" | "already_negated" | "human_changed" | "not_mature"
   | "economics_unknown" | "converted" | "matches_live_keyword" | "deliberate_target"
   | "tied_to_lead_or_deal" | "lead_data_unread" | "below_spend_share"
+  /** One click is one person, not a pattern. */
+  | "too_few_clicks"
   /** Something a protection needs could not be read; `evidence.unread` names it. */
   | "inputs_unread";
 
@@ -65,7 +69,11 @@ export interface ExactNegInput {
   /** Terms a lead or deal may have come from. Null = unread. */
   leadTiedTerms: readonly string[] | null;
   /** Null = not recorded. */
-  economics: { customerValueCents: number | null; closeRatePct: number | null; clickToLeadDays: number | null; cutValueCents: number | null };
+  economics: {
+    customerValueCents: number | null; closeRatePct: number | null; clickToLeadDays: number | null; cutValueCents: number | null;
+    /** The client's recorded, approved cost-per-lead ceiling. Null or absent = not recorded. */
+    cplCeilingCents?: number | null;
+  };
   /** The account's recorded keyword changes. Null = unread or stale. */
   humanChangeEvents: readonly HumanChangeEvent[] | null;
   competitorNames: readonly string[] | null;
@@ -83,6 +91,8 @@ export interface ExactNegCandidate {
   thresholdsUsed: {
     spendShare: number; cutValueCents: number | null; spendThresholdMicros: number | null;
     clickToLeadDays: number; clickToLeadSource: "client" | "default"; namedBusiness: boolean;
+    /** Which figure set the threshold. Null = neither is recorded. */
+    spendBasis: "lead_value" | "cpl_ceiling" | null;
   };
   blockedBy: BlockReason[];
   expectedEffect: { savedMicrosPer30d: number | null; basis: string };
@@ -186,6 +196,19 @@ export function rollbackFor(applied: ExactNegApplied): { kind: "negatives_added"
   return [{ kind: "negatives_added", campaign: applied.campaignName, resourceNames: [applied.criterionResourceName] }];
 }
 
+/**
+ * What a term must have spent, and which figure said so: the smaller of the
+ * share of one lead's value and the approved cost-per-lead ceiling, from
+ * whichever is recorded. Null = neither is, which is unanswered, never zero.
+ */
+export function spendThreshold(cut: number | null, share: number, ceilingCents: number | null | undefined):
+  { micros: number | null; basis: "lead_value" | "cpl_ceiling" | null } {
+  const byValue = cut == null ? null : Math.round(cut * 10_000 * share);
+  const byCeiling = ceilingCents != null && ceilingCents > 0 ? ceilingCents * 10_000 : null;
+  if (byCeiling != null && (byValue == null || byCeiling < byValue)) return { micros: byCeiling, basis: "cpl_ceiling" };
+  return byValue == null ? { micros: null, basis: null } : { micros: byValue, basis: "lead_value" };
+}
+
 /** Every clicked term, judged. The eligible ones have an empty `blockedBy`. */
 export function candidates(input: ExactNegInput): ExactNegCandidate[] {
   const windowDays = input.windowDays ?? 90;
@@ -221,7 +244,7 @@ export function candidates(input: ExactNegInput): ExactNegCandidate[] {
     const other = rival ? undefined : (input.otherClientNames ?? []).find((n) => n.trim().length >= MIN_OTHER_NAME_LENGTH && matchesRecordedName(r.term, [n]));
     const name = rival ?? other;
     const share = name ? NAMED_CUT_VALUE_SHARE : CUT_VALUE_SHARE;
-    const spendThresholdMicros = cut == null ? null : Math.round(cut * 10_000 * share);
+    const { micros: spendThresholdMicros, basis: spendBasis } = spendThreshold(cut, share, input.economics.cplCeilingCents);
 
     const blocked: BlockReason[] = [];
     const unread: string[] = [];
@@ -248,6 +271,7 @@ export function candidates(input: ExactNegInput): ExactNegCandidate[] {
     if (!(age > delay)) blocked.push("not_mature");
     if (spendThresholdMicros == null) blocked.push("economics_unknown");
     else if (!(r.costMicros > spendThresholdMicros)) blocked.push("below_spend_share");
+    if (r.clicks < MIN_CLICKS_FOR_WASTED_TERM) blocked.push("too_few_clicks");
     if (input.existingNegatives == null) unread.push("negative keywords");
     if (input.liveKeywords == null) unread.push("keywords");
     if (input.protectedPatterns == null || input.brandPatterns == null) unread.push("protected terms");
@@ -261,7 +285,7 @@ export function candidates(input: ExactNegInput): ExactNegCandidate[] {
       evidence: { clicks: r.clicks, costMicros: r.costMicros, conversions: r.conversions, windowDays, matureDays: delay, firstSeen: r.firstSeen, unread },
       thresholdsUsed: {
         spendShare: share, cutValueCents: cut, spendThresholdMicros,
-        clickToLeadDays: delay, clickToLeadSource: known == null ? "default" : "client", namedBusiness: !!name,
+        clickToLeadDays: delay, clickToLeadSource: known == null ? "default" : "client", namedBusiness: !!name, spendBasis,
       },
       blockedBy: blocked,
       expectedEffect: { savedMicrosPer30d: per30, basis: `What this exact search cost over the last ${windowDays} days, per 30 days. Other searches are not affected.` },

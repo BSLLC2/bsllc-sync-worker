@@ -8,19 +8,27 @@
  * before the ad is created. A model never has the last word: these do.
  *
  * Only a client on AI_COPY_CLIENTS is written for. A running ad line or a page
- * is never a source for anything. A line is never a mix: it is either a selling
- * point the owner approved, exact text, or COMPOSED, never paraphrased, only of
+ * is never a source for anything. Every line, and every whole ad, also passes the
+ * legal and editorial rules under LAW below (reused wording too).
+ *
+ * A line is one of three things (owner, 2026-12-26: approved factual claims
+ * constrain what may be said, not the originality of the creative):
+ * a selling point the owner approved, exact text; or COMPOSED only of
  *  - whole recorded service names, every qualifier kept;
  *  - the client's own name;
  *  - the reviewed neutral words and phrases below, none of which says anything
  *    about quality, price, speed, availability, scope or results.
- * A place is never composed: it appears only inside an approved point's exact
+ * or FRAMING: fresh wording with no checkable fact, around whole recorded
+ * service and brand names. A framing line runs only where the second model has
+ * checked it (`checked`), and the deterministic claim, place, health and
+ * negation words below refuse it first. Anything unclassified is refused.
+ * A place is never composed or framed: it appears only inside an approved point's exact
  * text or a recorded service's own name, and an ad names one place at most.
  * Where the approved lines are too few for an ad there is no ad: nothing pads it.
  */
 
 export const AD_COPY_PARAMS = {
-  version: 8,
+  version: 9,
   headlineMax: 30,
   descriptionMax: 90,
   /** AI-written ads. */
@@ -42,9 +50,20 @@ export const AD_COPY_PARAMS = {
  *  runs only in an ad that names no other service. Where its own text names that service, a headline must name it
  *  too; where it does not, the service's recorded name must be a headline pinned to position one (requiredPins).
  *  Any other scope, or none, refuses the point.
- *  A point also carries who approved it for ad use and when (YYYY-MM-DD), and the last day it may run where one was
- *  given. Being on the client's website is not approval. Without both, or past its last day, it is not used. */
-export interface SellingPoint { text: string; scope: string; approvedBy: string; approvedOn: string; expiresOn?: string }
+ *  A point also carries who approved it for ad use, when (YYYY-MM-DD), the record of that approval, and the last day
+ *  it may run where one was given. Being on the client's website is not approval. Without those, or past its last
+ *  day, it is not used. */
+export interface SellingPoint {
+  text: string; scope: string; approvedBy: string; approvedOn: string; record: string; expiresOn?: string;
+  /** The record that proves a superlative, guarantee or promised result. */
+  proof?: string;
+  /** When a review, rating, award, dealer or partner status was last checked (YYYY-MM-DD). */
+  checkedOn?: string;
+  /** A price or offer's full condition, word for word as it appears in `text`, or "none". */
+  condition?: string;
+  /** The record of consent for a testimonial. */
+  consent?: string;
+}
 
 export interface AiCopyClient {
   id: string;
@@ -57,13 +76,34 @@ export interface AiCopyClient {
   sellingPoints: readonly SellingPoint[];
 }
 const LISTED = { recordedBy: "Owner's growth client list, 2026-12-23", date: "2026-12-24" };
+/** Claims approved in session by the owner of BS LLC. */
+const OWNER = { approvedBy: "Sebastien Hue", approvedOn: "2026-12-26", record: "Owner approval in session, 2026-12-26", scope: "business" };
+const BSLLC_POINTS: readonly SellingPoint[] = Object.freeze([
+  { ...OWNER, text: "Founded in Cincinnati in 2014" },
+  { ...OWNER, text: "Strategy, Branding & Marketing" },
+  { ...OWNER, text: "Retained, milestone-based or hourly, depending on what the work requires" },
+]);
+/** Tablespoon's approved Google Private Events copy, exact text. The legal rules refuse the lines that fail them:
+ *  nothing here is edited to pass. Scoped to the one recorded service it was approved for. */
+const TBS = { approvedBy: "Jordan Hamons", approvedOn: "2025-02-14", record: "Email \"Google/Facebook Ads Review\", thread 194f0edc6ea15700", scope: "private events" };
+const TABLESPOON_POINTS: readonly SellingPoint[] = Object.freeze([
+  "Team Building with Tablespoon", "Lunch Break: Team Up", "Team Building Cooking Class", "Build Teams, Lunch Style",
+  "Small Group Private Event", "Corporate Cooking Classes", "Team Building Through Cooking", "Private Team Building Event",
+  "Unique Team Building Activity", "Corporate Cooking Team Event", "Offsite Team Building Event", "Fun Private Event for Teams",
+  "Team Bonding Through Cooking", "A Fresh Take on Team Building", "Host a Private Cooking Event",
+  "Host your next private event with Tablespoon - hands-on cooking, perfect for any group.",
+  "Transform team-building with a cooking class.",
+  "A private event your team will love\u2014hands-on cooking, teamwork, and delicious results!",
+  "Strengthen team dynamics, one dish at a time.",
+].map((text) => ({ ...TBS, text })));
+
 /** Each client's own list: filling one never fills another. */
 const none = (): readonly SellingPoint[] => Object.freeze([] as SellingPoint[]);
 /** The only clients AI copy is written for. Kept by hand. Other wording is not gated by it. */
 export const AI_COPY_CLIENTS: readonly AiCopyClient[] = [
-  { id: "4294a47d-10d5-4a91-b0bc-ad5d6c4e4876", name: "BS LLC (internal)", basis: "marketing agency", ...LISTED, sellingPoints: none() },
+  { id: "4294a47d-10d5-4a91-b0bc-ad5d6c4e4876", name: "BS LLC (internal)", basis: "marketing agency", ...LISTED, sellingPoints: BSLLC_POINTS },
   { id: "acf75ff3-fa2c-42ae-9b05-6f40e8c47a8b", name: "Diesel Power Group", basis: "diesel engine parts", ...LISTED, sellingPoints: none() },
-  { id: "01c61562-a890-492c-88db-d658dce4d466", name: "Tablespoon", basis: "catering", ...LISTED, sellingPoints: none() },
+  { id: "01c61562-a890-492c-88db-d658dce4d466", name: "Tablespoon", basis: "catering", ...LISTED, sellingPoints: TABLESPOON_POINTS },
 ];
 export const aiCopyClient = (id: string): AiCopyClient | null => AI_COPY_CLIENTS.find((c) => c.id === id) ?? null;
 /** Every client ever listed: AI ads may be on their accounts. Add here with a new row; never remove. */
@@ -71,7 +111,7 @@ export const AI_COPY_EVER: readonly string[] = ["4294a47d-10d5-4a91-b0bc-ad5d6c4
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Whether the point carries a recorded approval that is still in force on `today`. Its scope is judged beside it. */
 export function approvalStands(p: SellingPoint, today = new Date().toISOString().slice(0, 10)): boolean {
-  return !!p.approvedBy?.trim() && DAY.test(p.approvedOn ?? "") && p.approvedOn <= today
+  return !!p.approvedBy?.trim() && !!p.record?.trim() && DAY.test(p.approvedOn ?? "") && p.approvedOn <= today
     && (p.expiresOn == null || (DAY.test(p.expiresOn) && p.expiresOn >= today));
 }
 /** The approved points only. */
@@ -93,6 +133,12 @@ export interface GroundedFacts {
   industry: readonly string[];
   /** Page text and other running lines: they only ever limit, never supply. */
   otherTexts: readonly string[];
+  /** The landing page's stored title and headings. Empty = not recorded, which refuses an ad naming a service or offer. */
+  pageTexts: readonly string[];
+  /** Other clients' names. Null = could not be read, which refuses. */
+  otherClients: readonly string[] | null;
+  /** Framing and composed lines the second model has checked; a framing line not in here is refused. */
+  checked?: readonly string[];
   /** Null or empty = none recorded, which refuses. */
   competitorNames: readonly string[] | null;
 }
@@ -162,6 +208,118 @@ const areaLimited = (f: GroundedFacts) => [...f.services, ...f.adTexts, ...f.oth
 /** A line as compared: case and a closing stop aside, every mark kept. */
 export const quoted = (s: string) => s.toLowerCase().replace(/’/g, "'").replace(/\s+/g, " ").trim().replace(/[.!]+$/, "");
 const stem = (w: string) => (w.length > 4 && w.endsWith("ies") ? `${w.slice(0, -3)}y` : w.length > 4 && /(s|x|ch|sh)es$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w);
+
+// ── LAW: rules every ad line and every whole ad must pass ───────────────────
+// Sources read 2026-12-26 through search summaries. A rule set, not legal advice.
+// Google Ads policy pages: 6021546 editorial, 14847994 punctuation, 14848295
+// capitalization, 6020955 and 6086777 misrepresentation, 15938375 pricing,
+// 15936667 clickbait, 6118 trademarks, 176031 healthcare, 16701855 health and
+// personalised ads. FTC substantiation. 15 U.S.C. 45d (substance use treatment).
+
+/** Healthcare reuse-only ads (whole lines already running in approved ads of the same campaign and page).
+ *  OFF. Turning it on needs the owner's policy approval and a Codex review; the app's ad_wording gate
+ *  (shared/ads-autonomy/gates.ts) and server/ads-approve-op.ts refuse healthcare independently and stay as they are. */
+export const HEALTHCARE_REUSE_ADS: boolean = false;
+
+export interface LawContext {
+  healthcare: boolean | null;
+  points: readonly SellingPoint[];
+  competitorNames: readonly string[] | null;
+  otherClients: readonly string[] | null;
+  brandNames: readonly string[];
+  services: readonly string[];
+  locations: readonly string[];
+  today?: string;
+}
+export interface LawRefusal { rule: number; why: string }
+/** Days a check of a review, rating, award or partner status stays good. */
+export const CHECK_MAX_DAYS = 180;
+
+// Rule 1 (6020955, 6086777, FTC): what is objective.
+const SUPERLATIVE = new RegExp("(^|[^\\p{L}])(best|top|number one|no\\. ?1|#1|leading|fastest|cheapest|lowest|the only|the first|first in|premier|ultimate|largest|biggest|greatest|finest|unique|perfect\\w*|unbeatable|superior)(?![\\p{L}])", "iu");
+const CLAIM = /\d|[$£€%]|\b(certified|licensed|insured|accredited|bonded|registered|experts?|specialists?|award\w*|same[- ]?(day|week|visit)|next[- ]day|fast\w*|quick\w*|instant\w*|immediate\w*|overnight|express|free|cheap\w*|affordabl\w*|discount\w*|deals?|savings?|save[sd]?|all|every\w*|any(thing|where|one)?|unlimited|lifetime|nationwide|worldwide|full[- ]service|complete|guarantee\w*|proven|results?|success\w*|boost\w*|increase[sd]?|wins?)\b/i;
+// Rule 2 (6086777, FTC, 45d).
+const GUARANTEE = /\b(guarantee\w*|risk[- ]free|cure[sd]?|success rate|recovery rate|sobriety rate|100% (success|results|satisfaction)|promise[sd]?|never fails?|miracle|instant results|(will|can) (cure|heal|double|triple|save|boost|grow|increase|fix)|(double|triple) your|lose \d+)\b/i;
+// Rule 3 (15938375).
+const PRICE = /[$£€]|\d ?%|\b(free|discount\w*|deals?|savings?|save \d+|half[- ]price|low[- ]cost|cheap\w*|flat (rate|fee)|no (hidden )?(fees?|charge))\b/i;
+// Rule 4 (6020955).
+const ENDORSEMENT = /\b(reviews?|rated|ratings?|stars?|award\w*|partners?|partnered|dealers?|dealership|distributor|authori[sz]ed|official\w*|certified by|approved by|endorsed|recommended|bbb|accredit\w*|voted|trusted by)\b/i;
+const GOVERNMENT = /\b(government|state|federal|county|city|va|fda|irs|medicare|medicaid)[- ](approved|endorsed|certified|recommended|authori[sz]ed)\b|\b(approved|endorsed|certified|recommended|authori[sz]ed) by (the )?(government|state|county|city|va|fda|irs|medicare|medicaid)\b/i;
+// Rule 5 (6118): makers named only to describe.
+const MAKER_STATUS = /\b(cat|caterpillar|cummins|detroit|paccar|volvo|mack|navistar)\b[^.!?]*\b(authori[sz]ed|official|certified|dealer)\b|\b(authori[sz]ed|official|certified|dealer)\b[^.!?]*\b(cat|caterpillar|cummins|detroit|paccar|volvo|mack|navistar)\b/i;
+// Rule 6 (6021546, 14847994, 14848295, 15936667).
+const CLICKBAIT = /\b(click here|click now|you won['’]?t believe|this one (weird )?trick|shocking|what happens next|the secret (to|they)|they don['’]t want you)\b/i;
+// Rule 7 (16701855).
+const HARDSHIP = /\b(are you|do you (have|suffer)|struggling|suffering)\b|\b(your|you['’]?re|you are) (\w+ )?(addict\w*|drinking|drug use|depress\w*|anxiety|debt|bankrupt\w*|bad credit|divorce|disabilit\w*|diagnosis|pain|weight|illness|cancer|age|sexuality|orientation|race|religion|faith|health|recovery|hardship|broke|sick)\b/i;
+const PRESSURE = /\b(act now|hurry|last chance|don['’]?t miss|before it['’]?s too late|limited time|only \d+ (left|spots)|ends (today|soon|tonight)|now or never|don['’]?t wait|ashamed|embarrass\w*|afraid|scared|fear)\b/i;
+// Rule 8.
+const PATIENT = /\bpatients?['’]?s? (name|story|stories|record)/i;
+const TESTIMONIAL = /["“”]|(^|[.!?] )I\b|\b(my|I['’](m|ve))\b/;
+
+const without = (line: string, names: readonly string[]) => names.reduce((t, n) => {
+  const w = n.replace(/\(.*?\)/g, "").trim();
+  return w ? t.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), " ") : t;
+}, line);
+
+/** Rules 1 to 8 for one line. Null = the line may run. Rule 10's dash is here too; its word lists are the app's. */
+export function lawLine(line: string, kind: LineKind, c: LawContext): LawRefusal | null {
+  const today = c.today ?? new Date().toISOString().slice(0, 10);
+  const no = (rule: number, why: string): LawRefusal => ({ rule, why });
+  if (/@/.test(line) || /www|https?\b|[A-Za-z0-9-]\.[A-Za-z]{2,}/i.test(line)) return no(6, "carries an email or web address");
+  if (/(\d[\s().-]{0,2}){7,}/.test(line)) return no(6, "carries a phone number");
+  if (/[—]|\s[-–]\s|--/.test(line)) return no(10, "uses a dash as a pause");
+  if (line !== line.normalize("NFKC") || !/^[A-Za-z0-9À-ÖØ-öø-ÿ .,'’"“”&?!$£€%:;()+\/#-]+$/.test(line)) return no(6, "carries a symbol, emoji or look-alike character");
+  if (/([!?.,:;'&$%-])\1|[!?]{2}/.test(line) || (line.match(/!/g) ?? []).length > 1) return no(6, "repeats punctuation");
+  if (kind === "headline" && line.includes("!")) return no(6, "has an exclamation mark in a headline");
+  if (new RegExp("\\b([\\p{L}']{3,}(?: [\\p{L}']+)?)[ ,]+\\1\\b", "iu").test(line)) return no(6, "repeats a word or phrase");
+  if (CLICKBAIT.test(line)) return no(6, "is clickbait");
+  if (HARDSHIP.test(line)) return no(7, "speaks to the reader's health, money, identity or hardship");
+  if (PRESSURE.test(line)) return no(7, "uses shame, fear or false urgency");
+  if (PATIENT.test(line)) return no(8, "carries patient detail");
+  if (c.otherClients == null) return no(8, "other clients' names could not be read, so the line cannot be checked for one");
+  if (namesCompetitor(line, c.otherClients.filter((n) => !c.brandNames.some((b) => bare(b) === bare(n))))) return no(8, "names another client");
+  if (c.competitorNames && namesCompetitor(line, c.competitorNames)) return no(5, "names a competitor");
+  if (GOVERNMENT.test(line)) return no(4, "implies a government body endorses the business");
+
+  const point = c.points.find((p) => p.text === line && approvalStands(p, today)) ?? null;
+  const said = without(line, c.brandNames);
+  if (TESTIMONIAL.test(line) && !point?.consent) return no(8, "is a testimonial with no recorded consent");
+  if (GUARANTEE.test(said) && (c.healthcare !== false || !point?.proof)) return no(2, "guarantees or promises a result, and no recorded proof allows it");
+  if (PRICE.test(said)) {
+    if (!point) return no(3, "states a price or offer that is not an approved point");
+    if (!point.expiresOn) return no(3, "states a price or offer with no expiry date recorded");
+    if (!point.condition?.trim() || (point.condition !== "none" && !line.includes(point.condition))) return no(3, "states a price or offer without its full condition in the same line");
+  }
+  if (ENDORSEMENT.test(said) || MAKER_STATUS.test(line)) {
+    const age = point?.checkedOn && DAY.test(point.checkedOn) ? (Date.parse(today) - Date.parse(point.checkedOn)) / 86_400_000 : null;
+    if (age == null || age < 0 || age > CHECK_MAX_DAYS) return no(MAKER_STATUS.test(line) ? 5 : 4, `claims a status, review or award with no record checked in the last ${CHECK_MAX_DAYS} days`);
+  }
+  if (SUPERLATIVE.test(said) && !point?.proof) return no(1, "uses a superlative with no recorded proof");
+  if (CLAIM.test(said) && !point) return no(1, "states a number, credential, speed, price, scope or result that is not an approved point");
+  const known = [...c.points.map((p) => p.text), ...c.services, ...c.brandNames, ...c.locations].join(" ");
+  const shout = (line.match(/\b[A-Z]{3,}\b/g) ?? []).find((w) => !new RegExp(`\\b${w}\\b`).test(known));
+  if (shout) return no(6, `writes "${shout}" in capitals, which is not a recorded abbreviation`);
+  return null;
+}
+
+/** Rule 9 and the whole-ad part of rule 6. `pageTexts` is what the landing page was read to say. */
+export function lawAd(copy: { headlines: readonly string[]; descriptions: readonly string[] }, c: LawContext, pageTexts: readonly string[]): LawRefusal[] {
+  const out: LawRefusal[] = [];
+  const lines = [...copy.headlines, ...copy.descriptions];
+  if (new Set(lines.map(quoted)).size !== lines.length) out.push({ rule: 6, why: "repeats a line" });
+  const page = ` ${tokens(pageTexts.join(" . ")).map(stem).join(" ")} `;
+  const need = new Set<string>(lines.flatMap((l) => servicesNamed(l, c)));
+  for (const l of lines) {
+    const p = c.points.find((x) => x.text === l);
+    if (p && p.scope !== "business") need.add(quoted(p.scope));
+    if (PRICE.test(without(l, c.brandNames))) for (const o of l.match(/[$£€] ?\d[\d,.]*|\d+ ?%|\bfree\b/gi) ?? []) need.add(o);
+  }
+  if (need.size && !pageTexts.length) return [...out, { rule: 9, why: "what the landing page says is not recorded" }];
+  for (const n of Array.from(need)) {
+    if (!page.includes(` ${tokens(n).map(stem).join(" ")} `)) out.push({ rule: 9, why: `"${n}" is in the ad and not on the landing page` });
+  }
+  return out;
+}
 
 export interface Fact { id: string; kind: "point" | "service" | "name"; text: string }
 export function factList(f: GroundedFacts): Fact[] {
@@ -239,7 +397,7 @@ export function placesNamed(line: string, f: GroundedFacts): string[] {
 
 /** The approved point this line is, exact text only. */
 const pointFor = (line: string, f: GroundedFacts) => (f.listed?.sellingPoints ?? []).find((p) => p.text === line) ?? null;
-const scopeStands = (p: SellingPoint, f: GroundedFacts) => p.scope === "business" || f.services.includes(p.scope);
+const scopeStands = (p: SellingPoint, f: GroundedFacts) => p.scope === "business" || f.services.some((s) => s.toLowerCase() === String(p.scope).toLowerCase());
 /** The one service a point is approved for, or null for the whole business. */
 const serviceScope = (line: string, f: GroundedFacts) => {
   const p = pointFor(line, f);
@@ -266,8 +424,35 @@ function compose(words: string[], all: readonly Piece[]): { used: Piece[] } | { 
   return used ? { used } : { stuck: words[far]! };
 }
 
-export interface Reading { why: string | null; /** The facts the line is made of. */ uses: string[]; /** An approved selling point, exact. */ quote: boolean }
+export interface Reading { why: string | null; /** The facts the line is made of. */ uses: string[]; /** An approved selling point, exact. */ quote: boolean; /** Fresh wording: it runs only once the second model has checked it. */ framing?: boolean }
 const no = (why: string): Reading => ({ why, uses: [], quote: false });
+
+export const lawContext = (f: GroundedFacts): LawContext => ({
+  healthcare: f.healthcare, points: f.listed?.sellingPoints ?? [], competitorNames: f.competitorNames, otherClients: f.otherClients,
+  brandNames: f.brandNames, services: f.services, locations: f.locations,
+});
+
+/** Fresh wording with no checkable fact. `stuck` is the composed reading's own refusal, given where no check ran. */
+function framing(line: string, f: GroundedFacts, stuck: string): Reading {
+  if (!f.checked?.includes(line)) return no(stuck);
+  const words = tokens(line);
+  const runs = [...f.services.filter((s) => !NEGATION.test(s)), ...f.brandNames.map((n) => n.replace(/\(.*?\)/g, "")), ...NEUTRAL_PHRASES]
+    .map((t) => tokens(t)).filter((t) => t.length).sort((a, b) => b.length - a.length);
+  const rest: string[] = [];
+  for (let i = 0; i < words.length;) {
+    const hit = runs.find((r) => r.every((w, k) => words[i + k] === w));
+    if (hit) i += hit.length; else rest.push(words[i++]!);
+  }
+  const left = rest.join(" ");
+  const claim = left.match(NEEDS_WHOLE)?.[0] ?? left.match(CLAIM_MORE)?.[0] ?? left.match(NEGATION)?.[0] ?? left.match(SAYS_HOMES)?.[0] ?? left.match(SAYS_BUSINESS)?.[0];
+  if (claim) return no(`says "${claim}", which is a claim only an approved selling point may make`);
+  const health = line.replace(NOT_HEALTH, " ").match(HEALTH)?.[0];
+  if (health) return no(`says "${health}", which reads like healthcare`);
+  if (placesIn(rest, f).length) return no("names a place that is not part of a recorded name or approved point");
+  const services = servicesNamed(line, f);
+  if (services.length > 1) return no("names two services in one new line");
+  return { why: null, uses: f.services.filter((s) => services.includes(quoted(s))), quote: false, framing: true };
+}
 
 /** Whether the line may run, and what it is made of. */
 export function readLine(line: string, kind: LineKind, f: GroundedFacts): Reading {
@@ -288,9 +473,10 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   const shout = (line.match(/\b[A-Z]{3,}\b/g) ?? []).find((w) => !new RegExp(`\\b${w}\\b`).test(caps));
   if (shout) return no(`shouts "${shout}"`);
 
-  // An approved point, or composed: never some of each.
   const point = pointFor(line, f);
-  if (point && !approvalStands(point)) return no("is a selling point with no recorded approval in force: who approved it, when, and its scope");
+  if (point && !approvalStands(point)) return no("is a selling point with no recorded approval in force: who approved it, when, its record and its scope");
+  const law = lawLine(line, kind, lawContext(f));
+  if (law) return no(`${law.why} (rule ${law.rule})`);
   if (point) return scopeStands(point, f) ? { why: null, uses: [point.text], quote: true } : no("is a selling point with no scope that matches the business or a recorded service");
 
   const all = pieces(f);
@@ -301,7 +487,7 @@ export function readLine(line: string, kind: LineKind, f: GroundedFacts): Readin
   const used: Piece[] = [];
   for (const s of line.split(/(?<=[.!?])\s+/)) {
     const got = compose(tokens(s), all);
-    if ("stuck" in got) return no(`"${got.stuck}" is not part of a whole confirmed service, place, name or neutral phrase, and the line is not an approved selling point`);
+    if ("stuck" in got) return framing(line, f, `"${got.stuck}" is not part of a whole confirmed service, place, name or neutral phrase, and the line is not an approved selling point`);
     if (got.used.every((p) => p.kind === "joiner")) return no(`"${s}" says nothing`);
     used.push(...got.used);
     const unit = kind === "headline" ? used : got.used;
@@ -397,6 +583,7 @@ export function setRefusals(copy: AiCopy, theme: readonly string[] | null, f: Gr
   }
   const lines = [...copy.headlines, ...copy.descriptions, ...(copy.paths ?? [])];
   if (new Set(lines.flatMap((l) => placesNamed(l, f))).size > 1) out.push("the ad names more than one place");
+  for (const r of lawAd(copy, lawContext(f), f.pageTexts)) out.push(`${r.why} (rule ${r.rule})`);
   const named = new Set(lines.flatMap((l) => servicesNamed(l, f)));
   const real = Array.from(named);
   for (const l of lines) {

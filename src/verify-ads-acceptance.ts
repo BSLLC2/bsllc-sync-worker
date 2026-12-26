@@ -33,6 +33,10 @@ const decision = (over: Partial<DecisionRow> = {}): DecisionRow => ({
 const applied = (log: string[] = ["     APPLIED and read back"], id = "f1", at = ago(9)) => ({ findingId: id, action: "applied", note: "Applied.", detailJson: j({ log }), at });
 const approval = (id = "f1", at = ago(10)) => ({ findingId: id, action: "auto_approved", note: null, detailJson: null, at });
 
+const held = (kind: string, entityId: string, over: Record<string, unknown> = {}) => ({
+  clientId: "c1", accountId: "111", kind, entityId, parentId: null as string | null, campaignId: "9", name: null as string | null, status: "ENABLED",
+  attrsJson: null as string | null, validFrom: "2026-11-01", validTo: null as string | null, ...over,
+});
 const base = (): AcceptanceRows => ({
   clients: [{ id: "c1", status: "active", healthcare: false, budgetRaiseAuto: null }, { id: "gone", status: "churned", healthcare: false, budgetRaiseAuto: null }],
   mappings: [{ clientId: "c1", source: "google_ads", enabled: true, externalId: "111" }, { clientId: "gone", source: "google_ads", enabled: true, externalId: "999" }],
@@ -44,6 +48,10 @@ const base = (): AcceptanceRows => ({
   decisions: [decision()],
   switches: [], switchEvents: [],
   research: [{ clientId: "c1", completedAt: "2026-12-25T00:00:00Z" }],
+  structure: [held("campaign", "9", { name: "Secret" }), held("keyword", "ag:7:1", { parentId: "7", name: "secret keyword", attrsJson: j({ negative: false }) }),
+    held("ad", "7~1", { parentId: "7", attrsJson: j({ headlines: j(["One", "Two", "Three"]), descriptions: j(["Line a", "Line b"]) }) })],
+  convertedTerms: [{ clientId: "c1", accountId: "111", campaignId: "9", term: "secret buyer search", firstDay: "2026-12-01" }],
+  termScans: [{ accountId: "111", ok: true }],
 });
 /** Gone live, nothing done. */
 const quiet = (): AcceptanceRows => ({ ...base(), findings: [], events: [], decisions: [], heartbeats: [], actors: base().actors });
@@ -54,7 +62,7 @@ function is(r: AcceptanceRows, id: string, want: Result, at = now) {
   assert.equal(c.result, want, `${id}: ${c.result} — ${c.evidence}`);
   return c.evidence;
 }
-const held = (over: Partial<DecisionRow>, gates: unknown[] = []) => decision({ verdict: "hold", gatesJson: j(gates), ...over });
+const held_ = (over: Partial<DecisionRow>, gates: unknown[] = []) => decision({ verdict: "hold", gatesJson: j(gates), ...over });
 const bidFinding = finding({ changePayloadJson: j({ op: "keywordBids", body: [] }), findingType: "rank_limited" });
 const raise = finding({ changePayloadJson: budgets, findingType: "budget_limited" });
 const spend = (after: number, needs = false) => j({ positionAfterCents: after, limitCents: 120_000, needsPermission: needs });
@@ -76,11 +84,11 @@ async function main() {
   });
   await t("B only the 20% budget raise waits for permission", () => {
     is(base(), "B", "pass");
-    is({ ...base(), findings: [raise], decisions: [held({ operation: "budget_raise", spendJson: spend(130_000, true) })] }, "B", "pass");
-    assert.match(is({ ...base(), decisions: [held({}, [{ name: "human_change", pass: false, why: "A person changed this." }])] }, "B", "pass"), /human_change 1/);
-    is({ ...base(), decisions: [held({ operation: "keyword_bid" }, [{ name: "permission", pass: false, why: "20% or more." }])] }, "B", "fail");
-    is({ ...base(), decisions: [held({ verdict: "blocked" }, [{ name: "actor", pass: false, why: "The approver has not been granted this operation." }])] }, "B", "fail");
-    is({ ...base(), decisions: [held({ operation: "budget_raise", spendJson: spend(110_000, true) })] }, "B", "fail");
+    is({ ...base(), findings: [raise], decisions: [held_({ operation: "budget_raise", spendJson: spend(130_000, true) })] }, "B", "pass");
+    assert.match(is({ ...base(), decisions: [held_({}, [{ name: "human_change", pass: false, why: "A person changed this." }])] }, "B", "pass"), /human_change 1/);
+    is({ ...base(), decisions: [held_({ operation: "keyword_bid" }, [{ name: "permission", pass: false, why: "20% or more." }])] }, "B", "fail");
+    is({ ...base(), decisions: [held_({ verdict: "blocked" }, [{ name: "actor", pass: false, why: "The approver has not been granted this operation." }])] }, "B", "fail");
+    is({ ...base(), decisions: [held_({ operation: "budget_raise", spendJson: spend(110_000, true) })] }, "B", "fail");
     is({ ...base(), findings: [bidFinding], decisions: [], events: [{ findingId: "f1", action: "apply_failed", note: "raising it needs permission.", detailJson: null, at: ago(2) }] }, "B", "fail");
     is({ ...base(), decisions: [decision({ gatesJson: "{", verdict: "hold" })] }, "B", "could_not_read");
     is(quiet(), "B", "not_yet");
@@ -98,15 +106,16 @@ async function main() {
   });
   await t("D over budget still gets the rest", () => {
     is(base(), "D", "pass");
-    is({ ...base(), decisions: [held({}, [{ name: "x", pass: false, why: "Over the budget." }])] }, "D", "fail");
+    is({ ...base(), decisions: [held_({}, [{ name: "x", pass: false, why: "Over the budget." }])] }, "D", "fail");
     is({ ...base(), decisions: [decision({ inputsJson: j({ month: { approvedMonthlyCents: 900_000, monthToDateSpendCents: { value: 1 }, liveBudgets: [], daysLeftInMonth: 6 } }) })] }, "D", "not_yet");
     is({ ...base(), decisions: [decision({ inputsJson: null })] }, "D", "could_not_read");
     is(quiet(), "D", "not_yet");
   });
   await t("E each operation: pass, fail, not_yet", () => {
     for (const op of OPERATION_KEYS) {
-      const readsBack = !["exact_negative", "phrase_negative", "budget_raise", "budget_return"].includes(op);
-      is(withOp(op), `E.${op}`, readsBack ? "pass" : "could_not_read");
+      is(withOp(op), `E.${op}`, "pass");
+      is(withOp(op, ["     APPLIED"]), `E.${op}`, "could_not_read");
+      is(withOp(op, ["     APPLIED and read back", "     APPLIED; the read-back could not be read"]), `E.${op}`, "could_not_read");
       is(withOp(op, ["     APPLIED, but the read-back did not confirm it"]), `E.${op}`, "fail");
       is(quiet(), `E.${op}`, "not_yet");
     }
@@ -116,6 +125,30 @@ async function main() {
     assert.match(is(withOp("create_rsa"), "F", "pass"), /not recorded/);
     is(base(), "F", "not_yet");
     is(withOp("create_rsa", ["APPLIED, but the read-back did not find the new ad"]), "F", "fail");
+  });
+  await t("L decision quality", () => {
+    const one = (payload: unknown, rollback: unknown, over: Partial<FindingRow> = {}): AcceptanceRows =>
+      ({ ...base(), findings: [finding({ changePayloadJson: j(payload), rollbackJson: j(rollback), ...over })] });
+    const kw = (term: string, source: string) => one({ op: "addKeywords", body: [{ term, source }] }, [{ kind: "keywords_added", terms: [term] }]);
+    is(kw("secret two words", "keyword_gap"), "L", "pass");
+    is(kw("secretword", "search_term"), "L", "pass");
+    assert.doesNotMatch(is(kw("secretword", "keyword_gap"), "L", "fail"), /secretword/);
+    is(one({ op: "addKeywords", body: [] }, [{ kind: "keywords_added" }]), "L", "could_not_read");
+    const ad = (headlines: string[], descriptions: string[]) => one({ op: "createRsa", body: [] },
+      [{ kind: "ads_created", resourceNames: ["customers/111/adGroupAds/7~2"], created: [{ headlines, descriptions }] }]);
+    is(ad(["One", "Four", "Five"], ["Line c", "Line d"]), "L", "pass");
+    is(ad(["One", "Two", "Three"], ["Line a", "Line b"]), "L", "fail");
+    is({ ...ad(["One"], ["Line a"]), structure: [] }, "L", "could_not_read");
+    const neg = (text: string, matchType = "EXACT") => one({ op: "campaignNegatives", body: [{ campaign: "Secret", matchType, keywords: [text] }] }, [{ kind: "negatives_added" }]);
+    is(neg("something else"), "L", "pass");
+    assert.match(is(neg("secret keyword"), "L", "fail"), /1 held keyword/);
+    assert.match(is(neg("buyer search", "PHRASE"), "L", "fail"), /1 converted/);
+    is({ ...neg("something else"), structure: null }, "L", "could_not_read");
+    is({ ...neg("something else"), termScans: [] }, "L", "could_not_read");
+    is({ ...neg("something else"), structure: base().structure!.filter((x) => x.kind !== "campaign") }, "L", "could_not_read");
+    is(one({ op: "phraseNegatives", body: [{ campaignId: "9", phrase: "secret" }] }, []), "L", "fail");
+    is(one({ op: "keywordBids", body: [] }, []), "L", "pass");
+    is(quiet(), "L", "not_yet");
   });
   await t("G research fresh and traced", () => {
     is(base(), "G", "pass");
@@ -163,7 +196,7 @@ async function main() {
     is({ ...base(), findings: null }, "K", "could_not_read", later);
   });
   await t("a failed read is never pass", () => {
-    const all: AcceptanceRows = { clients: null, mappings: null, actors: null, collections: null, heartbeats: null, findings: null, events: null, decisions: null, switches: null, switchEvents: null, research: null };
+    const all: AcceptanceRows = { clients: null, mappings: null, actors: null, collections: null, heartbeats: null, findings: null, events: null, decisions: null, switches: null, switchEvents: null, research: null, structure: null, convertedTerms: null, termScans: null };
     for (const c of criteria(all, now)) assert.equal(c.result, "could_not_read", c.id);
     for (const key of Object.keys(base()) as (keyof AcceptanceRows)[]) {
       const used = criteria({ ...base(), [key]: null }, now).filter((c) => c.result === "could_not_read");

@@ -67,6 +67,11 @@ export function judge(
     return { verdict: r.verdict, observedCents: r.verdict === "inconclusive" ? null : Math.round(convDelta * 100), note: r.note };
   }
 
+  // R215: a pull-back keeps the month within the approved budget. It is not an experiment to win or lose.
+  if (findingType === "budget_return") {
+    return { verdict: "inconclusive", observedCents: null, note: "Lowered to stay within the approved monthly budget, so it is not judged as a test." };
+  }
+
   // Nothing to divide by. Said as its own answer rather than folded into the
   // noise sentence, because "too small to measure" and "measured, no move" are
   // different facts about the account.

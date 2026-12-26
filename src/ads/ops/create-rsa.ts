@@ -6,7 +6,7 @@
  */
 import { enums } from "google-ads-api";
 import { ENTITY_STATUS, enumName } from "../google-ads-adapter.js";
-import { validateAdCopy, type CopyFacts } from "./ad-copy.js";
+import { validateAdCopy, reuseOnlyRefusals, type CopyFacts } from "./ad-copy.js";
 import { aiCopyRefusals, quoted, readLine, PIN_FIELD, type GroundedFacts, type Pin } from "./ad-copy-rules.js";
 import { checkRn, emptyResult, gaqlString, items, personEdited, recentChanges, refuse, requireClient, type OpCtx, type OpResult, type OpsFacts } from "./common.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
@@ -16,6 +16,8 @@ export const MAX_RSA_ITEMS = 3;
 export const MAX_RSAS_PER_GROUP = 3;
 
 export interface RsaItem {
+  /** Fresh lines the second model cleared (app writer). */
+  checked?: string[];
   adGroupResourceName: string;
   headlines: string[];
   descriptions: string[];
@@ -39,6 +41,7 @@ const samePins = (a: readonly Pin[], b: readonly Pin[]) => a.length === b.length
 const texts = (a: any) => (Array.isArray(a) ? a.map((x: any) => String(x?.text ?? "")).filter(Boolean) : []);
 
 export interface LiveAd {
+  campaignRn?: string;
   adGroupRn: string; resourceName: string; status: string | null; rsa: boolean; approved: boolean;
   /** A headline or description is pinned to a position. */
   pinned: boolean;
@@ -84,19 +87,21 @@ export function groundedFacts(facts: OpsFacts, ads: readonly LiveAd[], adGroupRn
     otherTexts: [...lines(running(ads).filter((a) => a.adGroupRn !== adGroupRn)), ...pageTextsFor(finalUrl, facts.pages)],
     services: (facts.services ?? []).map((s) => s.name), locations: facts.locations ?? [], brandNames: facts.brandNames ?? [],
     industry: facts.industry ?? [], competitorNames: facts.recordedCompetitors ?? null,
+    pageTexts: pageTextsFor(finalUrl, facts.pages), otherClients: facts.otherClients,
   };
 }
 
 /** Every ad on the account that is not removed. */
 export async function readAds(customer: any): Promise<LiveAd[]> {
   const rows = await customer.query(`
-    SELECT ad_group.resource_name, ad_group_ad.resource_name, ad_group_ad.status, ad_group_ad.ad.type,
+    SELECT campaign.resource_name, ad_group.resource_name, ad_group_ad.resource_name, ad_group_ad.status, ad_group_ad.ad.type,
            ad_group_ad.ad.final_urls, ad_group_ad.policy_summary.approval_status,
            ad_group_ad.ad.responsive_search_ad.headlines, ad_group_ad.ad.responsive_search_ad.descriptions
       FROM ad_group_ad
      WHERE ad_group_ad.status != 'REMOVED'`);
   return rows.map((r: any): LiveAd => ({
     adGroupRn: String(r.ad_group?.resource_name ?? ""),
+    campaignRn: String(r.campaign?.resource_name ?? ""),
     resourceName: String(r.ad_group_ad?.resource_name ?? ""),
     status: enumName(ENTITY_STATUS, r.ad_group_ad?.status),
     rsa: isRsa(r.ad_group_ad?.ad?.type),
@@ -113,14 +118,46 @@ export async function readAds(customer: any): Promise<LiveAd[]> {
 export const runningTexts = (ads: readonly LiveAd[]) =>
   ads.filter((a) => a.status === "ENABLED" && a.approved).flatMap((a) => [...a.headlines, ...a.descriptions]);
 
+/**
+ * When a new ad is a copy of one already running. 70% of its headlines: under
+ * that, at least three lines in ten that a searcher can see are new. And half of
+ * its descriptions: copy may only reuse approved descriptions, so sharing one or
+ * two is normal and sharing half beside the same headlines is the same ad.
+ * Both, in ONE ad: a fresh mix of lines from several ads is not a copy.
+ */
+export const NEAR_COPY_HEADLINE_SHARE = 0.7;
+export const NEAR_COPY_DESCRIPTION_SHARE = 0.5;
+const line = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}$%£€]+/gu, " ").trim();
+export function nearCopy(
+  copy: { headlines: readonly string[]; descriptions: readonly string[] },
+  running: readonly { headlines: readonly string[]; descriptions: readonly string[] }[],
+): boolean {
+  const share = (mine: readonly string[], theirs: readonly string[]) => {
+    const held = new Set(theirs.map(line));
+    return mine.length ? mine.filter((x) => held.has(line(x))).length / mine.length : 0;
+  };
+  return running.some((a) => share(copy.headlines, a.headlines) >= NEAR_COPY_HEADLINE_SHARE
+    && share(copy.descriptions, a.descriptions) >= NEAR_COPY_DESCRIPTION_SHARE);
+}
+
+/** What the legal rules and the reuse rule read for one landing page. */
+export const copyFactsFor = (facts: OpsFacts, adTexts: readonly string[], finalUrl: string): CopyFacts => ({
+  healthcare: facts.healthcare, adTexts, services: (facts.services ?? []).map((s) => s.name), competitorNames: facts.competitorNames,
+  points: facts.aiClient?.sellingPoints ?? [], otherClients: facts.otherClients, brandNames: facts.brandNames ?? [],
+  locations: facts.locations ?? [], pageTexts: pageTextsFor(finalUrl, facts.pages),
+});
+
+/** Running, Google-approved ads of one campaign that send to one landing page, and no AI-written one. */
+export const reusePool = (ads: readonly LiveAd[], facts: OpsFacts, adGroupRn: string, finalUrl: string): LiveAd[] => {
+  const campaign = ads.find((a) => a.adGroupRn === adGroupRn)?.campaignRn;
+  return campaign ? provableAds(ads, facts).filter((a) => a.campaignRn === campaign && a.status === "ENABLED" && a.approved && a.finalUrls.includes(finalUrl)) : [];
+};
+
 export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResult> {
   const facts = requireClient(ctx.facts);
   const list = items<RsaItem>(body, MAX_RSA_ITEMS, "new ad");
   const ads = await readAds(ctx.customer);
-  const copyFacts: CopyFacts = {
-    healthcare: facts.healthcare, adTexts: notOurs(runningTexts(provableAds(ads, facts)), facts),
-    services: (facts.services ?? []).map((s) => s.name), competitorNames: facts.competitorNames,
-  };
+  const reuseOnly = facts.healthcare === true && facts.healthcareReuse === true;
   const payload: any[] = [];
   const composed: string[][] = [];
   const pins: Pin[][] = [];
@@ -132,13 +169,6 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     const ai = i.copySource === "ai_written";
     if (facts.aiAdNames == null && (ai || mayHoldAi(facts))) refuse("which ads a model wrote could not be read, so no new ad is added.");
     if (ai && !["launch", "active"].includes(String(facts.clientStatus))) refuse("this client is paused or not live, so no written ad is added.");
-    const grounded = groundedFacts(facts, ads, group, i.finalUrl);
-    const problems = ai ? aiCopyRefusals(i, grounded) : validateAdCopy(i, copyFacts);
-    composed.push(ai ? [...i.headlines.filter((l) => !readLine(l, "headline", grounded).quote), ...i.descriptions.filter((l) => !readLine(l, "description", grounded).quote)] : []);
-    if (problems.length) refuse(`the copy is not supported: ${problems.slice(0, 3).join("; ")}.`);
-    // Reused wording is never pinned. An AI item's pins passed the rules above.
-    const held = ai ? (i.pins ?? []).map((p) => ({ text: p.text, field: p.field })) : [];
-    pins.push(held);
     const g = await ctx.customer.query(`
       SELECT ad_group.resource_name, ad_group.status, campaign.status
         FROM ad_group WHERE ad_group.resource_name = ${gaqlString(group)}`);
@@ -151,8 +181,18 @@ export async function applyCreateRsa(ctx: OpCtx, body: unknown): Promise<OpResul
     if (ctx.brokenUrls?.some((b) => i.finalUrl.startsWith(b))) refuse("the final URL is on the broken-URL list.");
     const page = pageRefusal(i.finalUrl, facts.pages, facts.now);
     if (page) refuse(`${page}.`);
+    const grounded = { ...groundedFacts(facts, ads, group, i.finalUrl), checked: i.checked ?? [] };
+    const copyFacts = copyFactsFor(facts, notOurs(runningTexts(provableAds(ads, facts)), facts), i.finalUrl);
+    const problems = ai ? aiCopyRefusals(i, grounded)
+      : reuseOnly ? reuseOnlyRefusals(i, reusePool(ads, facts, group, i.finalUrl), copyFacts) : validateAdCopy(i, copyFacts);
+    composed.push(ai ? [...i.headlines.filter((l) => !readLine(l, "headline", grounded).quote), ...i.descriptions.filter((l) => !readLine(l, "description", grounded).quote)] : []);
+    if (problems.length) refuse(`the copy is not supported: ${problems.slice(0, 3).join("; ")}.`);
+    // Reused wording is never pinned. An AI item's pins passed the rules above.
+    const held = ai ? (i.pins ?? []).map((p) => ({ text: p.text, field: p.field })) : [];
+    pins.push(held);
     const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
     if (own.some((a: LiveAd) => same(a.headlines, i.headlines) && same(a.descriptions, i.descriptions))) refuse("the ad group already has this exact ad.");
+    if (nearCopy(i, own.filter((a: LiveAd) => a.status === "ENABLED"))) refuse("most of the new ad already runs together in one ad of this ad group.");
     payload.push({
       ad_group: group, status: "ENABLED",
       ad: {

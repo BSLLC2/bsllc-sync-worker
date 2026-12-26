@@ -13,9 +13,9 @@ export const NOW = new Date("2026-12-22T12:00:00Z");
 
 export function facts(over: Partial<OpsFacts> = {}): OpsFacts {
   return {
-    clientStatus: "active", healthcare: false, protectedPatterns: ["northgate"], brandPatterns: ["northgate"], competitorNames: ["kinetic"],
+    clientStatus: "active", healthcare: false, otherClients: [], protectedPatterns: ["northgate"], brandPatterns: ["northgate"], competitorNames: ["kinetic"],
     services: [{ name: "roof repair", note: null }, { name: "gutter cleaning", note: null }], aiAdNames: [], aiClient: { id: "t", name: "t", basis: "made up for tests", recordedBy: "tests", date: "2026-12-24", sellingPoints: [] }, seoTargets: [], leads: [], pausedByUs: [], applied: [], personSets: [],
-    pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20" }],
+    pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20", texts: ["Roof repair and gutter cleaning in Austin"] }],
     automation: false, now: NOW, ...over,
   };
 }
@@ -77,7 +77,9 @@ export function fakeCustomer(tables: Record<string, any[]>, unreadable: string[]
           const group = String(p.ad_group ?? p.campaign ?? "").split("/").pop() || "0";
           const resource_name = rn(name, `${group}~${n}`);
           const parent = (tables.ad_group ?? []).find((g) => g.ad_group?.resource_name === p.ad_group);
-          list.push({ ...structuredClone(parent ?? {}), [table]: { ...p, resource_name, id: n } });
+          // A campaign criterion is read back by its campaign's id.
+          const camp = typeof p.campaign === "string" ? { campaign: { id: Number(group) } } : {};
+          list.push({ ...structuredClone(parent ?? {}), ...camp, [table]: { ...p, resource_name, id: n } });
           return { resource_name };
         }),
       };

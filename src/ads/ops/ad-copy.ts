@@ -12,7 +12,7 @@
  * Healthcare copy is never automatic (LegitScript): it goes to a person.
  */
 import { matchesRecordedName } from "../competitor-names.js";
-import { AD_COPY_PARAMS, NEEDS_WHOLE, NEGATION, STOCK_CTAS } from "./ad-copy-rules.js";
+import { AD_COPY_PARAMS, lawAd, lawLine, NEEDS_WHOLE, NEGATION, STOCK_CTAS, type LawContext, type SellingPoint } from "./ad-copy-rules.js";
 
 export { STOCK_CTAS };
 
@@ -23,6 +23,12 @@ export interface CopyFacts {
   adTexts: readonly string[];
   services: readonly string[];
   competitorNames: readonly string[] | null;
+  /** For the legal rules: approved points, other clients (null = unread), the client's names and places, and what the landing page says. */
+  points: readonly SellingPoint[];
+  otherClients: readonly string[] | null;
+  brandNames: readonly string[];
+  locations: readonly string[];
+  pageTexts: readonly string[];
 }
 
 export const HEADLINE_MAX = AD_COPY_PARAMS.headlineMax;
@@ -69,7 +75,46 @@ export function validateAdCopy(copy: AdCopy, facts: CopyFacts): string[] {
   };
   check(copy.headlines, "headline", HEADLINES, HEADLINE_MAX);
   check(copy.descriptions, "description", DESCRIPTIONS, DESCRIPTION_MAX);
+  return out.length ? out : lawRefusals(copy, facts);
+}
+
+/** shared legal rules (ad-copy-rules.ts, LAW) over every line and the whole ad. */
+export function lawRefusals(copy: AdCopy, facts: CopyFacts): string[] {
+  const c: LawContext = { healthcare: facts.healthcare, points: facts.points, competitorNames: facts.competitorNames, otherClients: facts.otherClients,
+    brandNames: facts.brandNames, services: facts.services, locations: facts.locations };
+  const out: string[] = [];
+  for (const [list, kind] of [[copy.headlines, "headline"], [copy.descriptions, "description"]] as const) {
+    for (const l of list) { const r = lawLine(l, kind, c); if (r) out.push(`${kind} "${l}": ${r.why} (rule ${r.rule})`); }
+  }
+  for (const r of lawAd(copy, c, facts.pageTexts)) out.push(`${r.why} (rule ${r.rule})`);
   return out;
+}
+
+/**
+ * Healthcare reuse-only ads. OFF (HEALTHCARE_REUSE_ADS in ad-copy-rules.ts): turning it on needs the owner's
+ * policy approval and Codex. No model and no new wording: whole, unedited lines from ads Google approved and
+ * that are running in the SAME campaign to the SAME landing page. `pool` is those ads and no others.
+ */
+export function reuseOnlyCopy(pool: readonly AdCopy[], facts: CopyFacts): AdCopy | null {
+  const c: LawContext = { healthcare: true, points: facts.points, competitorNames: facts.competitorNames, otherClients: facts.otherClients,
+    brandNames: facts.brandNames, services: facts.services, locations: facts.locations };
+  if (!facts.competitorNames?.length) return null;
+  const take = (kind: "headline" | "description", [, max]: readonly [number, number]) =>
+    Array.from(new Set(pool.flatMap((a) => a[`${kind}s`]))).filter((l) => !lawLine(l, kind, c)).slice(0, max);
+  const copy = { headlines: take("headline", HEADLINES), descriptions: take("description", DESCRIPTIONS) };
+  return reuseOnlyRefusals(copy, pool, facts).length ? null : copy;
+}
+
+export function reuseOnlyRefusals(copy: AdCopy, pool: readonly AdCopy[], facts: CopyFacts): string[] {
+  if (!facts.competitorNames?.length) return ["no competitor names are recorded, so the copy cannot be checked for one"];
+  const out: string[] = [];
+  for (const [kind, [min, max]] of [["headline", HEADLINES], ["description", DESCRIPTIONS]] as const) {
+    const list = copy[`${kind}s`];
+    const have = new Set(pool.flatMap((a) => a[`${kind}s`]));
+    if (list.length < min || list.length > max) out.push(`${min} to ${max} ${kind}s are needed`);
+    for (const l of list) if (!have.has(l)) out.push(`${kind} "${l}" is not a whole line already running in this campaign to this page`);
+  }
+  return out.length ? out : lawRefusals(copy, { ...facts, healthcare: true });
 }
 
 export interface AdCopyRequest {
@@ -92,7 +137,7 @@ export interface AdCopyRequests {
   groups: {
     adGroupResourceName: string; adGroupName: string; keywords: string[]; finalUrl: string;
     /** This ad group's running lines. Never a source for AI wording. */
-    adTexts: string[]; pageTexts: string[]; why: "thin" | "weak";
+    adTexts: string[]; pageTexts: string[]; why: "thin" | "weak" | "quality";
   }[];
 }
 

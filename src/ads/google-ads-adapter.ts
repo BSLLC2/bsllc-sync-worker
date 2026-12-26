@@ -13,7 +13,9 @@
  * it goes stale slower.
  */
 
-import { GoogleAdsApi } from "google-ads-api";
+import { readDailySpend } from "./budget-move.js";
+import { GoogleAdsApi, enums } from "google-ads-api";
+import { enumName as libraryEnumName } from "./serving-status.js";
 import {
   applyChangeSet, rollbackChangeSet, openCustomer,
   type ChangeSet, type PriorValue,
@@ -141,6 +143,26 @@ export function enumName(map: Record<string, string>, v: unknown): string | null
   if (map[raw]) return map[raw];
   const upper = raw.toUpperCase();
   return Object.values(map).includes(upper) ? upper : raw;
+}
+
+/** One ad row from the API. The library returns enums as numbers, so both are read back into names. */
+export function adGroupAdRow(r: any): AdGroupAdRow {
+  return {
+    adGroupId: String(r.ad_group?.id ?? ""),
+    adGroupName: String(r.ad_group?.name ?? ""),
+    campaignName: String(r.campaign?.name ?? ""),
+    adId: String(r.ad_group_ad?.ad?.id ?? ""),
+    adType: libraryEnumName(enums.AdType, r.ad_group_ad?.ad?.type),
+    adStrength: libraryEnumName(enums.AdStrength, r.ad_group_ad?.ad_strength),
+    campaignId: r.campaign?.id != null ? String(r.campaign.id) : null,
+    // The first final URL, or null. NULL IS "NOT READ" all the way through:
+    // an ad type that carries no final URL of its own (an expanded text ad
+    // inheriting one, a PMax asset group) leaves it null, and the reading
+    // answers `cant_tell` for that campaign rather than calling its landing
+    // pages fine.
+    finalUrl: Array.isArray(r.ad_group_ad?.ad?.final_urls) && r.ad_group_ad.ad.final_urls.length > 0
+      ? String(r.ad_group_ad.ad.final_urls[0]) : null,
+  };
 }
 
 /**
@@ -391,7 +413,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
              campaign.target_cpa.target_cpa_micros, campaign.target_roas.target_roas,
              campaign.maximize_conversions.target_cpa_micros,
              campaign.maximize_conversion_value.target_roas,
-             campaign_budget.resource_name, campaign_budget.amount_micros,
+             campaign_budget.resource_name, campaign_budget.amount_micros, campaign_budget.explicitly_shared,
              metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions,
              metrics.search_impression_share, metrics.search_budget_lost_impression_share,
              metrics.search_rank_lost_impression_share
@@ -480,6 +502,8 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       return hit == null ? null : hit;
     };
 
+    // Null = unread, so no budget is moved off anything.
+    const dailySpend = await readDailySpend(customer, new Date()).catch(() => null);
     const campaigns: CampaignRow[] = campaignRows.map((r: any) => ({
       id: String(r.campaign?.id ?? ""),
       name: String(r.campaign?.name ?? ""),
@@ -490,6 +514,8 @@ export class GoogleAdsAdapter implements PlatformAdapter {
       channelType: enumName(ADVERTISING_CHANNEL_TYPE, r.campaign?.advertising_channel_type),
       dailyBudgetMicros: Number(r.campaign_budget?.amount_micros ?? 0),
       budgetResourceName: r.campaign_budget?.resource_name ?? null,
+      dailySpend: dailySpend?.get(String(r.campaign?.id ?? "")) ?? null,
+      budgetShared: r.campaign_budget?.explicitly_shared == null ? null : Boolean(r.campaign_budget.explicitly_shared),
       costMicros: Number(r.metrics?.cost_micros ?? 0),
       clicks: Number(r.metrics?.clicks ?? 0),
       impressions: Number(r.metrics?.impressions ?? 0),
@@ -790,22 +816,7 @@ export class GoogleAdsAdapter implements PlatformAdapter {
          AND ad_group.status = 'ENABLED'
          AND campaign.status = 'ENABLED'`, log);
 
-    const ads: AdGroupAdRow[] = adRows.map((r: any) => ({
-      adGroupId: String(r.ad_group?.id ?? ""),
-      adGroupName: String(r.ad_group?.name ?? ""),
-      campaignName: String(r.campaign?.name ?? ""),
-      adId: String(r.ad_group_ad?.ad?.id ?? ""),
-      adType: r.ad_group_ad?.ad?.type != null ? String(r.ad_group_ad.ad.type) : null,
-      adStrength: r.ad_group_ad?.ad_strength != null ? String(r.ad_group_ad.ad_strength) : null,
-      campaignId: r.campaign?.id != null ? String(r.campaign.id) : null,
-      // The first final URL, or null. NULL IS "NOT READ" all the way through:
-      // an ad type that carries no final URL of its own (an expanded text ad
-      // inheriting one, a PMax asset group) leaves it null, and the reading
-      // answers `cant_tell` for that campaign rather than calling its landing
-      // pages fine.
-      finalUrl: Array.isArray(r.ad_group_ad?.ad?.final_urls) && r.ad_group_ad.ad.final_urls.length > 0
-        ? String(r.ad_group_ad.ad.final_urls[0]) : null,
-    }));
+    const ads: AdGroupAdRow[] = adRows.map(adGroupAdRow);
 
     // ── How much of each campaign's money the search-terms report shows ────
     // The SAME 30-day window the campaign figures above cover. That sameness

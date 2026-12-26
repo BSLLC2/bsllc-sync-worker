@@ -1,5 +1,5 @@
 /** The findings that carry a payload for the added operations. Fake account.   npm run verify-ads-op-findings */
-import { addKeywordPayloads, detectOps, type DetectArgs, type OrganicQuery } from "./ads/ops/detect.js";
+import { addKeywordPayloads, detectOps, skipTally, skipLine, type DetectArgs, type OrganicQuery } from "./ads/ops/detect.js";
 import { CID, rn, facts, fakeCustomer, ok, finish } from "./verify-ads-ops-fake.js";
 import type { DerivedFinding } from "./ads/rules.js";
 
@@ -54,6 +54,31 @@ async function main() {
   a = args({ terms: Array.from({ length: 9 }, (_, n) => gapTerm(`${["flat", "metal", "slate", "tile", "shingle", "cedar", "copper", "rubber", "glass"][n]} roof repair`)) });
   addKeywordPayloads(a);
   ok("five new keywords per account per run", terms(a.findings[0]!).length + terms(a.findings[1]!).length === 5);
+  a = args({ terms: Array.from({ length: 9 }, (_, n) => gapTerm(`${["flat", "metal", "slate", "tile", "shingle", "cedar", "copper", "rubber", "glass"][n]} roof repair`)) });
+  a.input.appliedItems = new Set(["kw:flat roof repair", "kw:metal roof repair", "kw:emergency roof repair"]);
+  addKeywordPayloads(a);
+  const fresh = [...terms(a.findings[1]!)];
+  ok("a keyword an earlier change added is not proposed again and takes none of the five",
+    !terms(a.findings[0]!).includes("emergency roof repair") && fresh.length === 5 && !fresh.includes("flat roof repair") && !fresh.includes("metal roof repair"), fresh.join());
+
+  a = args();
+  const tally = skipTally();
+  addKeywordPayloads(a, tally);
+  ok("a converting search passed over says why on its finding", /"cheap flights" not added: no confirmed service/.test(notes(a.findings[0]!)), notes(a.findings[0]!));
+  ok("…and is counted by reason", Array.from(tally.converted.values()).join() === "1");
+  a = args({ findings: [], organic: [organic("flat roof repair"), organic("gutter guards")] });
+  const skippedOrganic = skipTally();
+  addKeywordPayloads(a, skippedOrganic);
+  ok("organic searches passed over are counted by reason", skippedOrganic.organic.size === 1);
+  a = args({ terms: [gapTerm("flat roof repair"), gapTerm("gutter cleaning prices"), gapTerm("metal roof repair", 20)] });
+  const skippedResearch = skipTally();
+  addKeywordPayloads(a, skippedResearch);
+  ok("SEO-research keywords passed over are counted by reason", Array.from(skippedResearch.research.values()).join() === "1,1", skipLine("x", skippedResearch.research));
+  const ran = await detectOps(args());
+  const printed = ran.log.join(" ");
+  ok("the SEO-research line is in the run log", /SEO-research keywords not added: \d+ because/.test(printed), printed);
+  ok("the run log counts by reason and names no search", /converting searches not added: 1 because/.test(printed) && !/flights|roof/.test(printed), printed);
+  ok("the line reads as counts", skipLine("x", new Map([["a", 2], ["b", 1]])) === "x not added: 2 because a · 1 because b");
 
   const dead = () => finding({ findingType: "dead_keyword", entityId: rn("adGroupCriteria", "55~1"), entityName: "roof leak" });
   a = args({ findings: [dead()] });
@@ -70,7 +95,7 @@ async function main() {
     ad: { type: 15, final_urls: ["https://example.com/roof"], responsive_search_ad: { headlines: [{ text: line }], descriptions: [] } } } });
   const thin = () => {
     const x = args({ findings: [finding({ findingType: "thin_ad_group", entityId: "x" })] });
-    x.customer = fakeCustomer({ ad_group_ad: [rsa("1", "Roof Repair Experts"), rsa("2", "Written Last Month")] }).customer;
+    x.customer = fakeCustomer({ ad_group_ad: [rsa("1", "Roof Repair In Austin"), rsa("2", "Written Last Month")] }).customer;
     x.input.ads = [{ adGroupId: "55", adGroupName: "Roof Repair", adStrength: "GOOD" }] as any;
     x.facts = facts({ aiAdNames: [rn("adGroupAds", "55~2")], locations: ["Austin, TX"] });
     return x;
@@ -79,22 +104,43 @@ async function main() {
   await detectOps(a);
   const copy = (a.findings[0]!.evidence as any).copy;
   ok("a thin ad group asks for wording with its facts", copy?.groups.length === 1 && copy.groups[0].finalUrl === "https://example.com/roof" && copy.groups[0].keywords.join() === "roof repair" && copy.locations.join() === "Austin, TX");
-  ok("an ad a model wrote is not offered as a fact", copy.groups[0].adTexts.join() === "Roof Repair Experts" && copy.accountTexts.includes("Written Last Month") && !JSON.stringify(a.findings[0]!.changePayload).includes("Written Last Month"));
+  ok("an ad a model wrote is not offered as a fact", copy.groups[0].adTexts.join() === "Roof Repair In Austin" && copy.accountTexts.includes("Written Last Month") && !JSON.stringify(a.findings[0]!.changePayload).includes("Written Last Month"));
+  // Below-average expected click rate or ad relevance is a reason for a new ad (T6), under the same caps.
+  const scored = (component: number, bucket: "below" | "average", over: { healthcare?: boolean } = {}) => {
+    const x = thin();
+    x.findings = [finding({ findingType: "low_quality_score", entityId: `${CID}:low_quality_score:x`, evidence: { metrics: { qsComponent: component }, lines: [], windowStart: "2026-09-22", windowEnd: "2026-12-21" } })];
+    x.input.existingKeywords = [{ text: "roof repair", matchType: "EXACT", criterionResourceName: rn("adGroupCriteria", "55~7"), criterionStatus: "ENABLED", adGroupStatus: "ENABLED", campaignStatus: "ENABLED", qsExpectedCtr: bucket, qsAdRelevance: bucket }] as any;
+    x.facts = { ...x.facts, ...over };
+    return x;
+  };
+  for (const [name, component] of [["expected click rate", 2], ["ad relevance", 3]] as const) {
+    const q = scored(component, "below");
+    await detectOps(q);
+    ok(`below average ${name} asks for a new ad`, (q.findings[0]!.evidence as any).copy?.groups.map((g: any) => g.why).join() === "quality", JSON.stringify(q.findings[0]!.evidence));
+  }
+  for (const [name, q] of [["an average score", scored(2, "average")], ["a landing page score", scored(1, "below")], ["a healthcare client", scored(2, "below", { healthcare: true })]] as const) {
+    await detectOps(q);
+    ok(`${name} asks for no new ad`, (q.findings[0]!.evidence as any).copy == null && q.findings[0]!.changePayload === null);
+  }
   const lots = thin();
   lots.input.ads = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ adGroupId: String(n), adGroupName: "Roof Repair", adStrength: "GOOD" })) as any;
   const many = lots.customer.query;
   lots.customer.query = async (q: string) => (await many(q)).flatMap((r: any) => [1, 2, 3, 4, 5, 6, 7].map((n) => ({ ...r, ad_group: { resource_name: rn("adGroups", String(n)) } })));
-  lots.facts = facts({ pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20" }] });
+  lots.facts = facts({ pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20", texts: ["Roof repair and gutter cleaning in Austin"] }] });
   await detectOps(lots);
   ok("no more ad groups are asked for than the app reads", (lots.findings[0]!.evidence as any).copy.groups.length <= 5);
   // The allowlist gates only AI wording: an unlisted client still gets the reused ad.
   const reusable = (over: Parameters<typeof facts>[0]) => {
     const x = args({ findings: [finding({ findingType: "thin_ad_group", entityId: "x" })] });
-    const full = rsa("1", "Roof Repair Experts");
-    full.ad_group_ad.ad.responsive_search_ad = { headlines: ["Roof Repair Experts", "Serving Austin Homes", "Same Week Visits"].map((text) => ({ text })), descriptions: ["Roof repair for Austin homes.", "Call us today."].map((text) => ({ text })) } as any;
-    x.customer = fakeCustomer({ ad_group_ad: [full] }).customer;
+    // Two ads share the lines, so the reused mix is not a near copy of either.
+    const part = (id: string, headlines: string[], descriptions: string[]) => {
+      const row = rsa(id, headlines[0]!);
+      row.ad_group_ad.ad.responsive_search_ad = { headlines: headlines.map((text) => ({ text })), descriptions: descriptions.map((text) => ({ text })) } as any;
+      return row;
+    };
+    x.customer = fakeCustomer({ ad_group_ad: [part("1", ["Roof Repair In Austin", "Serving Austin Homes"], ["Roof repair for Austin homes."]), part("2", ["Written Roof Quotes"], ["Call us today."])] }).customer;
     x.input.ads = [{ adGroupId: "55", adGroupName: "Gutter", adStrength: "GOOD" }] as any;
-    x.facts = facts({ pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20" }], ...over });
+    x.facts = facts({ pages: [{ url: "https://example.com/roof", ok: true, readAt: "2026-12-20", texts: ["Roof repair and gutter cleaning in Austin"] }], ...over });
     return x;
   };
   for (const [who, over, asks] of [
