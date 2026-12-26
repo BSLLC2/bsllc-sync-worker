@@ -30,8 +30,8 @@ function world(campaigns: any[] = []) {
   const customer: any = {
     query: async (q: string) => {
       if (/FROM change_event/.test(q)) return w.events;
-      const place = /geo_target_constant\.name = '([^']*)'/.exec(q)?.[1];
-      if (place !== undefined) return w.places.filter((g) => String(g.canonical_name).split(",")[0] === place).map((g) => ({ geo_target_constant: g }));
+      const place = /geo_target_constant\.name LIKE '([^']*)%'/.exec(q)?.[1];
+      if (place !== undefined) return w.places.filter((g) => String(g.canonical_name).startsWith(place)).map((g) => ({ geo_target_constant: g }));
       const name = /campaign\.name = '([^']*)'/.exec(q)?.[1];
       const resource = /campaign\.resource_name = '([^']*)'/.exec(q)?.[1];
       if (name !== undefined) return live().filter((c) => c.name === name).map(row);
