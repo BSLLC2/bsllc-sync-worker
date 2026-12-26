@@ -1,0 +1,1000 @@
+{
+ "client": "BS LLC",
+ "note": "January 4 launch. Draft: validate only until verified and released.",
+ "newSearchCampaign": [
+  {
+   "name": "BS LLC | Search | US | Rebranding | 2027",
+   "dailyBudgetUsd": 16,
+   "geo": [
+    "United States"
+   ],
+   "languageId": "1000",
+   "negatives": [
+    {
+     "text": "4d",
+     "match": "PHRASE"
+    },
+    {
+     "text": "4th dimension",
+     "match": "PHRASE"
+    },
+    {
+     "text": "84.51",
+     "match": "PHRASE"
+    },
+    {
+     "text": "8451",
+     "match": "PHRASE"
+    },
+    {
+     "text": "brandience",
+     "match": "PHRASE"
+    },
+    {
+     "text": "canada",
+     "match": "PHRASE"
+    },
+    {
+     "text": "canva",
+     "match": "PHRASE"
+    },
+    {
+     "text": "career",
+     "match": "PHRASE"
+    },
+    {
+     "text": "careers",
+     "match": "PHRASE"
+    },
+    {
+     "text": "certification",
+     "match": "PHRASE"
+    },
+    {
+     "text": "cheap",
+     "match": "PHRASE"
+    },
+    {
+     "text": "class",
+     "match": "PHRASE"
+    },
+    {
+     "text": "classes",
+     "match": "PHRASE"
+    },
+    {
+     "text": "coho",
+     "match": "PHRASE"
+    },
+    {
+     "text": "cologne",
+     "match": "PHRASE"
+    },
+    {
+     "text": "course",
+     "match": "PHRASE"
+    },
+    {
+     "text": "courses",
+     "match": "PHRASE"
+    },
+    {
+     "text": "curiosity",
+     "match": "PHRASE"
+    },
+    {
+     "text": "customer service",
+     "match": "PHRASE"
+    },
+    {
+     "text": "degree",
+     "match": "PHRASE"
+    },
+    {
+     "text": "dewhaus",
+     "match": "PHRASE"
+    },
+    {
+     "text": "diy",
+     "match": "PHRASE"
+    },
+    {
+     "text": "empower",
+     "match": "PHRASE"
+    },
+    {
+     "text": "examples",
+     "match": "PHRASE"
+    },
+    {
+     "text": "fiverr",
+     "match": "PHRASE"
+    },
+    {
+     "text": "fragrance",
+     "match": "PHRASE"
+    },
+    {
+     "text": "free",
+     "match": "PHRASE"
+    },
+    {
+     "text": "g3",
+     "match": "PHRASE"
+    },
+    {
+     "text": "godaddy",
+     "match": "PHRASE"
+    },
+    {
+     "text": "hiring",
+     "match": "PHRASE"
+    },
+    {
+     "text": "how to",
+     "match": "PHRASE"
+    },
+    {
+     "text": "hyperquake",
+     "match": "PHRASE"
+    },
+    {
+     "text": "ideas",
+     "match": "PHRASE"
+    },
+    {
+     "text": "ignite",
+     "match": "PHRASE"
+    },
+    {
+     "text": "inspiration",
+     "match": "PHRASE"
+    },
+    {
+     "text": "intern",
+     "match": "PHRASE"
+    },
+    {
+     "text": "internship",
+     "match": "PHRASE"
+    },
+    {
+     "text": "internships",
+     "match": "PHRASE"
+    },
+    {
+     "text": "job",
+     "match": "PHRASE"
+    },
+    {
+     "text": "jobs",
+     "match": "PHRASE"
+    },
+    {
+     "text": "kinetic",
+     "match": "PHRASE"
+    },
+    {
+     "text": "landor",
+     "match": "PHRASE"
+    },
+    {
+     "text": "login",
+     "match": "PHRASE"
+    },
+    {
+     "text": "logo maker",
+     "match": "PHRASE"
+    },
+    {
+     "text": "lpk",
+     "match": "PHRASE"
+    },
+    {
+     "text": "lutz",
+     "match": "PHRASE"
+    },
+    {
+     "text": "mindgruve",
+     "match": "PHRASE"
+    },
+    {
+     "text": "mktg",
+     "match": "PHRASE"
+    },
+    {
+     "text": "norton",
+     "match": "PHRASE"
+    },
+    {
+     "text": "origo",
+     "match": "PHRASE"
+    },
+    {
+     "text": "perfume",
+     "match": "PHRASE"
+    },
+    {
+     "text": "perfumes",
+     "match": "PHRASE"
+    },
+    {
+     "text": "phone number",
+     "match": "PHRASE"
+    },
+    {
+     "text": "pl marketing",
+     "match": "PHRASE"
+    },
+    {
+     "text": "reddit",
+     "match": "PHRASE"
+    },
+    {
+     "text": "resume",
+     "match": "PHRASE"
+    },
+    {
+     "text": "salaries",
+     "match": "PHRASE"
+    },
+    {
+     "text": "salary",
+     "match": "PHRASE"
+    },
+    {
+     "text": "school",
+     "match": "PHRASE"
+    },
+    {
+     "text": "shopify",
+     "match": "PHRASE"
+    },
+    {
+     "text": "spicefire",
+     "match": "PHRASE"
+    },
+    {
+     "text": "squarespace",
+     "match": "PHRASE"
+    },
+    {
+     "text": "support",
+     "match": "PHRASE"
+    },
+    {
+     "text": "synergistic",
+     "match": "PHRASE"
+    },
+    {
+     "text": "template",
+     "match": "PHRASE"
+    },
+    {
+     "text": "templates",
+     "match": "PHRASE"
+    },
+    {
+     "text": "training",
+     "match": "PHRASE"
+    },
+    {
+     "text": "tutorial",
+     "match": "PHRASE"
+    },
+    {
+     "text": "university",
+     "match": "PHRASE"
+    },
+    {
+     "text": "upwork",
+     "match": "PHRASE"
+    },
+    {
+     "text": "what is",
+     "match": "PHRASE"
+    },
+    {
+     "text": "wix",
+     "match": "PHRASE"
+    },
+    {
+     "text": "wovenworks",
+     "match": "PHRASE"
+    },
+    {
+     "text": "youtube",
+     "match": "PHRASE"
+    },
+    {
+     "text": "zeal40",
+     "match": "PHRASE"
+    }
+   ],
+   "sitelinks": [
+    {
+     "text": "See Our Work",
+     "line1": "Brands, websites and campaigns",
+     "line2": "Made for people, not portfolios",
+     "url": "https://bsllc.biz/our-work/"
+    },
+    {
+     "text": "Rebranding",
+     "line1": "When the company has changed",
+     "line2": "Keep what people recognize",
+     "url": "https://bsllc.biz/rebranding-agency/"
+    },
+    {
+     "text": "Industrial Branding",
+     "line1": "For makers and manufacturers",
+     "line2": "Technical work, made clear",
+     "url": "https://bsllc.biz/industrial-branding-agency/"
+    },
+    {
+     "text": "Restaurant Branding",
+     "line1": "Naming, identity and concepts",
+     "line2": "From the menu to the room",
+     "url": "https://bsllc.biz/restaurant-branding-agency/"
+    },
+    {
+     "text": "Marketing",
+     "line1": "Campaigns built on research",
+     "line2": "Creative with a point of view",
+     "url": "https://bsllc.biz/services/marketing/"
+    },
+    {
+     "text": "Talk to Us",
+     "line1": "Tell us what has changed",
+     "line2": "Start with one clear project",
+     "url": "https://bsllc.biz/contact/"
+    }
+   ],
+   "callouts": [
+    "Strategy Before Design",
+    "Naming and Identity",
+    "Websites and Campaigns",
+    "Print, Digital and Spaces",
+    "Research Led Creative"
+   ],
+   "snippet": {
+    "header": "Services",
+    "values": [
+     "Branding",
+     "Websites",
+     "Marketing",
+     "Design",
+     "Business Development"
+    ]
+   },
+   "adGroups": [
+    {
+     "name": "Rebranding",
+     "maxCpcUsd": 22,
+     "finalUrl": "https://bsllc.biz/rebranding-agency/",
+     "keywords": {
+      "exact": [
+       "rebranding agency",
+       "rebranding company",
+       "rebranding firm",
+       "corporate rebranding agency",
+       "brand refresh agency",
+       "company rebranding services"
+      ],
+      "phrase": [
+       "rebranding agency",
+       "rebranding company",
+       "corporate rebranding"
+      ]
+     },
+     "ads": [
+      {
+       "headlines": [
+        "Rebranding Agency",
+        "Your Company Changed",
+        "Has Your Brand Kept Up?",
+        "Outgrown Your Brand?",
+        "Look Like Who You Are Now",
+        "Keep What People Recognize",
+        "New Owners, Same Old Brand?",
+        "After a Merger or Acquisition",
+        "Strategy, Then Identity",
+        "Distinctive Brands",
+        "Smarter Growth",
+        "A Rebrand With a Reason"
+       ],
+       "descriptions": [
+        "Distinctive brands. Smarter growth. A rebrand that starts with who your company is now.",
+        "You've grown, merged or changed hands. We rebuild the story and identity to match.",
+        "We decide what to keep first. The recognition you've earned is worth carrying forward.",
+        "Name, website, signage and sales materials change together, from one clear idea."
+       ],
+       "path1": "rebranding",
+       "path2": "agency"
+      },
+      {
+       "headlines": [
+        "Rebranding Agency",
+        "So, What Do You Do Again?",
+        "Still Explaining What You Do?",
+        "Make Your Opening Line Land",
+        "Say It Once. Be Understood.",
+        "A Brand People Understand",
+        "Clear Story, Strong Identity",
+        "Positioning Before Design",
+        "A Refresh or a Full Rebuild",
+        "Distinctive Brands",
+        "Smarter Growth"
+       ],
+       "descriptions": [
+        "If your pitch starts with an explanation, your brand has work to do. So do we.",
+        "We find the clearest way to say what you do, then design a brand people remember.",
+        "Some brands need a refresh. Some need a rebuild. We'll tell you honestly which is yours.",
+        "Distinctive brands. Smarter growth. Positioning, story and identity from one idea."
+       ],
+       "path1": "rebranding",
+       "path2": "clarity"
+      }
+     ]
+    },
+    {
+     "name": "Industrial branding",
+     "maxCpcUsd": 16,
+     "finalUrl": "https://bsllc.biz/industrial-branding-agency/",
+     "keywords": {
+      "exact": [
+       "industrial branding agency",
+       "manufacturing branding agency",
+       "branding agency for manufacturers",
+       "industrial design and branding agency"
+      ],
+      "phrase": [
+       "industrial branding agency",
+       "manufacturing branding agency",
+       "branding for manufacturers"
+      ]
+     },
+     "ads": [
+      {
+       "headlines": [
+        "Industrial Branding Agency",
+        "Better Than Your Brand Looks?",
+        "Look as Capable as You Are",
+        "Get on the Shortlist",
+        "Branding for Manufacturers",
+        "Proof Your Buyers Can See",
+        "Clear Words for Complex Work",
+        "Your Website Gets Judged First",
+        "From Line Card to Website",
+        "Distinctive Brands",
+        "Smarter Growth"
+       ],
+       "descriptions": [
+        "Your plant is advanced. Your brand should say so before a buyer asks for a quote.",
+        "We learn the process and how buyers decide, then build the positioning and website.",
+        "Technical work, explained clearly, in materials your sales team is proud to hand over.",
+        "Distinctive brands. Smarter growth. Made for engineers, buyers and plant managers."
+       ],
+       "path1": "industrial",
+       "path2": "branding"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "BS LLC | Search | Cincinnati | Brand and Marketing | 2027",
+   "dailyBudgetUsd": 24,
+   "geo": [
+    "Cincinnati,Ohio,United States",
+    "Covington,Kentucky,United States",
+    "Newport,Kentucky,United States",
+    "Florence,Kentucky,United States",
+    "Mason,Ohio,United States",
+    "West Chester,Ohio,United States",
+    "Blue Ash,Ohio,United States",
+    "Fairfield,Ohio,United States",
+    "Hamilton,Ohio,United States"
+   ],
+   "languageId": "1000",
+   "negatives": [
+    {
+     "text": "4d",
+     "match": "PHRASE"
+    },
+    {
+     "text": "4th dimension",
+     "match": "PHRASE"
+    },
+    {
+     "text": "84.51",
+     "match": "PHRASE"
+    },
+    {
+     "text": "8451",
+     "match": "PHRASE"
+    },
+    {
+     "text": "brandience",
+     "match": "PHRASE"
+    },
+    {
+     "text": "canada",
+     "match": "PHRASE"
+    },
+    {
+     "text": "canva",
+     "match": "PHRASE"
+    },
+    {
+     "text": "career",
+     "match": "PHRASE"
+    },
+    {
+     "text": "careers",
+     "match": "PHRASE"
+    },
+    {
+     "text": "certification",
+     "match": "PHRASE"
+    },
+    {
+     "text": "cheap",
+     "match": "PHRASE"
+    },
+    {
+     "text": "class",
+     "match": "PHRASE"
+    },
+    {
+     "text": "classes",
+     "match": "PHRASE"
+    },
+    {
+     "text": "coho",
+     "match": "PHRASE"
+    },
+    {
+     "text": "cologne",
+     "match": "PHRASE"
+    },
+    {
+     "text": "course",
+     "match": "PHRASE"
+    },
+    {
+     "text": "courses",
+     "match": "PHRASE"
+    },
+    {
+     "text": "curiosity",
+     "match": "PHRASE"
+    },
+    {
+     "text": "customer service",
+     "match": "PHRASE"
+    },
+    {
+     "text": "degree",
+     "match": "PHRASE"
+    },
+    {
+     "text": "dewhaus",
+     "match": "PHRASE"
+    },
+    {
+     "text": "diy",
+     "match": "PHRASE"
+    },
+    {
+     "text": "empower",
+     "match": "PHRASE"
+    },
+    {
+     "text": "examples",
+     "match": "PHRASE"
+    },
+    {
+     "text": "fiverr",
+     "match": "PHRASE"
+    },
+    {
+     "text": "fragrance",
+     "match": "PHRASE"
+    },
+    {
+     "text": "free",
+     "match": "PHRASE"
+    },
+    {
+     "text": "g3",
+     "match": "PHRASE"
+    },
+    {
+     "text": "godaddy",
+     "match": "PHRASE"
+    },
+    {
+     "text": "hiring",
+     "match": "PHRASE"
+    },
+    {
+     "text": "how to",
+     "match": "PHRASE"
+    },
+    {
+     "text": "hyperquake",
+     "match": "PHRASE"
+    },
+    {
+     "text": "ideas",
+     "match": "PHRASE"
+    },
+    {
+     "text": "ignite",
+     "match": "PHRASE"
+    },
+    {
+     "text": "inspiration",
+     "match": "PHRASE"
+    },
+    {
+     "text": "intern",
+     "match": "PHRASE"
+    },
+    {
+     "text": "internship",
+     "match": "PHRASE"
+    },
+    {
+     "text": "internships",
+     "match": "PHRASE"
+    },
+    {
+     "text": "job",
+     "match": "PHRASE"
+    },
+    {
+     "text": "jobs",
+     "match": "PHRASE"
+    },
+    {
+     "text": "kinetic",
+     "match": "PHRASE"
+    },
+    {
+     "text": "landor",
+     "match": "PHRASE"
+    },
+    {
+     "text": "login",
+     "match": "PHRASE"
+    },
+    {
+     "text": "logo maker",
+     "match": "PHRASE"
+    },
+    {
+     "text": "lpk",
+     "match": "PHRASE"
+    },
+    {
+     "text": "lutz",
+     "match": "PHRASE"
+    },
+    {
+     "text": "mindgruve",
+     "match": "PHRASE"
+    },
+    {
+     "text": "mktg",
+     "match": "PHRASE"
+    },
+    {
+     "text": "norton",
+     "match": "PHRASE"
+    },
+    {
+     "text": "origo",
+     "match": "PHRASE"
+    },
+    {
+     "text": "perfume",
+     "match": "PHRASE"
+    },
+    {
+     "text": "perfumes",
+     "match": "PHRASE"
+    },
+    {
+     "text": "phone number",
+     "match": "PHRASE"
+    },
+    {
+     "text": "pl marketing",
+     "match": "PHRASE"
+    },
+    {
+     "text": "reddit",
+     "match": "PHRASE"
+    },
+    {
+     "text": "resume",
+     "match": "PHRASE"
+    },
+    {
+     "text": "salaries",
+     "match": "PHRASE"
+    },
+    {
+     "text": "salary",
+     "match": "PHRASE"
+    },
+    {
+     "text": "school",
+     "match": "PHRASE"
+    },
+    {
+     "text": "shopify",
+     "match": "PHRASE"
+    },
+    {
+     "text": "spicefire",
+     "match": "PHRASE"
+    },
+    {
+     "text": "squarespace",
+     "match": "PHRASE"
+    },
+    {
+     "text": "support",
+     "match": "PHRASE"
+    },
+    {
+     "text": "synergistic",
+     "match": "PHRASE"
+    },
+    {
+     "text": "template",
+     "match": "PHRASE"
+    },
+    {
+     "text": "templates",
+     "match": "PHRASE"
+    },
+    {
+     "text": "training",
+     "match": "PHRASE"
+    },
+    {
+     "text": "tutorial",
+     "match": "PHRASE"
+    },
+    {
+     "text": "university",
+     "match": "PHRASE"
+    },
+    {
+     "text": "upwork",
+     "match": "PHRASE"
+    },
+    {
+     "text": "what is",
+     "match": "PHRASE"
+    },
+    {
+     "text": "wix",
+     "match": "PHRASE"
+    },
+    {
+     "text": "wovenworks",
+     "match": "PHRASE"
+    },
+    {
+     "text": "youtube",
+     "match": "PHRASE"
+    },
+    {
+     "text": "zeal40",
+     "match": "PHRASE"
+    }
+   ],
+   "sitelinks": [
+    {
+     "text": "See Our Work",
+     "line1": "Brands, websites and campaigns",
+     "line2": "Made for people, not portfolios",
+     "url": "https://bsllc.biz/our-work/"
+    },
+    {
+     "text": "Rebranding",
+     "line1": "When the company has changed",
+     "line2": "Keep what people recognize",
+     "url": "https://bsllc.biz/rebranding-agency/"
+    },
+    {
+     "text": "Industrial Branding",
+     "line1": "For makers and manufacturers",
+     "line2": "Technical work, made clear",
+     "url": "https://bsllc.biz/industrial-branding-agency/"
+    },
+    {
+     "text": "Restaurant Branding",
+     "line1": "Naming, identity and concepts",
+     "line2": "From the menu to the room",
+     "url": "https://bsllc.biz/restaurant-branding-agency/"
+    },
+    {
+     "text": "Marketing",
+     "line1": "Campaigns built on research",
+     "line2": "Creative with a point of view",
+     "url": "https://bsllc.biz/services/marketing/"
+    },
+    {
+     "text": "Talk to Us",
+     "line1": "Tell us what has changed",
+     "line2": "Start with one clear project",
+     "url": "https://bsllc.biz/contact/"
+    }
+   ],
+   "callouts": [
+    "Strategy Before Design",
+    "Naming and Identity",
+    "Websites and Campaigns",
+    "Print, Digital and Spaces",
+    "Research Led Creative"
+   ],
+   "snippet": {
+    "header": "Services",
+    "values": [
+     "Branding",
+     "Websites",
+     "Marketing",
+     "Design",
+     "Business Development"
+    ]
+   },
+   "adGroups": [
+    {
+     "name": "Cincinnati branding",
+     "maxCpcUsd": 14,
+     "finalUrl": "https://bsllc.biz/cincinnati-branding-agency/",
+     "keywords": {
+      "exact": [
+       "branding agency cincinnati",
+       "cincinnati branding agency",
+       "branding companies cincinnati",
+       "branding firms cincinnati",
+       "cincinnati branding firm",
+       "design agency cincinnati",
+       "cincinnati design agency",
+       "cincinnati design firms",
+       "design firms in cincinnati",
+       "creative agency cincinnati",
+       "cincinnati creative agency",
+       "brand strategy cincinnati",
+       "logo design cincinnati"
+      ],
+      "phrase": [
+       "branding agency cincinnati",
+       "cincinnati branding agency",
+       "cincinnati branding company"
+      ]
+     },
+     "ads": [
+      {
+       "headlines": [
+        "Cincinnati Branding Agency",
+        "Distinctive Brands",
+        "Smarter Growth",
+        "Brands People Remember",
+        "Strategy You Can See",
+        "Design With a Point of View",
+        "We Study Your Market First",
+        "Naming, Identity and Story",
+        "Made on Race Street",
+        "Founded in Cincinnati in 2014",
+        "Have Something to Say"
+       ],
+       "descriptions": [
+        "Distinctive brands. Smarter growth. Strategy and design from our Race Street studio.",
+        "We study your customers, culture and competitors. Then we design what they'll remember.",
+        "A good brand should feel obvious once you see it. Getting there takes research and taste.",
+        "From the name to the rooms people walk into. See the work, then come talk to us."
+       ],
+       "path1": "branding",
+       "path2": "cincinnati"
+      },
+      {
+       "headlines": [
+        "Cincinnati Branding Agency",
+        "Great Work, Quiet Brand?",
+        "Known for the Wrong Thing?",
+        "Look as Good as Your Work",
+        "Does Your Brand Look Dated?",
+        "Look Like the Company You Are",
+        "People Think You Do What?",
+        "Your Brand, Caught Up",
+        "Start With One Clear Project",
+        "Founded in Cincinnati in 2014"
+       ],
+       "descriptions": [
+        "The work is good. The people are good. The brand should make that easy to see.",
+        "When a company outgrows its brand, customers meet the old one first. Let's change that.",
+        "We learn your business and your market, then shape the story, identity and website.",
+        "Distinctive brands. Smarter growth. Start with a focused project and see how we think."
+       ],
+       "path1": "branding",
+       "path2": "cincinnati"
+      }
+     ]
+    },
+    {
+     "name": "Cincinnati marketing",
+     "maxCpcUsd": 11,
+     "finalUrl": "https://bsllc.biz/services/marketing/",
+     "keywords": {
+      "exact": [
+       "marketing agency cincinnati",
+       "cincinnati marketing agency",
+       "marketing agencies cincinnati",
+       "marketing firms in cincinnati",
+       "cincinnati marketing firms",
+       "advertising agency cincinnati",
+       "advertising agencies cincinnati",
+       "cincinnati advertising agency",
+       "b2b marketing agency cincinnati",
+       "marketing strategy cincinnati"
+      ],
+      "phrase": []
+     },
+     "ads": [
+      {
+       "headlines": [
+        "Cincinnati Marketing Agency",
+        "Getting the Wrong Leads?",
+        "A Clear Reason to Choose You",
+        "Attract the Right Customers",
+        "Creative Worth Stopping For",
+        "Ideas Backed by Evidence",
+        "Distinctive Brands",
+        "Smarter Growth",
+        "Strategy, Branding & Marketing"
+       ],
+       "descriptions": [
+        "The right leads need a clear reason to choose you. We find it, then make it seen.",
+        "Distinctive brands. Smarter growth. Research and creative judgment, together.",
+        "We study how your customers decide, make the campaign, then learn from what it does.",
+        "Retained, milestone-based or hourly, depending on what the work requires"
+       ],
+       "path1": "marketing",
+       "path2": "cincinnati"
+      },
+      {
+       "headlines": [
+        "Cincinnati Marketing Agency",
+        "Where Did the Ideas Go?",
+        "Has Your Agency Gone Quiet?",
+        "Same Ads Again This Year?",
+        "Bring Back the Good Ideas",
+        "Marketing People Remember",
+        "Creative With a Reason",
+        "See the Work First",
+        "Founded in Cincinnati in 2014",
+        "Distinctive Brands",
+        "Smarter Growth"
+       ],
+       "descriptions": [
+        "If the ideas only arrive when you ask for them, it may be time to talk to someone new.",
+        "Marketing gets ignored when it looks like the competition. We start with what's yours.",
+        "Distinctive brands. Smarter growth. Campaigns built from research and a point of view.",
+        "Start with one project. See how we think, what we make and how we work together."
+       ],
+       "path1": "marketing",
+       "path2": "cincinnati"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
