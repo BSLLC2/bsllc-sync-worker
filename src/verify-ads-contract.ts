@@ -10,7 +10,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { evaluate, type AuditInput, type CampaignRow, type DerivedFinding } from "./ads/rules.js";
 import { candidates, type ExactNegInput } from "./ads/ops/exact-negatives.js";
 import { toFinding } from "./ads/ops/exact-negatives-read.js";
-import { detectOps, ownKeywordFindings, type DetectArgs } from "./ads/ops/detect.js";
+import { detectOps, ownKeywordFindings, type DetectArgs, experimentFindings } from "./ads/ops/detect.js";
+import { structureAccount } from "./verify-ads-r207-fake.js";
+import { structureFindings, audienceFindings } from "./ads/ops/structure-findings.js";
 import { CID, rn, facts, fakeCustomer, ok, finish } from "./verify-ads-ops-fake.js";
 
 const FILE = new URL("./ads/fixtures/ads-finding-contract.json", import.meta.url);
@@ -81,6 +83,27 @@ async function newAd(): Promise<DerivedFinding> {
   return thin;
 }
 
+const SERVICES = ["roof repair", "gutter cleaning"].map((name) => ({ name, note: null }));
+const CAMPAIGN = { id: "9", name: "S", resourceName: rn("campaigns", "9") };
+/** Facts for the three test-bearing types: nothing open, nothing lost, nothing watched yet. */
+const testFacts = (grant: string) => facts({ grants: [grant], healthcare: false, services: SERVICES, openTests: [], losses: [], splits: [], observed: [],
+  approvedMonthlyCents: 10_000_000, overPace: false, serviceArea: "Cincinnati, OH" });
+
+function bidTest(): DerivedFinding {
+  const campaign = { ...CAMPAIGN, bidStrategyType: "MAXIMIZE_CONVERSIONS", hasBidTarget: false, conversions: 60, clicks: 900, costMicros: 2_400_000_000, dailyBudgetMicros: 100_000_000 };
+  const tracking = { status: "CONVERSION_TRACKING_MANAGED_BY_SELF", actions: [{ id: "500", name: "Contact form", status: "ENABLED", category: "SUBMIT_LEAD_FORM", actionType: "WEBPAGE",
+    primaryForGoal: true, countsIntoConversionsColumn: true, conversionsInWindow: 60, defaultValue: null, alwaysUseDefaultValue: null }] };
+  const args = detectArgs({ facts: testFacts("bid_experiment") });
+  Object.assign(args.input, { campaigns: [campaign], tracking, economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: 4_600, cplCeilingMonth: "2026-12" } });
+  return experimentFindings(args)[0]!;
+}
+
+async function structural(build: typeof structureFindings, grant: string): Promise<DerivedFinding> {
+  const args = detectArgs({ customer: structureAccount().customer, facts: testFacts(grant) });
+  args.input.campaigns = [CAMPAIGN] as unknown as AuditInput["campaigns"];
+  return (await build(args))[0]!;
+}
+
 async function main() {
   const rows = {
     exactNegativeCplCeiling: row(exactNegative(5_000)),
@@ -88,6 +111,9 @@ async function main() {
     budgetMove: row(budgetMove()),
     deadKeywordOwnAdded: row(await ownPause()),
     createRsa: row(await newAd()),
+    bidExperiment: row(bidTest()),
+    adGroupSplit: row(await structural(structureFindings, "ad_group_split")),
+    audienceObserve: row(await structural(audienceFindings, "audience")),
   };
   const made = `${JSON.stringify(rows, null, 2)}\n`;
   if (process.argv.includes("--write")) {

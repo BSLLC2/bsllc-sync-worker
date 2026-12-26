@@ -99,12 +99,17 @@ function experimentClient() {
   const f = fakeCustomer({
     campaign: [{ campaign: { resource_name: C, status: 2, bidding_strategy_type: 10, bidding_strategy_system_status: 2 }, campaign_budget: { amount_micros: 80e6 } },
       { campaign: { resource_name: draft, status: 2, bidding_strategy_type: 10, bidding_strategy_system_status: 2, maximize_conversions: { target_cpa_micros: 40e6 } } }],
-    experiment: [{ experiment: { resource_name: test, status: 7 } }],
+    // None until one is made: the write looks for it by name first.
+    experiment: [],
   });
   const calls: string[] = [];
   const note = (name: string, out: any) => async (_: any, o?: { validate_only?: boolean }) => { if (o?.validate_only) { calls.push(`${name}:validate`); return {}; } calls.push(name); return out; };
+  const create = note("create", { results: [{ resource_name: test }] });
   f.customer.experiments = {
-    create: note("create", { results: [{ resource_name: test }] }), scheduleExperiment: note("schedule", {}),
+    create: async (rows: any, o?: { validate_only?: boolean }) => {
+      if (!o?.validate_only) f.tables.experiment!.push({ experiment: { resource_name: test, status: 7 } });
+      return create(rows, o);
+    }, scheduleExperiment: note("schedule", {}),
     endExperiment: async () => { calls.push("end"); f.tables.experiment![0].experiment.status = 4; return {}; },
   };
   f.customer.experimentArms = { create: note("arms", { results: [{}, { experiment_arm: { in_design_campaigns: [draft] } }] }) };
@@ -131,6 +136,8 @@ async function experimentAndUndo(x: Experiment | null) {
   const on = await apply({}, true);
   ok("with sending on (fake client) it is created, split, set and started", on.calls.join() === "create:validate,create,arms,draft,schedule" && on.out.priorValues[0].kind === "bid_experiment", `${on.calls} ${on.error}`);
   if (on.out) {
+    const again = await applyBidExperiment(on.ctx, [x], true).then(() => "", (e: Error) => e.message);
+    ok("the same test is not made twice", /already exists/.test(again) && on.calls.filter((c) => c === "create").length === 1, again);
     ok("undo ends it and promotes nothing", await undoBidExperiment(on.ctx, on.out.priorValues[0]) === null && on.calls.at(-1) === "end");
     on.f.tables.experiment![0].experiment.status = 7;
   }
