@@ -100,6 +100,8 @@ function campaign(over: Partial<CampaignRow>): CampaignRow {
     ...over,
   };
 }
+// What a raise needs: a confirmed return above cost, capacity and an approved budget with room.
+const PAID_BACK = { valueCents: 5_000_000, sales: 6, costCents: 300_000 };
 function input(over: Partial<AuditInput>): AuditInput {
   return {
     platform: "google_ads", accountId: "1234567890",
@@ -107,7 +109,8 @@ function input(over: Partial<AuditInput>): AuditInput {
     campaigns: [campaign({})], searchTerms: [], keywords: [], ads: [],
     existingNegatives: new Set<string>(), negativesByCampaign: new Map([["900", new Set<string>()]]),
     protectedPatterns: [], tracking: TRACKING,
-    economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: 4_600, cplCeilingMonth: "2026-10" },
+    economics: { customerValueCents: null, customerValueFromClient: false, closeRatePct: null, cplCeilingCents: 4_600, cplCeilingMonth: "2026-10", adBudgetMonthlyCents: 10_000_000,
+      capacity: "yes", confirmedByCampaign: { "900": PAID_BACK, "901": PAID_BACK } },
     conversionLag: [], searchTermSpendByCampaign: { "900": 750_000_000 }, existingKeywords: [], dailyConversions: [],
     ...over,
   } as AuditInput;
