@@ -1,6 +1,10 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
-import { gaqlString } from "./ads/ops/common.js";
+import { isBudgetMove } from "./ads/apply-guards.js";
+import { verifyMove } from "./ads/budget-move.js";
+import { recheckNegatives } from "./ads/ops/negative-recheck.js";
+import { BUDGET_MOVE_DONOR_SHARE, BUDGET_MOVE_RECEIVER_SHARE } from "./ads/rules.js";
+import { gaqlString, sayReadBack, missingCriteria } from "./ads/ops/common.js";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { GoogleAdsApi } from "google-ads-api";
@@ -186,6 +190,19 @@ export async function openCustomer(api: GoogleAdsApi, cfg: { loginCustomerId: st
   }
 }
 
+/** How many of the budgets just written do not hold the amount sent. THROWS on a failed read. */
+async function missingBudgets(customer: any, sent: readonly { resource_name: string; amount_micros: number }[]): Promise<number> {
+  let n = 0;
+  for (const s of sent) {
+    const rows = await customer.query(`
+      SELECT campaign_budget.resource_name, campaign_budget.amount_micros
+        FROM campaign_budget
+       WHERE campaign_budget.resource_name = ${gaqlString(s.resource_name)}`);
+    if (Number(rows[0]?.campaign_budget?.amount_micros) !== s.amount_micros) n++;
+  }
+  return n;
+}
+
 /**
  * The guarded mutation path. Every operation validate_only's first; `apply`
  * false stops there. Guards throw rather than skip, because a change set that
@@ -207,7 +224,56 @@ export async function applyChangeSet(
   const results: { op: string; detail: unknown }[] = [];
 
   // ── Campaign daily budgets ───────────────────────────────────────────────
-  for (const b of cs.budgets ?? []) {
+  // A list that lowers one budget and raises another is one decision: both are
+  // checked first and written in one atomic call, or neither is.
+  const directions = new Set((cs.budgets ?? []).map((b) => Math.sign(Math.round(b.newDailyUsd * 1_000_000) - Number(b.fromDailyMicros))));
+  const isMoveList = directions.has(1) && directions.has(-1);
+  if (isMoveList) {
+    const list = cs.budgets!;
+    if (!isBudgetMove(list)) throw new Error("Guard: a budget move is one reduction and one raise that adds nothing to the total. Nothing was changed.");
+    const read: { campaign: string; rn: string; cur: number; next: number }[] = [];
+    for (const b of list) {
+      const rows = await customer.query(`
+        SELECT campaign.id, campaign.name, campaign.status,
+               campaign_budget.resource_name, campaign_budget.amount_micros, campaign_budget.explicitly_shared
+          FROM campaign
+         WHERE campaign.name = '${b.campaign.replace(/'/g, "\\'")}' AND campaign.status = 'ENABLED'`);
+      if (rows.length !== 1) throw new Error(`Guard: not exactly one enabled campaign named "${b.campaign}". Nothing was changed.`);
+      const budget = rows[0].campaign_budget;
+      const cur = Number(budget?.amount_micros ?? 0), next = Math.round(b.newDailyUsd * 1_000_000);
+      if (budget?.explicitly_shared !== false) throw new Error(`Guard: the budget of "${b.campaign}" is shared, or that could not be read. Nothing was changed.`);
+      if (Math.abs(cur - Number(b.fromDailyMicros)) > 10_000) throw new Error(`Guard: the budget of "${b.campaign}" has moved since this was worked out. Nothing was changed.`);
+      const limit = next < cur ? BUDGET_MOVE_DONOR_SHARE : BUDGET_MOVE_RECEIVER_SHARE;
+      // At most 15% off the donor; strictly under 20% on the receiver.
+      const tooBig = next < cur ? cur - next > cur * limit : next - cur >= cur * limit;
+      if (tooBig || Math.abs(next - cur) / 1_000_000 > MAX_BUDGET_DELTA_USD) {
+        throw new Error(`Guard: ${usd(cur)} → ${usd(next)} on "${b.campaign}" is a bigger step than a move allows. Nothing was changed.`);
+      }
+      read.push({ campaign: b.campaign, rn: budget.resource_name, cur, next });
+    }
+    const proved = await verifyMove(customer, list, opts.facts?.now ?? new Date());
+    if (!proved.ok) throw new Error(`Guard: ${proved.why}. Nothing was changed.`);
+    if (read[0]!.rn === read[1]!.rn) throw new Error("Guard: both campaigns use one budget. Nothing was changed.");
+    if (read[0]!.next - read[0]!.cur + read[1]!.next - read[1]!.cur > 0) throw new Error("Guard: the total would go up. Nothing was changed.");
+    // The reduction first, in the same call: the platform applies all of a call or none of it.
+    read.sort((a, b) => (a.next - a.cur) - (b.next - b.cur));
+    const payload = read.map((m) => ({ resource_name: m.rn, amount_micros: m.next }));
+    await customer.campaignBudgets.update(payload, { validate_only: true });
+    for (const m of read) say(`  ✅ budget: "${m.campaign}" ${usd(m.cur)} → ${usd(m.next)}/day — validated`);
+    if (apply) {
+      const res = await customer.campaignBudgets.update(payload);
+      say(`     APPLIED`);
+      await sayReadBack(say, () => missingBudgets(customer, payload));
+      // Recorded raise first, so an undo takes the raise back before it restores the reduction.
+      for (const m of [...read].reverse()) {
+        rollback.push(`campaign budget "${m.campaign}": set amount_micros back to ${m.cur} (${usd(m.cur)}/day)`);
+        priorValues.push({ kind: "budget", campaign: m.campaign, budgetResourceName: m.rn, amountMicros: m.cur });
+      }
+      results.push({ op: "budgets", detail: res });
+    }
+  }
+
+  for (const b of isMoveList ? [] : cs.budgets ?? []) {
     const rows = await customer.query(`
       SELECT campaign.id, campaign.name, campaign.status,
              campaign_budget.resource_name, campaign_budget.amount_micros
@@ -268,6 +334,7 @@ export async function applyChangeSet(
     if (apply) {
       const res = await customer.campaignBudgets.update(payload);
       say(`     APPLIED`);
+      await sayReadBack(say, () => missingBudgets(customer, payload));
       rollback.push(`campaign budget "${b.campaign}": set amount_micros back to ${cur} (${usd(cur)}/day)`);
       priorValues.push({ kind: "budget", campaign: b.campaign, budgetResourceName: rows[0].campaign_budget.resource_name, amountMicros: cur });
       results.push({ op: "budgets", detail: res });
@@ -300,6 +367,8 @@ export async function applyChangeSet(
       toAdd.push(kw);
     }
     if (!toAdd.length) { say(`  ·  negatives: nothing new for "${n.campaign}"`); continue; }
+    // The automated apply carries the client's records; the hand-run CLI is a person's own check.
+    if (opts.facts) await recheckNegatives(customer, opts.facts, String(rows[0].campaign.id), toAdd, n.matchType);
 
     const payload = toAdd.map((kw) => ({
       campaign: campaignRn,
@@ -314,6 +383,7 @@ export async function applyChangeSet(
       const res: any = await customer.campaignCriteria.create(payload);
       const names: string[] = (res?.results ?? []).map((r: any) => r.resource_name).filter(Boolean);
       say(`     APPLIED — ${names.length} criteria created`);
+      await sayReadBack(say, () => missingCriteria(customer, rows[0].campaign.id, names, payload.length));
       for (const rn of names) rollback.push(`negative keyword: remove ${rn}`);
       priorValues.push({ kind: "negatives_added", campaign: n.campaign, resourceNames: names });
       results.push({ op: "campaignNegatives", detail: res });

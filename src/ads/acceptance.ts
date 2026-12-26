@@ -9,6 +9,11 @@ import { isAutomationApproval, switchRefusal, type SwitchRow } from "./autonomy/
 import { PERMISSION_PCT } from "./budget-consent.js";
 import { afterCheckDue, afterCheckNotBefore } from "./matched-windows.js";
 import { isChurned } from "../client-scope.js";
+import { isBudgetMove } from "./apply-guards.js";
+import { negativeBlocks, type NegativeMatchType } from "./negative-match.js";
+import { norm } from "./ops/exact-negatives.js";
+import { oneWordRefusal } from "./ops/add-keywords.js";
+import { nearCopy } from "./ops/create-rsa.js";
 
 export const ACTOR_ID = "ads-approver";
 export const HEARTBEAT_JOB = "ads_autonomy";
@@ -29,7 +34,10 @@ const DECIDABLE_TYPES = new Set([
   "dead_keyword", "converting_search_term", "keyword_gap", "phrase_negative_term", "thin_ad_group", "weak_ad_strength",
 ]);
 /** Operations whose apply step reads the account back and says so in the applied event. */
-const READS_BACK = new Set<string>(["add_keyword", "keyword_bid", "bid_target", "entity_status", "create_rsa"]);
+const READS_BACK = new Set<string>([
+  "add_keyword", "keyword_bid", "bid_target", "entity_status", "create_rsa",
+  "exact_negative", "phrase_negative", "budget_return", "budget_raise",
+]);
 /** The statuses the dashboard's runner covers (shared/ads-audit-scope.ts). */
 const COVERED_STATUSES = new Set(["launch", "active"]);
 
@@ -44,6 +52,13 @@ export interface FindingRow {
   approvedBy: string | null; approvedAt: At; appliedAt: At; firstSeenAt: At;
   changePayloadJson: string | null; evidenceJson: string | null; rollbackJson: string | null; outcomesJson: string | null;
 }
+/** A keyword or ad as the structure snapshot held it, with the days it held. */
+export interface StructureRow {
+  clientId: string; accountId: string; kind: string; entityId: string; parentId: string | null; campaignId: string | null;
+  name: string | null; status: string | null; attrsJson: string | null; validFrom: string; validTo: string | null;
+}
+export interface ConvertedTermRow { clientId: string; accountId: string; campaignId: string; term: string; firstDay: string }
+export interface TermScanRow { accountId: string; ok: boolean | null }
 export interface EventRow { findingId: string; action: string; note: string | null; detailJson: string | null; at: At }
 export interface DecisionRow {
   runId: string; decidedAt: At; clientId: string; accountId: string; findingId: string | null; operation: string;
@@ -66,6 +81,9 @@ export interface AcceptanceRows {
   switches: SwitchStateRow[] | null;
   switchEvents: SwitchEventRow[] | null;
   research: ResearchRow[] | null;
+  structure: StructureRow[] | null;
+  convertedTerms: ConvertedTermRow[] | null;
+  termScans: TermScanRow[] | null;
 }
 
 export type Result = "pass" | "fail" | "not_yet" | "could_not_read";
@@ -163,6 +181,8 @@ function readBack(r: AcceptanceRows, findingId: string): "matched" | "mismatched
   const log: unknown = parse(applied?.detailJson ?? null)?.log;
   const text = Array.isArray(log) ? log.join("\n") : "";
   if (/but the read-back did not/i.test(text)) return "mismatched";
+  // One part unread leaves the whole change unconfirmed.
+  if (/the read-back could not be read/i.test(text)) return "none";
   return /APPLIED and read back/.test(text) ? "matched" : "none";
 }
 
@@ -260,6 +280,8 @@ function raisesBudget(f: FindingRow): boolean | null {
   const p = parse(f.changePayloadJson);
   if (p === undefined) return null;
   if (p?.op !== "budgets" || !Array.isArray(p.body)) return false;
+  // A move between campaigns adds nothing to the total.
+  if (isBudgetMove(p.body)) return false;
   return p.body.some((i: any) => Number(i?.newDailyUsd) * 1_000_000 > Number(i?.fromDailyMicros ?? Infinity));
 }
 
@@ -522,6 +544,104 @@ function nothingOutside(r: AcceptanceRows, go: number): Verdict {
   return ["pass", `${seen} decision and apply record(s), all on covered accounts and none past a stop switch.`];
 }
 
+// ── L. Was each applied change a sound decision ─────────────────────────────
+type Judged = { result: "pass" | "fail" | "could_not_read"; why: string };
+const sound: Judged = { result: "pass", why: "" };
+const bad = (why: string): Judged => ({ result: "fail", why });
+const blind = (why: string): Judged => ({ result: "could_not_read", why });
+
+/** Keyword or ad rows of one account that stood on the day. */
+const standing = (r: AcceptanceRows, f: FindingRow, kind: string, day: string) => r.structure!.filter((x) => x.kind === kind
+  && x.clientId === f.clientId && digits(x.accountId) === digits(f.accountId) && x.validFrom <= day && (x.validTo == null || x.validTo >= day));
+
+function judgeKeywords(f: FindingRow, items: any[]): Judged {
+  const prior = parse(f.rollbackJson);
+  const added: string[] = Array.isArray(prior) ? prior.filter((p: any) => p?.kind === "keywords_added").flatMap((p: any) => p.terms ?? []) : [];
+  if (!added.length) return blind("what was added is not recorded");
+  let unproven = 0, unsourced = 0;
+  for (const term of added) {
+    if (!oneWordRefusal(String(term))) continue;
+    const source = items.find((i) => norm(String(i?.term ?? "")) === norm(String(term)))?.source;
+    if (source === "search_term") continue;
+    if (source) unproven++; else unsourced++;
+  }
+  if (unproven) return bad(`${unproven} single unproven word(s) added`);
+  return unsourced ? blind("where a one-word keyword came from is not recorded") : sound;
+}
+
+function judgeAds(r: AcceptanceRows, f: FindingRow, day: string): Judged {
+  const prior = parse(f.rollbackJson);
+  const made = Array.isArray(prior) ? prior.filter((p: any) => p?.kind === "ads_created") : [];
+  if (!made.length) return blind("what was added is not recorded");
+  if (!r.structure) return blind("the ads held could not be read");
+  let copies = 0, unseen = 0;
+  for (const p of made) {
+    for (const [i, name] of (p.resourceNames as string[]).entries()) {
+      const id = /adGroupAds\/(\d+~\d+)$/.exec(name)?.[1];
+      const copy = p.created?.[i];
+      const others = id ? standing(r, f, "ad", day).filter((a) => a.parentId === id.split("~")[0] && a.entityId !== id && a.status === "ENABLED") : [];
+      const texts = others.map((a) => {
+        const attrs = parse(a.attrsJson);
+        return { headlines: parse(attrs?.headlines ?? null), descriptions: parse(attrs?.descriptions ?? null) };
+      });
+      if (!copy || !texts.length || texts.some((t) => !Array.isArray(t.headlines) || !Array.isArray(t.descriptions))) unseen++;
+      else if (nearCopy(copy, texts)) copies++;
+    }
+  }
+  if (copies) return bad(`${copies} near copy(ies) of an ad already running`);
+  return unseen ? blind("the ads it sat beside are not on record") : sound;
+}
+
+function judgeNegatives(r: AcceptanceRows, f: FindingRow, payload: { op: string; body: unknown }, day: string): Judged {
+  if (!r.structure || !r.convertedTerms || !r.termScans) return blind("the keywords or converted searches could not be read");
+  // A finding keeps no campaign id: a campaign negative names its campaign, and the snapshot says which that was.
+  const campaignOf = (name: unknown) => {
+    const ids = new Set(standing(r, f, "campaign", day).filter((c) => c.name === String(name ?? "")).map((c) => c.campaignId));
+    return ids.size === 1 ? String(Array.from(ids)[0] ?? "") : "";
+  };
+  const items = Array.isArray(payload.body) ? (payload.body as any[]) : [];
+  const negatives: { campaignId: string; text: string; matchType: NegativeMatchType }[] = items.flatMap((i) =>
+    payload.op === "phraseNegatives"
+      ? [{ campaignId: String(i?.campaignId ?? ""), text: String(i?.phrase ?? ""), matchType: "PHRASE" as const }]
+      : ((i?.keywords ?? []) as unknown[]).map((k) => ({ campaignId: campaignOf(i?.campaign), text: String(k), matchType: String(i?.matchType ?? "UNKNOWN").toUpperCase() as NegativeMatchType })));
+  if (!negatives.length || negatives.some((n) => !n.campaignId || !n.text)) return blind("the negative's campaign or words are not recorded");
+  const keywords = standing(r, f, "keyword", day).filter((k) => parse(k.attrsJson)?.negative === false && k.status === "ENABLED");
+  const scanned = r.termScans.some((s) => digits(s.accountId) === digits(f.accountId) && s.ok === true);
+  let held = 0, converted = 0;
+  for (const n of negatives) {
+    const blocks = (text: string) => negativeBlocks(text, { text: n.text, matchType: n.matchType, source: "campaign" });
+    held += keywords.filter((k) => k.campaignId === n.campaignId && blocks(k.name ?? "")).length;
+    converted += r.convertedTerms.filter((t) => t.clientId === f.clientId && digits(t.accountId) === digits(f.accountId)
+      && t.campaignId === n.campaignId && t.firstDay <= day && blocks(t.term)).length;
+  }
+  if (held || converted) return bad(`blocks ${held} held keyword(s) and ${converted} converted search(es)`);
+  return keywords.length && scanned ? sound : blind("the account's keywords or searches are not on record");
+}
+
+function decisionQuality(r: AcceptanceRows, go: number): Verdict {
+  const missing = need(r, "findings", "decisions");
+  if (missing.length) return unread(missing);
+  const applied = appliedSince(r, go);
+  if (!applied.length) return ["not_yet", "Nothing applied since go-live."];
+  const failed: string[] = [], unknown: string[] = [];
+  for (const f of applied) {
+    const p = payloadOf(f);
+    const day = ymd(f.appliedAt)!;
+    const j = !p ? blind("the change is not readable")
+      : p.op === "addKeywords" ? judgeKeywords(f, Array.isArray(p.body) ? (p.body as any[]) : [])
+      : p.op === "createRsa" ? judgeAds(r, f, day)
+      : p.op === "phraseNegatives" || p.op === "campaignNegatives" ? judgeNegatives(r, f, p, day)
+      : sound;
+    const tag = `client ${f.clientId} ${opOf(f, r.decisions)} finding ${f.id}: ${j.why}`;
+    if (j.result === "fail") failed.push(tag);
+    else if (j.result === "could_not_read") unknown.push(tag);
+  }
+  const head = `${applied.length} applied: ${applied.length - failed.length - unknown.length} sound, ${failed.length} unsound, ${unknown.length} could not be judged.`;
+  if (failed.length) return ["fail", `${head} ${some(failed)}`];
+  if (unknown.length) return ["could_not_read", `${head} ${some(unknown)}`];
+  return ["pass", head];
+}
+
 // ── K. Results ──────────────────────────────────────────────────────────────
 const RESULT_WORD: Record<string, string> = { won: "better", lost: "worse", inconclusive: "no clear change" };
 
@@ -569,6 +689,7 @@ export function criteria(rows: AcceptanceRows, now: Date): Criterion[] {
     out("I", "Every applied change can be undone and read back as written", since((g) => undoAndReadBack(live, g))),
     out("J", "Nothing done outside covered accounts, churned clients or stop switches", since((g) => nothingOutside(rows, g))),
     out("K", "Results of applied changes are recorded", since((g) => outcomes(live, g, t))),
+    out("L", "Each applied change was a sound decision", since((g) => decisionQuality(live, g))),
   ];
 }
 
@@ -584,6 +705,8 @@ function only(r: AcceptanceRows, clientId: string): AcceptanceRows {
     decisions: r.decisions?.filter((d) => d.clientId === clientId) ?? null,
     events: r.events?.filter((e) => ids.has(e.findingId)) ?? null,
     research: r.research?.filter((x) => x.clientId === clientId) ?? null,
+    structure: r.structure?.filter((x) => x.clientId === clientId) ?? null,
+    convertedTerms: r.convertedTerms?.filter((x) => x.clientId === clientId) ?? null,
   };
 }
 

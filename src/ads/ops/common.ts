@@ -12,6 +12,17 @@ import type { Lead } from "./exact-negatives-read.js";
 import type { AppliedRecord, PersonSet } from "./applied-record.js";
 import type { PriorValue } from "../../apply-ads-changes.js";
 
+/** A keyword the automation itself added, from the applied record. */
+export interface OwnKeyword {
+  resourceName: string;
+  term: string;
+  /** Where the idea came from, as the finding filed it. Null = not recorded. */
+  source: string | null;
+  /** True = the stored history covers it since the day it was added and shows
+   *  nobody but this system on it. Null = the history cannot say. */
+  untouched: boolean | null;
+}
+
 /** Gathered by facts.ts just before the write. Null = could not be read, and a
  *  guard that needs it refuses. */
 export interface OpsFacts {
@@ -34,6 +45,10 @@ export interface OpsFacts {
   pages: readonly { url: string; ok: boolean; readAt: string }[] | null;
   /** Resource names this system paused and has not undone. */
   pausedByUs: readonly string[] | null;
+  /** Null = unread. Absent = not gathered, so nothing is judged. */
+  ownKeywords?: readonly OwnKeyword[] | null;
+  /** The client's recorded search location. */
+  serviceArea?: string | null;
   /** True where no person pressed Approve. */
   automation: boolean;
   now: Date;
@@ -62,6 +77,27 @@ export function requireClient(facts: OpsFacts | null | undefined): OpsFacts {
   if (facts.clientStatus == null) refuse("the client's status could not be read.");
   if (facts.clientStatus === "churned") refuse("this client has churned.");
   return facts;
+}
+
+/** Reads the account back after a write and says which of the three answers it
+ *  got, in the words the acceptance scorecard looks for. Never names an item. */
+export async function sayReadBack(say: (line: string) => void, missing: () => Promise<number>): Promise<void> {
+  try {
+    const n = await missing();
+    say(n ? `     APPLIED, but the read-back did not find ${n} item(s) as written` : "     APPLIED and read back");
+  } catch {
+    say("     APPLIED; the read-back could not be read");
+  }
+}
+
+/** How many of the criteria just created on one campaign are not there now. THROWS on a failed read. */
+export async function missingCriteria(customer: any, campaignId: string | number, names: readonly string[], sent: number): Promise<number> {
+  const rows = await customer.query(`
+    SELECT campaign_criterion.resource_name, campaign.id
+      FROM campaign_criterion
+     WHERE campaign_criterion.negative = TRUE AND campaign_criterion.type = 'KEYWORD' AND campaign.id = ${campaignId}`);
+  const held = new Set(rows.map((r: any) => String(r.campaign_criterion?.resource_name ?? "")));
+  return sent - names.filter((n) => held.has(n)).length;
 }
 
 export const gaqlString = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;

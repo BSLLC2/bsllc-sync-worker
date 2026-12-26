@@ -1,5 +1,6 @@
 // The reads behind recheck.ts, fresh on every call and never cached. The app
 // creates these tables (ensureSchema v357), so the worker may run before them.
+import { isBudgetMove } from "../apply-guards.js";
 import {
   AUTOMATION_PREFIX, automationRecheck, isAutomationApproval, switchRefusal,
   type AutomationFacts, type SwitchRow,
@@ -28,6 +29,11 @@ export const ADDED_OPERATION_KEYS: Record<string, string> = {
   addKeywords: "add_keyword",
 };
 
+const kindOf = (evidenceJson?: string | null): unknown => {
+  try { return JSON.parse(evidenceJson || "null")?.kind; } catch { return null; }
+};
+const isMove = (evidenceJson?: string | null) => kindOf(evidenceJson) === "budget_move";
+
 /** Which registered operation a change is. Anything not plainly one of them is
  *  'unregistered', which no automation permission covers. */
 export function operationKey(
@@ -47,6 +53,9 @@ export function operationKey(
   if (payload.op === "campaignNegatives") {
     return findingType === "exact_negative_term" && items.length && allExact ? "exact_negative" : "unregistered";
   }
+  // A move with no increase in the total is recorded as a raise, and needs the
+  // pull-back grant too (applyRefusal).
+  if (isMove(evidenceJson)) return payload.op === "budgets" && isBudgetMove(items) ? "budget_raise" : "unregistered";
   if (payload.op === "budgets" && items.length) {
     const moves = items.map((i) => {
       const from = Number(i?.fromDailyMicros) / 1_000_000;
@@ -75,7 +84,12 @@ export async function applyRefusal(db: Db, x: ChangeToCheck, now: Date = new Dat
   } catch (e) {
     if (automation || (e as { code?: string })?.code !== "42P01") return couldNot("the stop switches");
   }
-  const stopped = switchRefusal(switches, { clientId: x.clientId, operation, automation });
+  // A move is a raise and a pull-back at once: either switch stops it. So is a restore of the system's own cut.
+  const both = isMove(x.evidenceJson) && operation === "budget_raise";
+  const restore = operation === "budget_return" && kindOf(x.evidenceJson) === "budget_restore";
+  const stopped = switchRefusal(switches, { clientId: x.clientId, operation, automation })
+    ?? (both ? switchRefusal(switches, { clientId: x.clientId, operation: "budget_return", automation }) : null)
+    ?? (restore ? switchRefusal(switches, { clientId: x.clientId, operation: "budget_raise", automation }) : null);
   if (stopped || !automation) return stopped;
 
   let what = "the automation mode";
@@ -91,6 +105,9 @@ export async function applyRefusal(db: Db, x: ChangeToCheck, now: Date = new Dat
     if (a) {
       const p = JSON.parse(a.permissions_json || "[]");
       actor = { enabled: a.enabled === true, permissions: Array.isArray(p) ? p : [] };
+    }
+    if (both && !actor?.permissions.includes("budget_return")) {
+      return "The automated approver is not permitted to do budget_return, which moving a budget also needs. Nothing was changed.";
     }
 
     what = "the decision behind this change";

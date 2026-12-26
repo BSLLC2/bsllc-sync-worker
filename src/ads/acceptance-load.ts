@@ -30,6 +30,14 @@ export const ACCEPTANCE_QUERIES: Record<keyof AcceptanceRows, string> = {
   switchEvents: `SELECT action, at, detail_json AS "detailJson" FROM automation_actor_events WHERE action IN ('switch_stopped','switch_released')`,
   research: `SELECT client_id AS "clientId", completed_at AS "completedAt" FROM research_requests
               WHERE kind = 'discovery' AND status = 'done' AND result_json IS NOT NULL`,
+  structure: `SELECT client_id AS "clientId", account_id AS "accountId", entity_kind AS kind, entity_id AS "entityId", parent_id AS "parentId",
+                     campaign_id AS "campaignId", name, status, attrs_json AS "attrsJson", valid_from::text AS "validFrom", valid_to::text AS "validTo"
+                FROM ads_structure_entities
+               WHERE platform = 'google_ads' AND entity_kind IN ('campaign','keyword','ad')
+                 AND client_id IN (SELECT client_id FROM ads_findings WHERE applied_at IS NOT NULL)`,
+  convertedTerms: `SELECT client_id AS "clientId", account_id AS "accountId", campaign_id AS "campaignId", term, min(day) AS "firstDay"
+                     FROM ads_search_term_days WHERE platform = 'google_ads' AND conversions > 0 GROUP BY 1, 2, 3, 4`,
+  termScans: `SELECT account_id AS "accountId", ok FROM ads_search_term_scans WHERE platform = 'google_ads'`,
 };
 
 /** One at a time on one connection; each failure is its own null. */

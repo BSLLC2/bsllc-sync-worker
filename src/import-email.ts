@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { JWT } from "google-auth-library";
 import pg from "pg";
+import { redactOrNull } from "./secret-redact.js";
 import { readCursors, writeCursor } from "./change-feed-cursors.js";
 import {
   FIRST_SEEN_BACKFILL_DAYS, activeStaffEmails, buildMailboxList, isDelegationError, loadMailScope, messageInScope, readSeen, unreadableLine, writeSeen,
@@ -260,14 +261,20 @@ export function toFetched(mailbox: string, msg: any): FetchedMessage {
     from: header(headers, "From"),
     to: splitAddrs(header(headers, "To")),
     cc: splitAddrs(header(headers, "Cc")),
-    subject: header(headers, "Subject"),
-    snippet: msg.snippet ?? null,
+    subject: redactOrNull(header(headers, "Subject")),
+    snippet: redactOrNull(msg.snippet ?? null),
     internalDate: msg.internalDate ?? null, // epoch-ms string
     messageId: header(headers, "Message-ID"),
     labelIds: Array.isArray(msg.labelIds) ? msg.labelIds : [],
     date: header(headers, "Date"),
-    ...extractBody(msg.payload),
+    ...redactedBody(msg.payload),
   };
+}
+
+/** R203: passwords and keys leave the body before it is written anywhere. Both import paths build messages here. */
+function redactedBody(payload: unknown): ReturnType<typeof extractBody> {
+  const b = extractBody(payload);
+  return { ...b, bodyText: redactOrNull(b.bodyText), bodyHtml: redactOrNull(b.bodyHtml) };
 }
 
 /** Drafts are excluded (-in:drafts): a draft was never sent, and the app also drops any DRAFT-labelled message.

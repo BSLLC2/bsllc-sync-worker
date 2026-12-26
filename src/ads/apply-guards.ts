@@ -18,6 +18,8 @@ export interface ApprovedFinding {
   evidenceMetrics: Record<string, number> | null;
   /** Platform and account, for the per-run cap on new keywords. */
   accountKey?: string;
+  /** R215: an automatic budget pull-back. It wins over a raise of the same budget, which waits. */
+  pullback?: boolean;
 }
 
 export interface BudgetMove { key: string; dir: "up" | "down" | "flat" }
@@ -95,6 +97,14 @@ export function guardApprovedBatch(batch: ApprovedFinding[]): GuardResult {
   }
   for (const [key, list] of moves) {
     const dirs = new Set(list.filter((x) => x.dir !== "flat").map((x) => x.dir));
+    // R215: a pull-back wins its budget. Anything else on it, a move that raises or lowers it included, waits.
+    const pulls = new Set(list.filter((x) => batch.some((f) => f.id === x.id && f.pullback)).map((x) => x.id));
+    if (pulls.size) {
+      for (const x of list) {
+        if (!pulls.has(x.id)) refused.set(x.id, { kind: "stacked", reason: `Waiting: the budget of "${key}" is being lowered to stay within the approved month.` });
+      }
+      continue;
+    }
     if (dirs.has("up") && dirs.has("down")) {
       for (const x of list) {
         refused.set(x.id, { kind: "contradiction",
@@ -114,4 +124,11 @@ export function guardApprovedBatch(batch: ApprovedFinding[]): GuardResult {
     }
   }
   return { refused };
+}
+
+/** Is this budgets body a move: one lowered, one raised, and no more in total? */
+export function isBudgetMove(body: unknown): boolean {
+  if (!Array.isArray(body) || body.length !== 2) return false;
+  const deltas = body.map((b: any) => Math.round(Number(b?.newDailyUsd) * 1_000_000) - Number(b?.fromDailyMicros));
+  return deltas.every(Number.isFinite) && Math.min(...deltas) < 0 && Math.max(...deltas) > 0 && deltas[0]! + deltas[1]! <= 0;
 }

@@ -5,6 +5,7 @@ import { GoogleAdsApi } from "google-ads-api";
 import { loadConfig, digitsOnly } from "./config.js";
 import { openCustomer } from "./apply-ads-changes.js";
 import { mappedAccounts } from "./ads/store.js";
+import { filePullbacks } from "./ads/budget-pullback-run.js";
 import { emitJobSummary, formatJobSummary } from "./ads-operability.js";
 import {
   DAILY_GAQL, DAILY_GAQL_CLICK_DATE_ONLY, MAX_DAILY_ROWS, NO_ACCOUNTS_NOTE, PLATFORM, accountLine, buildDailyRows,
@@ -105,6 +106,10 @@ async function main() {
     console.log(`\n${"─".repeat(72)}`);
     console.log(`${read}/${targets.length} account(s) read · ${totalRows} campaign-day${totalRows === 1 ? "" : "s"}${failed ? ` · ${failed} failed` : ""}`);
     for (const p of problems) console.log(`  · ${p}`);
+    // R215: with yesterday stored, lower the budgets of any client on pace to pass its approved month.
+    await filePullbacks(c, {
+      customerFor: (id) => openCustomer(api, cfg, id), actor: "ads-daily-metrics", now: new Date(), dryRun, onlyClient: onlyClient || undefined,
+    }).catch((e) => console.log(`  ⚠ budget pull-back: ${e instanceof Error ? e.message : e}`));
     if (dryRun) { console.log(`\nDry run complete — nothing written.`); return; }
 
     emitJobSummary(formatJobSummary(

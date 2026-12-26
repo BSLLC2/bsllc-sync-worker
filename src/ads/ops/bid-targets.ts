@@ -73,8 +73,11 @@ export async function applyBidTargets(ctx: OpCtx, body: unknown): Promise<OpResu
     const l = live!;
     if (l.portfolio) refuse(`${name} bids through a shared strategy.`);
     if (!l.holder || l.field !== i.field) refuse(`${name} has no ${i.field} to change (${l.strategy ?? "strategy unread"}).`);
-    if (l.system.includes("LEARNING")) refuse(`${name} is in its learning period.`);
-    if (!SETTLED(l.system)) refuse(`${name}: the bidding state is ${l.system || "unread"}, so it cannot be told that learning is over.`);
+    // R215: the learning a budget change starts does not delay a tightening. A loosening still waits.
+    const tightening = i.field === "targetRoas" ? i.to >= (l.value ?? Infinity) : i.to <= (l.value ?? 0);
+    const budgetLearning = l.system === "LEARNING_BUDGET_CHANGE" && tightening;
+    if (l.system.includes("LEARNING") && !budgetLearning) refuse(`${name} is in its learning period.`);
+    if (!SETTLED(l.system) && !budgetLearning) refuse(`${name}: the bidding state is ${l.system || "unread"}, so it cannot be told that learning is over.`);
     if (l.value == null) refuse(`${name} has no target set.`);
     const cur = l.value!;
     if (Math.abs(cur - i.from) > (i.field === "targetRoas" ? 0.005 : 10_000)) refuse(`${name}: the target is no longer the one this was worked out from.`);

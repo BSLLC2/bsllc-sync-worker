@@ -62,6 +62,9 @@ export interface KeywordZeroFacts {
   clicks: number;
   campaignClicks: number;
   campaignConversions: number;
+  /** What the keyword and its campaign spent. Absent = the cost reading is not taken. */
+  keywordCostMicros?: number;
+  campaignCostMicros?: number;
 }
 export interface KeywordZeroReading {
   /** Enough clicks, against this campaign's own rate, to call it dead. */
@@ -71,6 +74,10 @@ export interface KeywordZeroReading {
   /** Chance of this many clicks and no conversion, if the keyword were as good
    *  as the campaign's average. Null where the rate is unknown. */
   chanceOfNothing: number | null;
+  /** Conversions the keyword's spend would have bought at the campaign's cost
+   *  per conversion, and the chance of buying none. Null = not measurable. */
+  expectedByCost: number | null;
+  chanceByCost: number | null;
   /** Clicks at which the chance falls to ZERO_CHANCE_MAX. Null where unknown. */
   clicksNeeded: number | null;
   line: string;
@@ -79,21 +86,34 @@ export interface KeywordZeroReading {
 export function keywordZeroReading(f: KeywordZeroFacts): KeywordZeroReading {
   if (!(f.campaignClicks > 0) || !(f.campaignConversions > 0)) {
     return {
-      enough: false, campaignRate: null, chanceOfNothing: null, clicksNeeded: null,
+      enough: false, campaignRate: null, chanceOfNothing: null, clicksNeeded: null, expectedByCost: null, chanceByCost: null,
       line: "The campaign has no conversion rate to hold this keyword against, so it cannot be called dead yet.",
     };
   }
   const rate = Math.min(1, f.campaignConversions / f.campaignClicks);
+  // THE SECOND MEASURE: COST. Keyword figures cover 90 days and campaign
+  // figures 30. A cost per conversion is a rate (a ratio), so the two windows
+  // can be set beside each other; a campaign whose cost per conversion moved
+  // between them shifts the reading by that much.
+  const byCost = f.keywordCostMicros != null && f.campaignCostMicros != null && f.keywordCostMicros > 0 && f.campaignCostMicros > 0
+    ? f.keywordCostMicros / (f.campaignCostMicros / f.campaignConversions) : null;
+  const chanceByCost = byCost == null ? null : Math.exp(-byCost);
+  // One click is one person, however much it cost.
+  const costDead = chanceByCost != null && chanceByCost <= ZERO_CHANCE_MAX && f.clicks >= MIN_CLICKS_FOR_WASTED_TERM;
+  const cost = { expectedByCost: byCost, chanceByCost };
+  const costLine = costDead
+    ? ` By spend: what it cost would have bought about ${byCost!.toFixed(1)} conversions at this campaign's cost per conversion.`
+    : "";
   if (rate >= 1) {
-    return { enough: f.clicks >= 1, campaignRate: 1, chanceOfNothing: 0, clicksNeeded: 1, line: "Every click on this campaign converts, so none here is unusual." };
+    return { enough: f.clicks >= 1, campaignRate: 1, chanceOfNothing: 0, clicksNeeded: 1, ...cost, line: "Every click on this campaign converts, so none here is unusual." };
   }
   const chance = Math.pow(1 - rate, f.clicks);
   const needed = Math.ceil(Math.log(ZERO_CHANCE_MAX) / Math.log(1 - rate));
-  const enough = chance <= ZERO_CHANCE_MAX;
-  const line = enough
+  const enough = chance <= ZERO_CHANCE_MAX || costDead;
+  const line = (chance <= ZERO_CHANCE_MAX
     ? `At this campaign's own conversion rate (${pct(rate)}), ${plural(f.clicks, "click")} with no conversion happens by chance about ${pct(chance)} of the time. The ${pct(ZERO_CHANCE_MAX)} line is ours.`
-    : `At this campaign's own conversion rate (${pct(rate)}), ${plural(f.clicks, "click")} with no conversion happens by chance about ${pct(chance)} of the time, and it takes about ${needed} to be sure. The ${pct(ZERO_CHANCE_MAX)} line is ours.`;
-  return { enough, campaignRate: rate, chanceOfNothing: chance, clicksNeeded: needed, line };
+    : `At this campaign's own conversion rate (${pct(rate)}), ${plural(f.clicks, "click")} with no conversion happens by chance about ${pct(chance)} of the time, and it takes about ${needed} to be sure. The ${pct(ZERO_CHANCE_MAX)} line is ours.`) + costLine;
+  return { enough, campaignRate: rate, chanceOfNothing: chance, clicksNeeded: needed, ...cost, line };
 }
 
 // ── Is a cost target worth setting yet ──────────────────────────────────────

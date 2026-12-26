@@ -1,4 +1,6 @@
 /** OP createRsa and the copy validator: apply, read back, undo, every refusal. Fake account.   npm run verify-ads-create-rsa */
+import { detectOps, type DetectArgs } from "./ads/ops/detect.js";
+import { nearCopy } from "./ads/ops/create-rsa.js";
 import { applyChangeSet, rollbackChangeSet } from "./apply-ads-changes.js";
 import { validateAdCopy, unsupported, factsWriter, type CopyFacts } from "./ads/ops/ad-copy.js";
 import { CID, rn, facts, fakeCustomer, ok, refused, finish, type Fake } from "./verify-ads-ops-fake.js";
@@ -65,6 +67,24 @@ async function main() {
   const onlyPaused = account([ad("1", { status: 3 })]);
   await refused("a paused ad is not a fact", onlyPaused, () => run(onlyPaused, [item()]), /not supported/);
   await refused("a broken URL", f, () => applyChangeSet(f.customer, CID, { client: "t", brokenUrls: [URL_], createRsa: [item()] }, { apply: true, onLog: () => {}, facts: facts() }), /broken-URL/);
+
+  // ── A near copy of an ad already running ───────────────────────────────
+  const same = { headlines: HEAD, descriptions: DESC };
+  ok("one new headline beside three old ones is a near copy", nearCopy({ headlines: [...HEAD, "Gutter Cleaning"], descriptions: DESC }, [same]));
+  ok("two new headlines in four is not", !nearCopy({ headlines: [HEAD[0]!, HEAD[1]!, "Gutter Cleaning", "Roof Repair"], descriptions: DESC }, [same]));
+  ok("new descriptions are not a copy", !nearCopy({ headlines: HEAD, descriptions: ["One new line.", "Another new line."] }, [same]));
+  ok("lines mixed from two ads are not a copy", !nearCopy({ headlines: ["a", "b", "c", "d"], descriptions: DESC }, [{ headlines: ["a", "b"], descriptions: DESC }, { headlines: ["c", "d"], descriptions: DESC }]));
+  f = account();
+  await refused("a near copy of a running ad", f, () => run(f, [item({ headlines: [...HEAD, "Gutter Cleaning"], descriptions: DESC })]), /already runs together/);
+
+  const thin = { findingType: "thin_ad_group", entityId: "x", changePayload: null, applicability: "vendor", evidence: { metrics: {}, lines: [] }, guardNote: "" } as any;
+  await detectOps({
+    accountId: CID, findings: [thin], organic: [], accounting: { promotions: [], gaps: [] }, customer: account().customer, facts: facts(),
+    input: { windowStart: "2026-09-22", windowEnd: "2026-12-21", campaigns: [], searchTerms: [], keywords: [], ads: [{ adGroupId: "55", adGroupName: "Gutter", adStrength: "GOOD" }],
+      existingKeywords: [], negativeRules: { byCampaign: new Map(), account: [], unread: [] } } as any,
+    writer: { write: async () => ({ headlines: [...HEAD, "Gutter Cleaning"], descriptions: DESC }) },
+  } as DetectArgs);
+  ok("detection proposes no near copy and says why on the row", thin.changePayload === null && /already run together/.test((thin.evidence.notes ?? []).join(" ")), JSON.stringify(thin.evidence.notes));
 
   const cf: CopyFacts = { healthcare: false, adTexts: [...HEAD, ...DESC, "We are not licensed for gas work", "Save 10% on first visits"], services: ["roof repair"], competitorNames: ["kinetic"] };
   const no = (name: string, line: string) => ok(`copy refused: ${name}`, unsupported(line, cf) !== null, line);

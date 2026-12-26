@@ -1,7 +1,8 @@
 #!/usr/bin/env tsx
 import "dotenv/config";
 import pg from "pg";
-import { GoogleAdsApi } from "google-ads-api";
+import { GoogleAdsApi, enums } from "google-ads-api";
+import { enumName } from "./ads/serving-status.js";
 import { loadConfig, digitsOnly, type Config } from "./config.js";
 
 /**
@@ -251,7 +252,7 @@ async function auditAccount(api: GoogleAdsApi, cfg: Config, name: string, custom
     byGroup.set(k, [...(byGroup.get(k) ?? []), r]);
   }
   const thinGroups = Array.from(byGroup.entries()).filter(([, v]) => v.length < 2);
-  const weakAds = ads.filter((r: any) => ["POOR", "AVERAGE"].includes(String(r.ad_group_ad?.ad_strength ?? "")));
+  const weakAds = ads.filter((r: any) => ["POOR", "AVERAGE"].includes(enumName(enums.AdStrength, r.ad_group_ad?.ad_strength) ?? ""));
   console.log(`\n── Ads: ${ads.length} enabled across ${byGroup.size} ad groups · ${thinGroups.length} groups with <2 ads · ${weakAds.length} rated Poor/Average ──`);
   if (thinGroups.length) {
     findings.push({

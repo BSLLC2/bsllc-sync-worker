@@ -51,13 +51,15 @@ import {
 import type { BlockedPromotion } from "./query-promotion.js";
 import { rankImpact, leadValueCents, type RankReading } from "./impact-rank.js";
 import { recordLines } from "./evidence-list.js";
+import { negativeKey } from "./list-items.js";
 import {
   splitByComponent, QS_COMPONENT_LABEL, QS_COMPONENT_SUMMARY, QS_COMPONENT_GUARD, QS_COMPONENT_CODE, QS_COMPONENT_METRIC,
   type QsKeywordFact,
 } from "./qs-components.js";
 import { matchesRecordedName, competitorKeywordNote, COMPETITOR_NAMES_NOT_RECORDED } from "./competitor-names.js";
 import { bidTargetEvidenceLine, bidTargetReading, supersedeReason, targetIsAbsent, stayPutLine, targetStep } from "./bid-target.js";
-import { keywordZeroReading, targetReadiness, gapAgainstNoise, termHasEnoughClicks, MIN_CLICKS_FOR_WASTED_TERM } from "./evidence-strength.js";
+import { realReductionMicros, type DailySpend } from "./budget-move.js";
+import { keywordZeroReading, targetReadiness, gapAgainstNoise, termHasEnoughClicks, MIN_CLICKS_FOR_WASTED_TERM, TARGET_MIN_CONVERSIONS } from "./evidence-strength.js";
 import {
   serviceBlockVerdict, coreSearchNote, allCoreHeldLine, CORE_SEARCHES_HEADER,
   type HeldCoreSearch,
@@ -104,8 +106,12 @@ import {
  * module: it is derived from the account's change history at read time in the
  * dashboard (shared/ads-acted-on.ts), because it changes with the date and a
  * stored label would go stale between weekly runs.
+ *
+ * 13: a keyword is also dead on its spend (the campaign's cost per conversion),
+ * a wasted search is judged against the approved cost-per-lead ceiling where
+ * that is lower, and a budget may move between campaigns with no increase.
  */
-export const ADS_RULESET_VERSION = 12;
+export const ADS_RULESET_VERSION = 13;
 
 // ── Thresholds ───────────────────────────────────────────────────────────────
 // Deliberately explicit and boring. Each one carries why it is where it is;
@@ -264,6 +270,10 @@ export interface CampaignRow {
   channelType: string | null;
   dailyBudgetMicros: number;
   budgetResourceName: string | null;
+  /** Is that budget shared with other campaigns? Null or absent = not read, so no money is moved off or onto it. */
+  budgetShared?: boolean | null;
+  /** Spend a day over the last 30 complete days. Null or absent = not read, so it gives nothing to a move. */
+  dailySpend?: DailySpend | null;
   costMicros: number;
   clicks: number;
   impressions: number;
@@ -1293,6 +1303,8 @@ export function alreadyNegated(term: string, negatives: ReadonlySet<string>): bo
 }
 
 export interface AuditInput {
+  /** List items an applied change already made (`list-items.ts` keys): never proposed again. */
+  appliedItems?: ReadonlySet<string>;
   platform: "google_ads" | "meta" | "microsoft";
   accountId: string;
   /** Inclusive YYYY-MM-DD bounds of the long (90-day) evidence window. */
@@ -1542,6 +1554,12 @@ export interface DerivedFinding {
      * on a budget change (2026-10-12).
      */
     budgetResourceId?: number;
+    /** R215 pull-back (budget-pullback.ts): what the app re-checks. */
+    kind?: string;
+    campaignId?: string;
+    campaignIds?: string[];
+    pullback?: Record<string, unknown>;
+    restore?: Record<string, unknown>;
   };
   /** Monthly impact in CENTS (or leads × 100 when impactUnit is leads_month). */
   estImpactCents: number;
@@ -1631,6 +1649,57 @@ export function materiallyChanged(previousHash: string | null, nextHash: string)
 }
 
 // ── The rules ────────────────────────────────────────────────────────────────
+/** The most one move takes off a campaign, and the share a raise stays under. */
+export const BUDGET_MOVE_DONOR_SHARE = 0.15;
+export const BUDGET_MOVE_RECEIVER_SHARE = 0.2;
+/** The apply guard's own limit on one day's movement. */
+const BUDGET_MOVE_MAX_CENTS = 10_000;
+
+export interface BudgetMove { donor: CampaignRow; downCents: number; upCents: number; spend: DailySpend; donorCpaCents: number; receiverCpaCents: number; ceilingCents: number }
+
+/**
+ * By receiving campaign id. A budget-capped campaign converting under the
+ * approved cost-per-lead ceiling takes from one that is above it beyond
+ * sampling noise and is not itself capped. Neither budget may be shared, both
+ * need the conversions a cost per conversion can be read from, and each donor
+ * gives once. No ceiling recorded = no move.
+ */
+function budgetMoves(input: AuditInput, biddingAllows: (c: CampaignRow) => boolean, targetCents: number | null): Map<string, BudgetMove> {
+  const out = new Map<string, BudgetMove>();
+  const ceiling = input.economics?.cplCeilingCents ?? null;
+  if (ceiling == null || !(ceiling > 0)) return out;
+  const read = input.campaigns
+    .filter((c) => c.budgetResourceName && c.budgetShared === false && c.dailyBudgetMicros > 0
+      && c.costMicros >= THRESHOLDS.campaignMinSpendMicros && c.conversions >= TARGET_MIN_CONVERSIONS)
+    .map((c) => ({ c, cpa: Math.round(microsToCents(c.costMicros) / c.conversions) }));
+  const donors = read
+    .filter(({ c, cpa }) => {
+      const gap = gapAgainstNoise({ costPerConversionCents: cpa, targetCents: ceiling, conversions: c.conversions });
+      return (c.budgetLostShare ?? 0) <= THRESHOLDS.budgetLostShare && gap != null && gap.gapShare > 0 && !gap.withinNoise;
+    })
+    .sort((a, b) => b.cpa - a.cpa);
+  const receivers = read
+    .filter(({ c, cpa }) => cpa < ceiling && (c.budgetLostShare ?? 0) > THRESHOLDS.budgetLostShare
+      && (c.rankLostShare == null || c.rankLostShare <= (c.budgetLostShare ?? 0))
+      && (targetCents == null || cpa <= Math.round(targetCents * THRESHOLDS.cpaOverTargetRatio)) && biddingAllows(c))
+    .sort((a, b) => a.cpa - b.cpa);
+  for (const r of receivers) {
+    // Whole cents, down on the donor's side and strictly under on the receiver's.
+    const receiverCap = Math.ceil(microsToCents(r.c.dailyBudgetMicros) * BUDGET_MOVE_RECEIVER_SHARE) - 1;
+    for (const [i, d] of donors.entries()) {
+      const downCents = Math.min(Math.floor(microsToCents(d.c.dailyBudgetMicros) * BUDGET_MOVE_DONOR_SHARE), BUDGET_MOVE_MAX_CENTS);
+      // The raise is at most what the donor really stops spending, not what its budget drops by.
+      const real = Math.floor(realReductionMicros(d.c.dailySpend, d.c.dailyBudgetMicros - downCents * 10_000) / 10_000);
+      const upCents = Math.min(downCents, receiverCap, real);
+      if (!(upCents > 0)) continue;
+      donors.splice(i, 1);
+      out.set(r.c.id, { donor: d.c, downCents, upCents, spend: d.c.dailySpend!, donorCpaCents: d.cpa, receiverCpaCents: r.cpa, ceilingCents: ceiling });
+      break;
+    }
+  }
+  return out;
+}
+
 /**
  * Pure. No I/O, no clock, no randomness. Everything it needs is in `input`,
  * which is why the same input always yields the same findings.
@@ -1669,6 +1738,8 @@ export interface AuditAccounting {
   competitorKeywords: { campaignName: string; count: number }[];
   /** Keywords whose last-spend date showed they stopped, so their row claims no saving. */
   keywordsStopped: { campaignName: string; text: string; lastSpendOn: string }[];
+  /** Spending keywords with no conversion that were not called dead. Optional for hand-built accounting. */
+  keywordsHeldBack?: { thin: number; noRate: number };
   /**
    * Campaigns the "limited by search volume" reading could not judge, and why
    * (`campaignName` null = the whole account). Optional so a caller that builds
@@ -1802,6 +1873,11 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
    *  collected rather than re-run: a second pass would be a second answer. */
   const headroomReadings: { verdict: string; silence: string | null }[] = [];
 
+  // ── Money moved between two campaigns, with the total unchanged ──────────
+  const moves = input.platform === "google_ads" && costPerOutcomeReadable && zeroMeansZero
+    ? budgetMoves(input, (c) => biddingByCampaign.get(c.id)?.mayProposeBudgetStep !== false, target?.cents ?? null)
+    : new Map<string, BudgetMove>();
+
   // ── 1. Campaign-level: budget-limited, rank-limited, converting nothing ────
   for (const c of input.campaigns) {
     if (c.costMicros < THRESHOLDS.campaignMinSpendMicros) continue;
@@ -1851,8 +1927,10 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
         }
       }
       const aboveApproved = hasApproved && !consentClampedOut && accountMonthlyAfterCents > (approvedBudgetMonthlyCents as number);
-      const reliesOnAutoConsent = aboveApproved && layer2On && accountMonthlyAfterCents > (layer1Pct > 0 ? (layer1CeilingCents as number) : (approvedBudgetMonthlyCents as number));
-      const reliesOnConsent = aboveApproved && layer1Pct > 0 && !reliesOnAutoConsent;
+      // A move leaves the total as it was, so neither consent is relied on.
+      const move = moves.get(c.id) ?? null;
+      const reliesOnAutoConsent = !move && aboveApproved && layer2On && accountMonthlyAfterCents > (layer1Pct > 0 ? (layer1CeilingCents as number) : (approvedBudgetMonthlyCents as number));
+      const reliesOnConsent = !move && aboveApproved && layer1Pct > 0 && !reliesOnAutoConsent;
 
       // ── What the extra budget is actually worth ──────────────────────────
       // Until this version the impact on a budget-capped campaign WAS the
@@ -1893,7 +1971,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
       // budget, then Ask the client) and this row is marked for it instead of
       // standing as a separate thing to approve. Nothing is dropped: the row
       // stays, carries `atApprovedBudget`, and feeds that card.
-      const routedToClient = (approvedBudgetReached === true || consentClampedOut) && converting && !overTarget && biddingAllowsBudget;
+      const routedToClient = !move && (approvedBudgetReached === true || consentClampedOut) && converting && !overTarget && biddingAllowsBudget;
       if (routedToClient) {
         accounting.budgetRoutedToClient.push({
           campaignName: c.name, accountMonthlyCents: accountBudgetMonthlyCents,
@@ -1973,7 +2051,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
             // R207: a proposal that takes the account above the approved
             // budget relies on the client's standing consent. The apply job
             // re-checks it against `accountMonthlyAfterCents`.
-            ...(propose && approvedBudgetMonthlyCents != null
+            ...(propose && !move && approvedBudgetMonthlyCents != null
               ? { accountMonthlyAfterCents, approvedBudgetMonthlyCents, ...(reliesOnConsent ? { reliesOnConsent: 1, consentCapPct: layer1Pct } : {}), ...(reliesOnAutoConsent ? { reliesOnAutoConsent: 1 } : {}) }
               : {}),
           },
@@ -2050,6 +2128,37 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
                 ? "No API change proposed — a budget move of this size restarts the learning period on a target-based bidding strategy, and this campaign is under the published conversion minimum for one. Refused by rule, not by the API."
                 : "No API change proposed — adding budget to a non-converting campaign is refused by rule, not by the API.",
       });
+      if (move) {
+        const row = out[out.length - 1]!;
+        const down = move.downCents / 100, up = move.upCents / 100;
+        const from = (x: CampaignRow) => x.dailyBudgetMicros;
+        const to = (x: CampaignRow, cents: number) => (Math.round(microsToCents(from(x))) + cents) / 100;
+        const why = `$${(move.donorCpaCents / 100).toFixed(2)} a conversion on "${move.donor.name}" and $${(move.receiverCpaCents / 100).toFixed(2)} on "${c.name}", against an approved ceiling of $${(move.ceilingCents / 100).toFixed(2)}.`;
+        row.riskLevel = "low";
+        row.applicability = "api";
+        row.title = `Move budget from "${move.donor.name}" to "${c.name}" without spending more`;
+        row.summary = `"${c.name}" is capped by its budget and converts under the ceiling. ${why} The raise is no more than the other campaign really stops spending.`;
+        row.evidence = {
+          ...row.evidence,
+          // On the evidence itself, not in `metrics`, which feed the evidence hash.
+          kind: "budget_move", donorCampaignId: move.donor.id, receiverCampaignId: c.id,
+          donorAvgDailyMicros: move.spend.avgMicros, donorSpendDays: move.spend.daysWithData,
+          lines: [...row.evidence.lines, why],
+        } as DerivedFinding["evidence"];
+        row.estImpactCents = 0;
+        row.impactAssumption = "No gain is claimed: no more is spent, and it goes to a campaign whose conversions have cost less.";
+        row.changePayload = {
+          op: "budgets",
+          // The reduction first.
+          body: [
+            { campaign: move.donor.name, newDailyUsd: to(move.donor, -move.downCents), fromDailyMicros: from(move.donor), reason: "Cost per conversion is above the approved ceiling." },
+            { campaign: c.name, newDailyUsd: to(c, move.upCents), fromDailyMicros: from(c), reason: "Budget-capped and converting under the approved ceiling." },
+          ],
+          plainEnglish: `Lower "${move.donor.name}" by $${down.toFixed(2)} a day and raise "${c.name}" by $${up.toFixed(2)}.`,
+          guard: "Both changes are written together or neither is. Refused if either budget moved or is shared, or if the raise is more than the donor really stops spending.",
+        };
+        row.guardNote = "Both changes are written together or neither is. No more is spent than before.";
+      }
     }
 
     const rankLost = c.rankLostShare ?? 0;
@@ -2520,7 +2629,7 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   }
 
   for (const [campaignName, terms] of wasteByCampaign) {
-    const sorted = [...terms].sort((a, b) => b.costMicros - a.costMicros);
+    const sorted = terms.filter((t) => !input.appliedItems?.has(negativeKey(t.campaignId, t.term))).sort((a, b) => b.costMicros - a.costMicros);
     const first = sorted[0];
     if (!first) continue;
     const total = sorted.reduce((s, t) => s + t.costMicros, 0);
@@ -2736,12 +2845,19 @@ export function evaluateAudit(input: AuditInput): { findings: DerivedFinding[]; 
   const campaignById = new Map(input.campaigns.map((c) => [c.id, c] as const));
   const zeroReadingOf = (k: KeywordRow) => {
     const camp = campaignById.get(k.campaignId);
-    return keywordZeroReading({ clicks: k.clicks, campaignClicks: camp?.clicks ?? 0, campaignConversions: camp?.conversions ?? 0 });
+    return keywordZeroReading({
+      clicks: k.clicks, campaignClicks: camp?.clicks ?? 0, campaignConversions: camp?.conversions ?? 0,
+      keywordCostMicros: k.costMicros, campaignCostMicros: camp?.costMicros,
+    });
   };
   const spendingNothing = zeroMeansZero
     ? input.keywords.filter((k) => k.conversions === 0 && k.costMicros >= THRESHOLDS.keywordWasteMicros)
     : [];
   const deadKeywords = spendingNothing.filter((k) => zeroReadingOf(k).enough);
+  // Counted, never named: what was left switched on and why.
+  const notDead = spendingNothing.filter((k) => !zeroReadingOf(k).enough);
+  const noRate = notDead.filter((k) => zeroReadingOf(k).campaignRate == null).length;
+  accounting.keywordsHeldBack = { thin: notDead.length - noRate, noRate };
   const heldBackKeywords = zeroMeansZero
     ? []
     : input.keywords.filter((k) => k.conversions === 0 && k.costMicros >= THRESHOLDS.keywordWasteMicros);

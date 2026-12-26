@@ -398,6 +398,8 @@ section("4. generic_landing_page: a keyword's own Final URL counts, and the bran
   ok("isBrandKeyword is whole-word and contiguous", isBrandKeyword("ohio community health cincinnati", ["ohio community health"])
     && !isBrandKeyword("ohio health community", ["ohio community health"]) && !isBrandKeyword("pooch", ["och"]));
   ok("isSiteRoot is unchanged", isSiteRoot("https://example-och.test/") && !isSiteRoot("https://example-och.test/locations/"));
+  ok("a recorded web address with https:// still gives the site's own name",
+    derivedBrandPatterns({ name: "Acme Roofing", aliases: null, seo_domain: "https://www.acmeroofs.com/" }).sort().join("|") === "acme roofing|acmeroofs");
   ok("the client's brand is the name, the aliases and the domain label, and nothing the client typed as a protected term",
     derivedBrandPatterns({ name: "Ohio Community Health", aliases: "OCH, ab", seo_domain: "www.ohiocommunityhealth.com" }).sort().join("|")
       === ["och", "ohio community health", "ohiocommunityhealth"].sort().join("|"));
@@ -581,7 +583,7 @@ section("9. Determinism and the version");
   const again = evaluateAudit(och());
   ok("two runs over the same book produce byte-identical findings and accounting",
     JSON.stringify(again) === JSON.stringify(book));
-  ok("the ruleset version moved with the rules", ADS_RULESET_VERSION === 12);
+  ok("the ruleset version moved with the rules", ADS_RULESET_VERSION === 13);
 }
 
 // ── 10. A target that is set above the recorded ceiling ─────────────────────

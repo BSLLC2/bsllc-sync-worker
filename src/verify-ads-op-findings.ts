@@ -1,5 +1,5 @@
 /** The findings that carry a payload for the added operations. Fake account.   npm run verify-ads-op-findings */
-import { addKeywordPayloads, detectOps, type DetectArgs, type OrganicQuery } from "./ads/ops/detect.js";
+import { addKeywordPayloads, detectOps, skipTally, skipLine, type DetectArgs, type OrganicQuery } from "./ads/ops/detect.js";
 import { CID, rn, facts, fakeCustomer, ok, finish } from "./verify-ads-ops-fake.js";
 import type { DerivedFinding } from "./ads/rules.js";
 
@@ -54,6 +54,31 @@ async function main() {
   a = args({ terms: Array.from({ length: 9 }, (_, n) => gapTerm(`${["flat", "metal", "slate", "tile", "shingle", "cedar", "copper", "rubber", "glass"][n]} roof repair`)) });
   addKeywordPayloads(a);
   ok("five new keywords per account per run", terms(a.findings[0]!).length + terms(a.findings[1]!).length === 5);
+  a = args({ terms: Array.from({ length: 9 }, (_, n) => gapTerm(`${["flat", "metal", "slate", "tile", "shingle", "cedar", "copper", "rubber", "glass"][n]} roof repair`)) });
+  a.input.appliedItems = new Set(["kw:flat roof repair", "kw:metal roof repair", "kw:emergency roof repair"]);
+  addKeywordPayloads(a);
+  const fresh = [...terms(a.findings[1]!)];
+  ok("a keyword an earlier change added is not proposed again and takes none of the five",
+    !terms(a.findings[0]!).includes("emergency roof repair") && fresh.length === 5 && !fresh.includes("flat roof repair") && !fresh.includes("metal roof repair"), fresh.join());
+
+  a = args();
+  const tally = skipTally();
+  addKeywordPayloads(a, tally);
+  ok("a converting search passed over says why on its finding", /"cheap flights" not added: no confirmed service/.test(notes(a.findings[0]!)), notes(a.findings[0]!));
+  ok("…and is counted by reason", Array.from(tally.converted.values()).join() === "1");
+  a = args({ findings: [], organic: [organic("flat roof repair"), organic("gutter guards")] });
+  const skippedOrganic = skipTally();
+  addKeywordPayloads(a, skippedOrganic);
+  ok("organic searches passed over are counted by reason", skippedOrganic.organic.size === 1);
+  a = args({ terms: [gapTerm("flat roof repair"), gapTerm("gutter cleaning prices"), gapTerm("metal roof repair", 20)] });
+  const skippedResearch = skipTally();
+  addKeywordPayloads(a, skippedResearch);
+  ok("SEO-research keywords passed over are counted by reason", Array.from(skippedResearch.research.values()).join() === "1,1", skipLine("x", skippedResearch.research));
+  const ran = await detectOps(args());
+  const printed = ran.log.join(" ");
+  ok("the SEO-research line is in the run log", /SEO-research keywords not added: \d+ because/.test(printed), printed);
+  ok("the run log counts by reason and names no search", /converting searches not added: 1 because/.test(printed) && !/flights|roof/.test(printed), printed);
+  ok("the line reads as counts", skipLine("x", new Map([["a", 2], ["b", 1]])) === "x not added: 2 because a · 1 because b");
 
   const dead = () => finding({ findingType: "dead_keyword", entityId: rn("adGroupCriteria", "55~1"), entityName: "roof leak" });
   a = args({ findings: [dead()] });
