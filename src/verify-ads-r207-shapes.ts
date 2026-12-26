@@ -15,6 +15,7 @@ import { applySplitAdGroup, planSplit, readGroups, undoSplitAdGroup } from "./ad
 import { applyAudiences, planBid, undoAudiences } from "./ads/ops/audiences.js";
 import { readAds } from "./ads/ops/create-rsa.js";
 import { liveCheckOps, stageOne, stageTwo, type Req } from "./ads/ops/live-check.js";
+import { buildOperations } from "./ads/ops/new-campaign.js";
 import { structureAccount } from "./verify-ads-r207-fake.js";
 import { CID, NOW, rn, facts, ok, finish } from "./verify-ads-ops-fake.js";
 
@@ -230,6 +231,13 @@ async function main() {
   const madeName: Record<string, string> = { campaignCriteria: "campaignCriteria/9~5", adGroupCriteria: "adGroupCriteria/55~9", adGroupAds: "adGroupAds/55~9", experiments: "experiments/1", googleAds: "adGroups/900" };
   const shapes = planned.flatMap((x) => [x.send, x.back(x.send.service === "googleAds" ? [rn("adGroups", "900"), rn("campaignCriteria", "9~700")] : [rn(...((madeName[x.send.service] ?? "x/1").split("/") as [string, string]))])]).map((r) => ({ ...r, options: undefined }));
   await check("stage 2 changes and undos", shapes, 16);
+
+  const launch = buildOperations(CID, [{ name: "n", dailyBudgetUsd: 10, geo: ["x"], languageId: "1000", negatives: [{ text: "course", match: "PHRASE" }],
+    sitelinks: [{ text: "Work", line1: "One", line2: "Two", url: "https://example.com" }], callouts: ["Naming"], snippet: { header: "Services", values: ["A", "B", "C"] },
+    adGroups: [{ name: "g", maxCpcUsd: 2, finalUrl: "https://example.com", keywords: { exact: ["a"], phrase: ["b"] },
+      ads: [{ headlines: [{ text: "A", pin: 1 }, "B", "C"], descriptions: [{ text: "D", pin: 2 }, "E"], path1: "p", path2: "q" }] }] }],
+    [{ geo: ["geoTargetConstants/1"], excluded: ["geoTargetConstants/2"], tracking: { final_url_suffix: "a=b", tracking_url_template: "{lpurl}" } }]);
+  await check("new campaign", [{ service: "googleAds", method: "mutate", payload: launch, options: undefined }], 1);
 
   const refuses = await stageOne({ query: async () => { throw Object.assign(new Error("secret term"), { errors: [{ error_code: { query_error: 1 }, message: "secret term" }] }); } }, NOW);
   ok("a failed read is reported by code, without the platform's words", refuses.every((x) => x.result === "failed" && !x.detail.includes("secret")));

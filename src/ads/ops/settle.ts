@@ -130,6 +130,9 @@ export async function observe(customer: any, op: string, body: unknown): Promise
       const name = `Bidding test ${String(b.campaignResourceName).split("/").pop()} ${b.startDate}`;
       const rows = await customer.query(`SELECT experiment.resource_name FROM experiment WHERE experiment.name = ${gaqlString(name)} AND experiment.status != 'REMOVED'`);
       out.push({ id, now: (rows as any[]).map((r) => String(r.experiment.resource_name)), extra: { experiment: b } });
+    } else if (op === "newSearchCampaign") {
+      const rows = await customer.query(`SELECT campaign.resource_name FROM campaign WHERE campaign.name = ${gaqlString(String(b.name))} AND campaign.status != 'REMOVED'`);
+      out.push({ id, now: (rows as any[]).map((r) => String(r.campaign.resource_name)), extra: { name: b.name } });
     } else if (op === "removeCampaignNegatives") {
       const c = await campaignBy(customer, `campaign.name = ${gaqlString(String(b.campaign))} AND campaign.status = 'ENABLED'`);
       const rows = await customer.query(`SELECT campaign_criterion.resource_name, campaign_criterion.keyword.text, campaign_criterion.keyword.match_type, campaign.id
@@ -192,6 +195,7 @@ function undoRecords(op: string, body: any[], pairs: { before: Target; now: Targ
   if (op === "keywordFinalUrls") return pairs.map((p) => ({ kind: "keyword_final_urls", keyword: e(p).keyword, resourceName: p.before.resource!, finalUrls: e(p).urls }));
   if (op === "removeAssets") return pairs.flatMap((p) => (e(p).links as { resourceName: string; level: string }[])
     .map((l) => ({ kind: "asset_detached" as const, assetId: e(p).assetId, label: e(p).label, level: l.level, resourceName: l.resourceName })));
+  if (op === "newSearchCampaign") return pairs.flatMap((p) => fresh(p.now, p.before).map((resourceName) => ({ kind: "campaign_created" as const, resourceName, name: e(p).name })));
   const first = e(pairs[0]!);
   if (op === "dataExclusions") return [{ kind: "data_exclusion_created", name: first.name, startDateTime: first.startDateTime, endDateTime: first.endDateTime, resourceNames: names() }];
   if (op === "splitAdGroup") return [{ kind: "ad_group_created", resourceName: names()[0]!, campaignId: first.campaignId, name: first.name, oldAdGroup: first.oldAdGroup, oldCriteria: first.oldCriteria }];

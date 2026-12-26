@@ -4,6 +4,7 @@
  * (The end-to-end path is in verify-ads-r207-apply.ts.)
  */
 import { judge, observe, resultUnknown } from "./ads/ops/settle.js";
+import { stillToUndo } from "./ads/ops/undo-settle.js";
 import { NOW, rn, fakeCustomer, ok, finish, changeRow } from "./verify-ads-ops-fake.js";
 
 const AG = rn("adGroups", "55"), C = rn("campaigns", "9"), KW = rn("adGroupCriteria", "55~1"), LIST = rn("userInterests", "1");
@@ -67,6 +68,27 @@ const CASES: Case[] = [
     land: added("bidding_data_exclusion", { bidding_data_exclusion: { resource_name: rn("biddingDataExclusions", "1"), name: "x" } }) },
 ];
 
+/** What is left of an undo, per kind of record. */
+async function undos() {
+  const C9 = rn("campaigns", "9"), crit = rn("campaignCriteria", "9~6");
+  const f = fakeCustomer({
+    campaign_budget: [{ campaign_budget: { resource_name: "b", amount_micros: 100e6 } }],
+    campaign_criterion: [{ campaign: { resource_name: C9 }, campaign_criterion: { resource_name: crit, keyword: { text: "free roof", match_type: 2 } } }],
+    campaign: [], ad_group: [], ad_group_criterion: [], ad_group_ad: [], experiment: [{ experiment: { resource_name: "e", status: 2 } }],
+  });
+  const left = async (pv: any) => (await stillToUndo(f.customer, [pv])) as any[];
+  ok("a restored budget is not sent again", !(await left({ kind: "budget", budgetResourceName: "b", amountMicros: 100e6 })).length);
+  ok("an unrestored one still is", (await left({ kind: "budget", budgetResourceName: "b", amountMicros: 90e6 })).length === 1);
+  const again = await left({ kind: "negatives_removed", campaign: "S", campaignResourceName: C9, keywords: [{ text: "free roof", matchType: "EXACT" }, { text: "roof job", matchType: "EXACT" }] });
+  ok("only the negatives still missing are added back", again[0]?.keywords.length === 1 && again[0].keywords[0].text === "roof job", JSON.stringify(again));
+  ok("removed negatives, ads, groups and campaigns read as undone", !(await left({ kind: "negatives_added", resourceNames: ["gone"] })).length
+    && !(await left({ kind: "ad_group_created", resourceName: "gone" })).length && !(await left({ kind: "campaign_created", resourceName: "gone" })).length);
+  ok("a negative still there is still to remove", (await left({ kind: "negatives_added", resourceNames: [crit] })).length === 1);
+  ok("a running experiment is still to end", (await left({ kind: "bid_experiment", resourceName: "e" })).length === 1);
+  const dark = fakeCustomer({}, ["campaign_budget"]);
+  ok("an unread account throws", await stillToUndo(dark.customer, [{ kind: "budget", budgetResourceName: "b", amountMicros: 1 } as any]).then(() => false, () => true));
+}
+
 async function main() {
   ok("timeouts and dropped connections are unclear", ["DEADLINE_EXCEEDED", "read ECONNRESET", "socket hang up", "The request timed out", "14 UNAVAILABLE: x"].every(resultUnknown));
   ok("a refusal by the platform is not", !["Budget amount is too small", "Guard: the month is over pace", "duplicate keyword"].some(resultUnknown));
@@ -94,6 +116,7 @@ async function main() {
       ok(`${c.name}, in the account twice: held`, twice.kind === "hold", JSON.stringify(twice));
     }
   }
+  await undos();
   const f = fakeCustomer({ campaign: campaign() });
   const before = await observe(f.customer, "budgets", CASES[0]!.body);
   const dark = fakeCustomer({ campaign: campaign() }, ["campaign"]);
