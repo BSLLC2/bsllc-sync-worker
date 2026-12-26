@@ -474,7 +474,7 @@ section("6. budget_limited on an account spending the budget the client approved
   const unset = evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: null, adBudgetMonth: null } }));
   const ur = find(unset.findings, "budget_limited", "Brand Awareness")[0];
   ok("control: with no approved budget recorded nothing is routed and no spend is recommended",
-    ur?.changePayload == null && ur?.evidence.metrics.atApprovedBudget === undefined
+    ur != null && ur.changePayload == null && ur.evidence.metrics.atApprovedBudget === undefined
     && /No ad budget is recorded for this client/.test(ur.evidence.lines.join(" ")));
   const roomLeft = evaluateAudit(och({ economics: { ...ECON, adBudgetMonthlyCents: 600_000 } }));
   ok("control: with room left under the approved budget raising it is not the client's decision",
