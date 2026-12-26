@@ -4,7 +4,7 @@
  */
 import { enums } from "google-ads-api";
 import { applyChangeSet, rollbackChangeSet } from "./apply-ads-changes.js";
-import type { NewSearchCampaign } from "./ads/ops/new-campaign.js";
+import { PAGE_RETRY, type NewSearchCampaign } from "./ads/ops/new-campaign.js";
 import { CID, rn, facts, ok, finish, changeRow } from "./verify-ads-ops-fake.js";
 
 const URL_A = "https://bsllc.biz/rebranding-agency/";
@@ -109,6 +109,8 @@ async function main() {
   };
   const group = file().adGroups[0]!, ad = group.ads[0]!;
   await refused("a page that is missing", /answered 404/, {}, {}, (y) => { y.w.page = 404; });
+  PAGE_RETRY.waitMs = 1;
+  await refused("a page that keeps answering 202", /answered 202/, {}, {}, (y) => { y.w.page = 202; });
   await refused("a page that redirects", /redirect/, {}, {}, (y) => { y.w.page = 301; });
   await refused("a headline over length", /over 30/, { adGroups: [{ ...group, ads: [{ ...ad, headlines: ["x".repeat(31), "Two", "Three"] }] }] });
   await refused("an unapproved claim", /may not run/, { adGroups: [{ ...group, ads: [{ ...ad, headlines: ["The Best Rebranding", "Two", "Three"] }] }] });
