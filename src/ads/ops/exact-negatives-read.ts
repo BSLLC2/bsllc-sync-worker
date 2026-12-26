@@ -236,6 +236,7 @@ export async function gatherExactNegatives(args: {
       clickToLeadDays: clickToLeadDays(leads, p.conversionLag),
       cplCeilingCents: p.economics?.cplCeilingCents ?? null,
       approvedMonthlyCents: p.economics?.adBudgetMonthlyCents ?? null,
+      outcomesUnlike: p.economics?.outcomesUnlike,
       cutValueCents: cutValueCents({ customerValueCents: p.economics?.customerValueCents ?? null, closeRatePct: p.economics?.closeRatePct ?? null }),
     },
     humanChangeEvents: changes,

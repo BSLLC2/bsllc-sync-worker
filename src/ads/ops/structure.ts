@@ -159,7 +159,7 @@ async function create(ctx: OpCtx, facts: OpsFacts, services: ConfirmedService[],
   if (p.service !== i.service || !same(p.keywords.map((k) => k.text), i.keywords.map((k) => k.text))) refuse("the ad group has changed since this was worked out.");
   const page = pageRefusal(p.finalUrl, facts.pages, facts.now);
   if (page) refuse(`${page}.`);
-  const why = testRefusal(p.test!, facts.openTests ?? null, facts.approvedMonthlyCents ?? null, facts.healthcare)
+  const why = testRefusal(p.test!, facts.openTests ?? null, facts.approvedMonthlyCents ?? null, facts.healthcare, facts.outcomesUnlike)
     ?? retryRefusal({ changeKey: p.changeKey, hypothesis: p.hypothesis, conditions: p.conditions }, facts.losses ?? null);
   if (why) refuse(`${why}.`);
   const named = () => ctx.customer.query(`SELECT ad_group.resource_name FROM ad_group

@@ -60,6 +60,8 @@ export interface OpsFacts {
   overPace?: boolean | null;
   /** What any enabled automation actor is permitted to do. Null = unread. */
   grants?: readonly string[] | null;
+  /** The client's results are of unlike kinds: nothing is judged or tested on a conversion count. */
+  outcomesUnlike?: boolean;
   openTests?: readonly Test[] | null;
   losses?: readonly Loss[] | null;
   approvedMonthlyCents?: number | null;

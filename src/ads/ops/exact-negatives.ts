@@ -80,6 +80,8 @@ export interface ExactNegInput {
     cplCeilingCents?: number | null;
     /** The approved monthly ad budget, to size a small test. Null or absent = not recorded. */
     approvedMonthlyCents?: number | null;
+    /** Unlike kinds: a conversion does not say a search is worth keeping, so no test is offered. */
+    outcomesUnlike?: boolean;
   };
   /** The account's recorded keyword changes. Null = unread or stale. */
   humanChangeEvents: readonly HumanChangeEvent[] | null;
@@ -353,7 +355,7 @@ export function candidates(input: ExactNegInput): ExactNegCandidate[] {
     const per30 = Math.round((r.costMicros * 30) / windowDays);
     const reason = `"${r.term}" spent $${(r.costMicros / 1_000_000).toFixed(2)} on ${r.clicks} click${r.clicks === 1 ? "" : "s"} with no conversions, first clicked ${r.firstSeen}.`;
     // Offered only where thin evidence is the one thing in the way.
-    const thin = !route && blocked.length === bySpend.length;
+    const thin = !input.economics.outcomesUnlike && !route && blocked.length === bySpend.length;
     const test = thin ? boundedTest({ rate, clicksSoFar: r.clicks, costSoFarMicros: r.costMicros, windowDays,
       approvedMonthlyCents: input.economics.approvedMonthlyCents ?? null, now: input.now, clickToLeadDays: delay }) : null;
     out.push({

@@ -36,6 +36,7 @@ export interface ExperimentFacts {
   overPace: boolean | null;
   ceilingMicros: number | null;
   openTests: readonly Test[] | null;
+  outcomesUnlike?: boolean;
   losses: readonly Loss[] | null;
   learned?: string | null;
   clickToLeadDays: number | null;
@@ -95,7 +96,7 @@ export function planExperiment(f: ExperimentFacts): Plan {
   const from: Settings = { strategy: c.strategy, targetCpaMicros: c.targetCpaMicros };
   const changeKey = `bidding:${c.resourceName}:${to.strategy}`;
   const conditions = { from: from.strategy, conversions: Math.round(c.conversions / 10) * 10 };
-  const refused = testRefusal(test, f.openTests, f.approvedMonthlyCents, f.healthcare)
+  const refused = testRefusal(test, f.openTests, f.approvedMonthlyCents, f.healthcare, f.outcomesUnlike)
     ?? retryRefusal({ changeKey, hypothesis, conditions, learned: f.learned }, f.losses);
   if (refused) return no(refused);
   const windows = measurementWindows(f);
@@ -172,7 +173,7 @@ export async function applyBidExperiment(ctx: OpCtx, body: unknown, send: boolea
     `SELECT campaign_budget.amount_micros FROM campaign WHERE campaign.resource_name = ${gaqlString(rn)}`))[0]?.campaign_budget?.amount_micros);
   if (!(budget > 0)) refuse("the campaign's budget could not be read.");
   const why = testRefusal({ ...x.test, monthlySpendCents: Math.floor((budget * 30.4 * x.splitPercent) / 1_000_000) },
-    facts.openTests ?? null, facts.approvedMonthlyCents ?? null, facts.healthcare);
+    facts.openTests ?? null, facts.approvedMonthlyCents ?? null, facts.healthcare, facts.outcomesUnlike);
   if (why) refuse(`${why}.`);
 
   const experiment = {

@@ -59,6 +59,7 @@ export function baselineBid(events: readonly CapturedChange[], rn: string, adGro
 
 export async function applyKeywordBids(ctx: OpCtx, body: unknown): Promise<OpResult> {
   const facts = requireClient(ctx.facts);
+  if (facts.automation && facts.outcomesUnlike) refuse("this client's results are of unlike kinds, so no bid is moved on cost per conversion without a person.");
   const list = items<KeywordBidItem>(body, MAX_BID_ITEMS, "keyword bid");
   const events = await recentChanges(ctx.customer, facts.now);
   const payload: { resource_name: string; cpc_bid_micros: number }[] = [];

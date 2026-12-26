@@ -1,4 +1,5 @@
 /** The database half of the added operations' guards. Reads only. */
+import { UNLIKE_OUTCOME_CLIENTS } from "../campaign-compare.js";
 import type pg from "pg";
 import { brandPatternsFor, clientServicesFor, researchFactsFor, seoTargetsFor } from "../store.js";
 import { readOverPace } from "./pace.js";
@@ -99,6 +100,7 @@ export async function gatherOpsFacts(
   const observed = made?.filter((m) => m.pv.kind === "audiences_observed").map((m) => ({ campaignResourceName: String(m.pv.campaign), resourceNames: m.pv.resourceNames as string[], appliedAt: m.appliedAt })) ?? null;
   return {
     splits, observed,
+    outcomesUnlike: UNLIKE_OUTCOME_CLIENTS.has(args.clientId),
     grants, openTests: tests?.open ?? null, losses: tests?.losses ?? null, approvedMonthlyCents,
     clientStatus: row?.status ?? null,
     healthcare: typeof row?.healthcare === "boolean" ? row.healthcare : null,

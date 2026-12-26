@@ -2,6 +2,8 @@
 // Campaigns are ranked on confirmed return or like conversions, never a ticket's cost against an inquiry's. Invented accounts.
 import assert from "node:assert/strict";
 import { ceilingMayJudge, comparableOnCost, confirmedReturn, outcomeReads, spendBasisGap } from "./ads/campaign-compare.js";
+import { testRefusal } from "./ads/ops/change-limits.js";
+import { decideBidTarget } from "./ads/ops/bid-decision.js";
 import { planPullback, pullbackApplyRefusal, pullbackFinding, type PullbackInput } from "./ads/budget-pullback.js";
 
 let passed = 0;
@@ -92,5 +94,16 @@ t("more spend needs a return and room", () => {
   for (const x of [{ confirmedReturn: null, capacity: "yes" as const, room: true },
     { confirmedReturn: 3, capacity: "yes" as const, room: false }, { confirmedReturn: 3, capacity: "yes" as const, room: null }]) assert.ok(spendBasisGap(x));
   assert.equal(confirmedReturn({ valueCents: 500_000, sales: 2, costCents: 1_000 }), null);
+});
+const tabletest = { type: "keyword" as const, entities: ["k"], adGroups: ["g"], monthlySpendCents: 1_000 };
+t("a bounded test runs inside the budget where outcomes are alike, and never where they are unlike", () => {
+  assert.equal(testRefusal(tabletest, [], 100_000, false, false), null);
+  assert.match(testRefusal(tabletest, [], 100_000, false, true)!, /unlike kinds/);
+  assert.match(testRefusal({ ...tabletest, monthlySpendCents: 20_001 }, [], 100_000, false)!, /20% of the approved month/);
+});
+t("no target is judged where results are unlike", () => {
+  const f = { strategy: "TARGET_CPA", portfolio: false, targetCpaMicros: $(50), conversions: 40, costMicros: $(4_000), ceilingMicros: $(40), rankLostShare: 0, overPace: false };
+  assert.equal(decideBidTarget(f).action, "tighten");
+  assert.equal(decideBidTarget({ ...f, outcomesUnlike: true }).action, "hold");
 });
 console.log(`${passed} passed`);

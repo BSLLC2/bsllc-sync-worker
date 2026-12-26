@@ -101,7 +101,9 @@ export interface Test {
   monthlySpendCents: number;
 }
 
-export function testRefusal(t: Test, open: readonly Test[] | null, approvedMonthlyCents: number | null, healthcare: boolean | null): string | null {
+export function testRefusal(t: Test, open: readonly Test[] | null, approvedMonthlyCents: number | null, healthcare: boolean | null, outcomesUnlike?: boolean): string | null {
+  // A test is judged on a count of conversions. Where the kinds are unlike, that count answers nothing.
+  if (outcomesUnlike) return "this client's results are of unlike kinds, so no test can be judged on a conversion count";
   if (healthcare !== false && (t.type === "bidding_strategy" || t.type === "audience")) {
     return "this client is healthcare, or that is not recorded: no bidding tests and no audiences";
   }

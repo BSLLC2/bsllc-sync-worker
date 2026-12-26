@@ -6,6 +6,7 @@
  *
  * A row without a payload keeps its text; keyword rows say why.
  */
+import { ceilingMayJudge, confirmedReturn } from "../campaign-compare.js";
 import type pg from "pg";
 import type { AuditAccounting, AuditInput, DerivedFinding } from "../rules.js";
 import { BIDDING_STRATEGY_TYPE, enumName } from "../google-ads-adapter.js";
@@ -264,6 +265,15 @@ export async function ownKeywordFindings(a: DetectArgs): Promise<{ added: Derive
   return { added, unjudged };
 }
 
+/** The ceiling in micros where it may judge this campaign: not unlike kinds, and never against a value that is confirmed. */
+function judgedCeiling(a: DetectArgs, c: DetectArgs["input"]["campaigns"][number], ceilingCents: number | null): number | null {
+  const ok = ceilingMayJudge({
+    outcomesUnlike: a.input.economics?.outcomesUnlike, kind: c.outcome?.kind, confirmedReturn: confirmedReturn(a.input.economics?.confirmedByCampaign?.[c.id]),
+    costPerConversionCents: c.conversions > 0 ? c.costMicros / 10_000 / c.conversions : null, ceilingCents,
+  });
+  return ok && ceilingCents != null ? ceilingCents * 10_000 : null;
+}
+
 /** Over target: tighten a set target, or lower manual bids. Rank-limited and manual: raise proven keywords under 20%. */
 export async function biddingPayloads(a: DetectArgs, log: string[] = []): Promise<void> {
   // Every campaign's strategy is logged, and a set target is judged here.
@@ -272,9 +282,11 @@ export async function biddingPayloads(a: DetectArgs, log: string[] = []): Promis
   for (const c of a.input.campaigns) {
     const strategy = c.bidStrategyType ?? null;
     const live = c.resourceName && (strategy === "MAXIMIZE_CONVERSIONS" || strategy === "TARGET_CPA") ? await liveTarget(a.customer, c.resourceName) : null;
+    const unlike = a.input.economics?.outcomesUnlike || c.outcome?.kind === "mixed";
     const d = live && decideBidTarget({
+      outcomesUnlike: unlike,
       strategy, portfolio: live.portfolio, targetCpaMicros: live.field === "targetCpaMicros" ? live.value : null,
-      conversions: c.conversions, costMicros: c.costMicros, ceilingMicros: ceilingCents == null ? null : ceilingCents * 10_000,
+      conversions: c.conversions, costMicros: c.costMicros, ceilingMicros: judgedCeiling(a, c, ceilingCents),
       rankLostShare: c.rankLostShare, overPace: a.facts.overPace ?? null,
     });
     log.push(`bidding: campaign ${c.id} on ${strategy ?? "an unreported strategy"}${d ? ` · ${d.action}: ${d.reason}` : ""}`);
@@ -292,7 +304,8 @@ export async function biddingPayloads(a: DetectArgs, log: string[] = []): Promis
   for (const f of a.findings) {
     if (f.findingType !== "cpa_above_target" && f.findingType !== "rank_limited") continue;
     const campaign = a.input.campaigns.find((c) => c.id === f.campaignId);
-    if (!campaign) continue;
+    // Keyword bids are picked by cost per conversion too, so unlike kinds move none.
+    if (!campaign || a.input.economics?.outcomesUnlike || campaign.outcome?.kind === "mixed") continue;
     const down = f.findingType === "cpa_above_target";
     const ceiling = down ? Number((f.evidence.metrics as Record<string, number>).targetCents ?? 0) * 10_000 : campaign.conversions > 0 ? campaign.costMicros / campaign.conversions : 0;
     if (!(ceiling > 0)) continue;
@@ -352,7 +365,8 @@ export function experimentFindings(a: DetectArgs, log: string[] = []): DerivedFi
       campaign: { resourceName: c.resourceName, strategy: c.bidStrategyType ?? null, portfolio: c.bidTargetRead === false,
         targetCpaMicros: c.bidTargetMicros ?? (c.hasBidTarget === false ? null : 1), conversions: c.conversions, costMicros: c.costMicros, dailyBudgetMicros: c.dailyBudgetMicros },
       approvedMonthlyCents: a.facts.approvedMonthlyCents ?? null, overPace: a.facts.overPace ?? null,
-      ceilingMicros: ceilingCents == null ? null : ceilingCents * 10_000, openTests: a.facts.openTests ?? null, losses: a.facts.losses ?? null,
+      ceilingMicros: judgedCeiling(a, c, ceilingCents), outcomesUnlike: a.input.economics?.outcomesUnlike || c.outcome?.kind === "mixed",
+      openTests: a.facts.openTests ?? null, losses: a.facts.losses ?? null,
       clickToLeadDays: null, leadToSaleDays: null, now: a.facts.now,
     });
     if (!plan.ok) { log.push(`bidding test: campaign ${c.id} none, ${plan.why}`); continue; }
