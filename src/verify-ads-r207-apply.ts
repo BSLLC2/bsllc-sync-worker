@@ -11,7 +11,11 @@ import { planPullback, planRestore, pullbackFinding, restoreFinding } from "./ad
 import { readPullbackInput, clientDay } from "./ads/budget-pullback-run.js";
 import { unrecordedApply } from "./ads/ops/change-limits.js";
 import { AUTO_UNDO_NOTE } from "./ads/ops/undo-run.js";
-import { fakeCustomer, ok, finish, type Fake } from "./verify-ads-ops-fake.js";
+import { structureAccount, PAGE as SPLIT_PAGE } from "./verify-ads-r207-fake.js";
+import { planSplit, readGroups } from "./ads/ops/structure.js";
+import { planBid } from "./ads/ops/audiences.js";
+import { readAds } from "./ads/ops/create-rsa.js";
+import { changeRow, fakeCustomer, ok, finish, type Fake } from "./verify-ads-ops-fake.js";
 
 const url = process.env.R207_TEST_DB ?? process.env.ADS_VERIFY_DATABASE_URL;
 const schema = `r207_apply_${Date.now()}`;
@@ -21,7 +25,7 @@ const day = (n: number) => new Date(Date.parse(`${today}T12:00:00Z`) + n * DAY).
 let db: pg.Client;
 
 // ── A fake account: budgets that move, seven days of spend, and the ops' own resources ──
-interface Account { f: Fake; live: () => number; down: boolean; delayMs: number; client: string; account: string; rn: (kind: string, id: string) => string }
+interface Account { f: Fake; live: () => number; down: boolean; delayMs: number; client: string; account: string; rn: (kind: string, id: string) => string; timeout: "" | "before" | "after"; history: boolean }
 const accounts = new Map<string, Account>();
 let next = 100;
 
@@ -51,7 +55,7 @@ async function account(client: string, dollars = 100, tables: (rn: (kind: string
     campaign: [row()], campaign_budget: [{ campaign_budget: row().campaign_budget }], change_event: [], ...tables(own),
   });
   const a: Account = {
-    f, client, account: id, rn: own, down: false, delayMs: 0,
+    f, client, account: id, rn: own, down: false, timeout: "", history: true, delayMs: 0,
     live: () => f.tables.campaign![0].campaign_budget.amount_micros,
   };
   const query = f.customer.query;
@@ -72,11 +76,32 @@ async function account(client: string, dollars = 100, tables: (rn: (kind: string
       return { results: payload };
     },
   };
+  // Our own writes show in the history as the API's, and a request can time out before or after it lands.
+  for (const name of ["campaignBudgets", "adGroupCriteria", "adGroupAds", "campaignCriteria", "adGroups", "campaigns"]) {
+    for (const method of ["create", "update"]) {
+      const real = f.customer[name]?.[method];
+      if (!real) continue;
+      f.customer[name][method] = async (payload: any[], opts?: { validate_only?: boolean }) => {
+        if (opts?.validate_only) return real(payload, opts);
+        if (a.timeout === "before") throw new Error("DEADLINE_EXCEEDED: the request timed out");
+        const out = await real(payload, opts);
+        for (const x of out?.results ?? []) {
+          if (a.history) f.tables.change_event!.push(changeRow(x.resource_name, `${today} 12:00:00`, ["status"], {}, {}));
+        }
+        if (a.timeout === "after") throw new Error("DEADLINE_EXCEEDED: the request timed out");
+        return out;
+      };
+    }
+  }
   accounts.set(id, a);
-  await insert("clients", { id: client, name: `Invented ${client}`, status: "active", healthcare: false, ads_write_authority: "changes" });
+  await register(client, id);
+  return a;
+}
+
+async function register(client: string, id: string, over: Record<string, unknown> = {}) {
+  await insert("clients", { id: client, name: `Invented ${client}`, status: "active", healthcare: false, ads_write_authority: "changes", ...over });
   await insert("connector_mappings", { client_id: client, source: "google_ads", external_id: id, enabled: true });
   await insert("ads_collection_runs", { client_id: client, platform: "google_ads", account_id: id, status: "complete", started_at: new Date(), finished_at: new Date() });
-  return a;
 }
 
 const api = { Customer: ({ customer_id }: { customer_id: string }) => accounts.get(customer_id)!.f.customer } as any;
@@ -247,17 +272,27 @@ async function scenarios() {
   const threw = await run().then(() => "", (err) => String(err.message));
   ok("a failed record stops the run, with the write made and the finding still approved", /record down/.test(threw) && writes(r) === 1 && (await finding("rec")).status === "approved", threw);
   ok("the start was recorded first", (await events("rec")).map((x) => x.action).join() === "apply_started" && await unrecordedApply(db, "rec"));
+  r.history = false;
+  r.f.tables.change_event!.length = 0;
   await run();
-  ok("the next run does not send it again", writes(r) === 1 && (await finding("rec")).status === "proposed" && /did not record the result/.test(await said("rec")), await said("rec"));
+  ok("live as sent but our change not yet in the history: held, told why, not sent again",
+    writes(r) === 1 && (await finding("rec")).status === "proposed" && /history does not yet show/.test(await said("rec")), await said("rec"));
   await db.query(`UPDATE ads_findings SET status = 'approved', approved_by = 'automation:ads-approver', approved_at = now() WHERE id = 'rec'`);
   await run();
-  ok("nor when the automation approves it again", writes(r) === 1 && (await finding("rec")).status === "proposed");
+  ok("the automation approving it again does not resend", writes(r) === 1 && (await finding("rec")).status === "proposed");
   await approve(r, { id: "rec2", op: "budgets", body: cut(85, 79) });
   await run();
   ok("and it counts toward the limit for other changes", writes(r) === 1 && /30 days/.test(await said("rec2")), await said("rec2"));
-  await db.query(`UPDATE ads_findings SET status = 'approved', approved_by = 'user-1', approved_at = now() WHERE id = 'rec'`);
-  ok("a person approving it again is the record that they looked", !(await unrecordedApply(db, "rec")));
+  await db.query(`DROP TRIGGER no_record ON ads_findings`);
+  r.f.tables.change_event!.push(changeRow(`customers/${r.account}/campaignBudgets/1`, `${today} 12:00:00`, ["amount_micros"], {}, {}));
+  await run();
+  const settled = await finding("rec");
+  ok("once the history shows our API made it, it is recorded as applied with the prior value and checks",
+    settled.status === "verifying" && JSON.parse(settled.rollback_json)[0].amountMicros === 100e6 && !!settled.before_metrics_json && !!settled.applied_at && writes(r) === 1, await said("rec"));
   await clear();
+
+  await unclear();
+  await structureAndAudiences();
 
   // Other operations go through the same run untouched by the limits.
   const PAGE = "https://example.com/roof";
@@ -279,10 +314,139 @@ async function scenarios() {
   await approve(o, { id: "kw", op: "addKeywords", by: "user-1", body: [{ campaignId: "9", term: "emergency roof repair", source: "search_term", reason: "test" }] });
   await approve(o, { id: "ad", op: "createRsa", by: "user-1", body: [{ adGroupResourceName: o.rn("adGroups", "55"), headlines: ["Roof Repair", "Gutter Cleaning", "Request a Quote"],
     descriptions: ["Roof repair. Call today.", "Gutter cleaning. Request a quote."], finalUrl: PAGE, reason: "test" }] });
+  o.timeout = "after";
+  for (let i = 0; i < 3; i++) await run();
+  o.timeout = "";
   await run();
+  ok("each was created once", o.f.writes.length === 3, String(o.f.writes.length));
   for (const [id, what] of [["neg", "negatives"], ["kw", "a keyword"], ["ad", "an ad"]] as const) {
-    ok(`${what} still applies and records`, (await finding(id)).status === "verifying" && !!(await finding(id)).rollback_json, await said(id));
+    ok(`${what} made under a timeout: found in the account and recorded`, (await finding(id)).status === "verifying" && !!(await finding(id)).rollback_json
+      && /apply_unclear/.test(await actions(id)), await said(id));
   }
+}
+
+const age = (id: string) => db.query(`UPDATE ads_finding_events SET at = at - interval '1 hour' WHERE finding_id = $1`, [id]);
+const actions = async (id: string) => (await events(id)).map((e) => e.action).join();
+
+/** A timeout: nothing is believed until the account is read. */
+async function unclear() {
+  const send = async (client: string, when: "before" | "after") => {
+    const a = await account(client);
+    const id = `t-${client}`;
+    await approve(a, { id, op: "budgets", body: cut(100, 90) });
+    a.timeout = when;
+    await run();
+    a.timeout = "";
+    return { a, id };
+  };
+  let x = await send("c-lost", "before");
+  ok("a timeout is not recorded as a failure", (await actions(x.id)) === "apply_started,apply_unclear" && (await finding(x.id)).status === "approved", await said(x.id));
+  await run();
+  ok("too soon to believe nothing happened: it waits, unsent", writes(x.a) === 0 && (await finding(x.id)).status === "approved");
+  await age(x.id);
+  await run();
+  ok("still the earlier value: cleared to be judged again", (await finding(x.id)).status === "proposed" && /nothing was applied/.test(await said(x.id)) && writes(x.a) === 0, await said(x.id));
+
+  x = await send("c-landed", "after");
+  await run();
+  ok("live as sent, by our API: recorded as applied, sent once", (await finding(x.id)).status === "verifying" && writes(x.a) === 1
+    && JSON.parse((await finding(x.id)).rollback_json)[0].amountMicros === 100e6, await said(x.id));
+
+  const held = async (client: string, want: RegExp, edit: (a: Account) => void, name: string) => {
+    const y = await send(client, "after");
+    edit(y.a);
+    await run();
+    ok(`${name}: held for a person with what was found, not resent`, (await finding(y.id)).status === "proposed" && want.test(await said(y.id)) && writes(y.a) === 1, await said(y.id));
+    return y;
+  };
+  await held("c-moved", /neither the earlier value/, (a) => { for (const t of ["campaign", "campaign_budget"]) (a.f.tables as any)[t][0].campaign_budget.amount_micros = 75e6; }, "another value");
+  await held("c-touched", /a person has edited/, (a) => { a.f.tables.change_event!.push(changeRow(`customers/${a.account}/campaignBudgets/1`, `${today} 13:00:00`, ["amount_micros"], {}, {}, "2")); }, "a person since");
+  const dark = await held("c-unread", /could not be read/, (a) => { a.down = true; }, "unread account");
+  dark.a.down = false;
+  await run();
+  ok("a held one is read again, and settles when the account answers", (await finding(dark.id)).status === "verifying" && writes(dark.a) === 1, await said(dark.id));
+  await clear();
+}
+
+/** The split and audience operations through the same apply step. */
+async function structureAndAudiences() {
+  const make = async (client: string) => {
+    const id = String(1_000_000_000 + next++);
+    const s = structureAccount(id);
+    accounts.set(id, { f: { customer: s.customer } } as any);
+    await register(client, id, { seo_location: "Cincinnati, OH", services_confirmed_at: new Date() });
+    for (const name of ["roof repair", "gutter cleaning"]) await insert("client_services", { client_id: client, name, active: true, stance: "offers", confirmed_at: new Date() });
+    await insert("seo_page_facts", { client_id: client, url: SPLIT_PAGE, state: "read", status_code: 200, fetched_at: new Date() });
+    await insert("client_targets", { client_id: client, month: today.slice(0, 7), ad_budget_cents: 10_000_000 });
+    await spendRecord(client, { account: id } as Account, 40e6);
+    const C = `customers/${id}/campaigns/9`;
+    const file = (x: { id: string; type: string; op: string; item: object }) => approve({ client, account: id } as Account, { id: x.id, type: x.type, op: x.op, body: [x.item], by: "user-1" });
+    return { ...s, id, C, client, file };
+  };
+  await db.query(`UPDATE automation_actors SET permissions_json = '["budget_return","ad_group_split","audience"]'`);
+
+  const splitOf = async (x: Awaited<ReturnType<typeof make>>) => {
+    const plan = planSplit((await readGroups(x.customer, new Date()))[0]!, await readAds(x.customer), [{ name: "roof repair", note: null }, { name: "gutter cleaning", note: null }]);
+    if (!plan.ok) throw new Error(plan.why);
+    return plan.item;
+  };
+  const s = await make("c-split");
+  const item = await splitOf(s);
+  await s.file({ id: "sp1", type: "ad_group_split", op: "splitAdGroup", item });
+  await run();
+  ok("a split applies and records through the apply step", (await finding("sp1")).status === "verifying" && JSON.parse((await finding("sp1")).rollback_json)[0].kind === "ad_group_created", await said("sp1"));
+  await s.file({ id: "sp2", type: "ad_group_split", op: "splitAdGroup", item });
+  const before = s.s.writes.length;
+  await run();
+  ok("a second split of that ad group is refused, nothing sent", (await finding("sp2")).status === "proposed" && s.s.writes.length === before, await said("sp2"));
+  await db.query(`UPDATE ads_findings SET status = 'lost' WHERE id = 'sp1'`);
+  await db.query(`UPDATE automation_actors SET permissions_json = '["ad_group_split","audience","auto_undo"]'`);
+  await run();
+  ok("a lost split is undone automatically", (await finding("sp1")).status === "reverted" && s.s.groups.at(-1).status === 4, await said("sp1"));
+  await db.query(`UPDATE automation_actors SET permissions_json = '["ad_group_split","audience"]'`);
+
+  const splitLate = await make("c-split-late");
+  splitLate.s.timeout = "after";
+  await splitLate.file({ id: "sp3", type: "ad_group_split", op: "splitAdGroup", item: await splitOf(splitLate) });
+  await run();
+  splitLate.s.timeout = "";
+  const sent = splitLate.s.writes.length;
+  await run();
+  ok("an ad group made under a timeout is found, not made twice", (await finding("sp3")).status === "verifying" && splitLate.s.writes.length === sent
+    && splitLate.s.groups.length === 2, await said("sp3"));
+
+  const w = await make("c-aud");
+  const lists = [{ resourceName: `customers/${w.id}/userInterests/1`, name: "In-market/Home Services/Roofing Services" }];
+  const watch = { step: "observe", campaignResourceName: w.C, campaignName: "S", interests: lists };
+  w.s.timeout = "before";
+  await w.file({ id: "au0", type: "audience", op: "audiences", item: watch });
+  await run();
+  w.s.timeout = "";
+  await age("au0");
+  await run();
+  ok("an audience call that never landed is cleared", (await finding("au0")).status === "proposed" && w.s.criteria.length === 0, await said("au0"));
+  await w.file({ id: "au1", type: "audience", op: "audiences", item: watch });
+  await run();
+  ok("watching a list applies through the apply step", (await finding("au1")).status === "verifying" && w.s.criteria.length === 1, await said("au1"));
+  await db.query(`UPDATE ads_findings SET applied_at = now() - interval '40 days' WHERE id = 'au1'`);
+  const plan = planBid({ campaignResourceName: w.C, campaignName: "S", criterionResourceName: `customers/${w.id}/campaignCriteria/9~700`, current: 1,
+    segment: { clicks: 400, conversions: 60, costMicros: 800_000_000 }, campaign: { clicks: 2000, conversions: 120 }, days: 40 });
+  if (!plan.ok) throw new Error(plan.why);
+  await w.file({ id: "au2", type: "audience", op: "audiences", item: plan.item });
+  await run();
+  const modifier = () => w.s.criteria[0]?.campaign_criterion.bid_modifier;
+  ok("the bid test applies through the apply step", (await finding("au2")).status === "verifying" && modifier() === 1.15, await said("au2"));
+  await db.query(`UPDATE ads_findings SET status = 'lost' WHERE id = 'au2'`);
+  await run();
+  ok("without the grant a lost audience bid is left", modifier() === 1.15 && (await finding("au2")).status === "lost");
+  await db.query(`UPDATE automation_actors SET permissions_json = '["audience","auto_undo"]'`);
+  await run();
+  ok("granted, it is undone", (await finding("au2")).status === "reverted" && !modifier(), await said("au2"));
+  await db.query(`UPDATE ads_findings SET status = 'lost' WHERE id = 'au1'`);
+  await run();
+  ok("and so is a lost observation", (await finding("au1")).status === "reverted" && w.s.criteria.length === 0, await said("au1"));
+  await db.query(`UPDATE automation_actors SET permissions_json = '["budget_return"]'`);
+  await clear();
 }
 
 async function main() {

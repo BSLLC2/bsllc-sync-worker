@@ -176,11 +176,12 @@ const FIELD_KIND: [string, ChangeKind][] = [["amount_micros", "budget"], ["cpc_b
 
 /**
  * A write that was started and never recorded: the platform may or may not hold it. A person approving the
- * finding again afterwards is their record that they looked. Needs `e` (the event) and `f` (the finding).
+ * finding again after it was handed to them is their record that they looked. Needs `e` (the event) and `f`.
  */
-const UNRESOLVED = `e.action = 'apply_started' AND (f.applied_at IS NULL OR f.applied_at < e.at)
+export const UNRESOLVED = `e.action = 'apply_started' AND (f.applied_at IS NULL OR f.applied_at < e.at)
   AND NOT EXISTS (SELECT 1 FROM ads_finding_events d WHERE d.finding_id = e.finding_id AND d.action IN ('applied','apply_failed') AND d.at > e.at)
-  AND NOT COALESCE(f.approved_at > e.at AND f.approved_by NOT LIKE 'automation:%', false)`;
+  AND NOT COALESCE(f.approved_by NOT LIKE 'automation:%' AND f.approved_at > (SELECT max(u.at) FROM ads_finding_events u
+    WHERE u.finding_id = e.finding_id AND u.action = 'apply_unconfirmed' AND u.at > e.at), false)`;
 
 /** True where this finding has such a write. THROWS on a failed read. */
 export async function unrecordedApply(c: pg.Client, findingId: string): Promise<boolean> {

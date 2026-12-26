@@ -14,6 +14,8 @@ import { guardApprovedBatch } from "./ads/apply-guards.js";
 import { applyRefusal } from "./ads/autonomy/store.js";
 import { limitedWrite } from "./ads/ops/limits-apply.js";
 import { unrecordedApply } from "./ads/ops/change-limits.js";
+import { observe, resultUnknown, type Target } from "./ads/ops/settle.js";
+import { settleUnclear, startDetail } from "./ads/ops/settle-run.js";
 import { autoRequestRefusal, fileAutoUndos, monitorExperiments } from "./ads/ops/undo-run.js";
 import { isAutomationApproval } from "./ads/autonomy/recheck.js";
 import { gatherOpsFacts } from "./ads/ops/facts.js";
@@ -125,6 +127,12 @@ export async function main(argv: string[] = process.argv.slice(2), api?: GoogleA
       await monitorExperiments(c, { customerFor, actor: ACTOR, now: new Date(), log: (l) => console.log(l) }).catch((e) => console.log(`bidding tests: could not read: ${e.message}`));
     }
 
+    // Before anything is sent: what became of writes whose result is not known.
+    if (!dryRun) {
+      await settleUnclear(c, { customerFor: (id) => google.handle(id), actor: ACTOR, now: new Date(), log: (l) => console.log(l) })
+        .catch((e) => console.log(`unclear writes: could not read: ${e.message}`));
+    }
+
     // ── 1. Rollbacks first ──────────────────────────────────────────────────
     // A person asking to undo something is more urgent than a person asking to
     // do something new, and doing rollbacks first means a bad apply from this
@@ -188,14 +196,10 @@ export async function main(argv: string[] = process.argv.slice(2), api?: GoogleA
     }
 
     async function applyOne(r: Pending) {
-      // An earlier run sent this and could not record it. Never sent again without a person approving it anew.
+      // Sent by an earlier run and not yet settled from the account: never sent again meanwhile.
       if (!dryRun && await unrecordedApply(c, r.id)) {
         tally.blocked++;
-        const why = "Refused: an earlier run started this change and did not record the result. Check it in the account, then approve it again if it is still needed. Nothing was changed.";
-        console.log(`\n⛔ ${r.title}\n   ${why}`);
-        const { rows: last } = await c.query<{ action: string }>(`SELECT action FROM ads_finding_events WHERE finding_id = $1 ORDER BY at DESC LIMIT 1`, [r.id]);
-        if (last[0]?.action !== "apply_unconfirmed") await logEvent(c, r.id, "apply_unconfirmed", ACTOR, why, null);
-        await c.query(`UPDATE ads_findings SET status = 'proposed', approved_by = NULL, approved_at = NULL WHERE id = $1`, [r.id]);
+        console.log(`\n⏳ ${r.title}: an earlier send is not settled yet — skipped`);
         return;
       }
 
@@ -332,10 +336,27 @@ export async function main(argv: string[] = process.argv.slice(2), api?: GoogleA
         customer: () => google.handle(accountId), now: new Date(),
       }, async (moves) => {
       // Written first: if the record after the platform write fails, this is what stops a second send.
-      await logEvent(c, r.id, "apply_started", ACTOR, "Sending this change to the platform.", JSON.stringify({ intent: moves }));
+      // With what the account holds now, so an unclear result can be settled by reading it again.
+      let prior: Target[] | null = null;
+      try {
+        prior = r.platform === "google_ads" ? await observe(await google.handle(accountId), payload.op, payload.body) : null;
+      } catch (e) {
+        tally.failed++;
+        await logEvent(c, r.id, "apply_failed", ACTOR, `Could not read the account before writing, so nothing was sent: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`, null);
+        return;
+      }
+      await logEvent(c, r.id, "apply_started", ACTOR, "Sending this change to the platform.",
+        startDetail(moves, payload, prior, { ...before, windows: baselineWindows }, anchorAt));
       const out = r.platform === "google_ads"
         ? await (adapter as GoogleAdsAdapter).apply(payload.op, payload.body, protectedPatterns, facts)
         : await adapter.apply(payload.op, payload.body);
+
+      if ((!out.ok || !out.priorValues) && resultUnknown(out.message)) {
+        tally.failed++;
+        console.log(`   ? result unknown, a later run reads the account: ${out.message.slice(0, 300)}`);
+        await logEvent(c, r.id, "apply_unclear", ACTOR, `The platform did not say whether this happened: ${out.message.slice(0, 300)}`, null);
+        return;
+      }
 
       if (!out.ok || !out.priorValues) {
         tally.failed++;

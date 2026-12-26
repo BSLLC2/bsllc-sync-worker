@@ -179,6 +179,9 @@ export async function applyBidExperiment(ctx: OpCtx, body: unknown, send: boolea
     name: `Bidding test ${rn.split("/").pop()} ${x.startDate}`, suffix: "[bid test]", type: enums.ExperimentType.SEARCH_CUSTOM,
     status: enums.ExperimentStatus.SETUP, start_date: x.startDate, end_date: x.endDate,
   };
+  if ((await ctx.customer.query(`SELECT experiment.resource_name FROM experiment WHERE experiment.name = ${gaqlString(experiment.name)} AND experiment.status != 'REMOVED'`)).length) {
+    refuse("that bidding test already exists.");
+  }
   await ctx.customer.experiments.create([experiment], { validate_only: true });
   ctx.say("  ✅ bidding test — validated");
   const out = emptyResult();
