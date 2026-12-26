@@ -8,9 +8,11 @@ import type pg from "pg";
 import { isPullback, isRestore } from "../budget-pullback.js";
 import { isAutomationApproval } from "../autonomy/recheck.js";
 import { gaqlString, permitted } from "./common.js";
-import { limitRefusal, readHistory, testRefusal, underClientLock, type Applied, type Proposed } from "./change-limits.js";
-import { readTests, type Experiment } from "./bid-experiment.js";
+import { limitRefusal, readHistory, testRefusal, underClientLock, type Proposed, type Test } from "./change-limits.js";
+import { readTests } from "./bid-experiment.js";
 import { readOverPace } from "./pace.js";
+
+const LIMITED = ["budgets", "keywordBids", "bidTargets", "audiences"];
 
 export interface LimitedChange {
   clientId: string;
@@ -26,13 +28,16 @@ export interface LimitedChange {
 /** What the change moves, from the change itself. Null = not a budget, bid or target change. THROWS where unreadable. */
 export async function proposalsOf(x: LimitedChange): Promise<Proposed[] | null> {
   const { op } = x.payload;
-  if (!["budgets", "keywordBids", "bidTargets"].includes(op)) return null;
+  if (!LIMITED.includes(op)) return null;
   const body = x.payload.body as any[];
   if (!Array.isArray(body) || !body.length) return [];
   const automation = isAutomationApproval(x.approvedBy) || !x.approvedBy;
   const out: Proposed[] = [];
   for (const b of body) {
-    if (op === "keywordBids") {
+    if (op === "audiences") {
+      // Watching a list moves no bid; only the later bid step does.
+      if (b.step === "bid") out.push({ entity: String(b.criterionResourceName), kind: "audience_bid", before: Number(b.from), after: Number(b.to), automation });
+    } else if (op === "keywordBids") {
       out.push({ entity: String(b.resourceName), kind: "cpc_bid", before: Number(b.fromBidMicros), after: Number(b.newBidMicros), automation,
         permitted: permitted(b.increasePermission, Number(b.newBidMicros), x.now) });
     } else if (op === "bidTargets") {
@@ -61,44 +66,38 @@ export async function proposalsOf(x: LimitedChange): Promise<Proposed[] | null> 
 /**
  * `write` must apply AND record the change before it returns, so the next holder
  * of the lock sees it. A refusal or a failed read means `write` is never called.
+ * Anything that opens a test is held to the open tests; anything that moves a
+ * budget, bid or target is held to the applied history.
  */
 export async function limitedWrite(c: pg.Client, x: LimitedChange, write: (moves: Proposed[]) => Promise<void>): Promise<string | null> {
-  if (x.payload.op === "bidExperiment") {
-    // One test per account and the share of the month, judged again with the tests read under the lock.
-    return underClientLock(c, x.clientId, async () => {
-      try {
-        const e = (x.payload.body as Experiment[])[0]!;
-        const { open } = await readTests(c, x.clientId);
-        const approved = Number((await c.query(`SELECT ad_budget_cents FROM client_targets WHERE client_id = $1 AND month <= $2 ORDER BY month DESC LIMIT 1`,
-          [x.clientId, x.now.toISOString().slice(0, 7)])).rows[0]?.ad_budget_cents) || null;
-        const healthcare = (await c.query(`SELECT healthcare FROM clients WHERE id = $1`, [x.clientId])).rows[0]?.healthcare;
-        const why = testRefusal(e.test, open, approved, typeof healthcare === "boolean" ? healthcare : null);
-        if (why) return `Refused: ${why}. Nothing was changed.`;
-      } catch {
-        return "Refused: could not read the tests already running. Nothing was changed.";
-      }
-      await write([]);
-      return null;
-    });
-  }
-  if (!["budgets", "keywordBids", "bidTargets"].includes(x.payload.op)) {
+  const test = Array.isArray(x.payload.body) ? (x.payload.body as { test?: Test }[])[0]?.test : undefined;
+  const moving = LIMITED.includes(x.payload.op);
+  if (!moving && !test) {
     await write([]);
     return null;
   }
   return underClientLock(c, x.clientId, async () => {
-    let proposals: Proposed[];
-    let history: Applied[];
-    let overPace: boolean | null;
+    let proposals: Proposed[] = [];
     try {
-      proposals = (await proposalsOf(x))!;
-      history = await readHistory(c, x.clientId, proposals.map((p) => p.entity));
-      overPace = await readOverPace(c, x.clientId, x.now);
+      if (test) {
+        const { open } = await readTests(c, x.clientId);
+        const approved = Number((await c.query(`SELECT ad_budget_cents FROM client_targets WHERE client_id = $1 AND month <= $2 ORDER BY month DESC LIMIT 1`,
+          [x.clientId, x.now.toISOString().slice(0, 7)])).rows[0]?.ad_budget_cents) || null;
+        const healthcare = (await c.query(`SELECT healthcare FROM clients WHERE id = $1`, [x.clientId])).rows[0]?.healthcare;
+        const why = testRefusal(test, open, approved, typeof healthcare === "boolean" ? healthcare : null);
+        if (why) return `Refused: ${why}. Nothing was changed.`;
+      }
+      if (moving) {
+        proposals = (await proposalsOf(x))!;
+        const history = await readHistory(c, x.clientId, proposals.map((p) => p.entity));
+        const overPace = await readOverPace(c, x.clientId, x.now);
+        for (const p of proposals) {
+          const why = limitRefusal({ ...p, overPace }, history, x.now);
+          if (why) return `Refused: ${why}. Nothing was changed.`;
+        }
+      }
     } catch {
       return "Refused: could not read the changes already made, so the limits cannot be checked. Nothing was changed.";
-    }
-    for (const p of proposals) {
-      const why = limitRefusal({ ...p, overPace }, history, x.now);
-      if (why) return `Refused: ${why}. Nothing was changed.`;
     }
     await write(proposals);
     return null;

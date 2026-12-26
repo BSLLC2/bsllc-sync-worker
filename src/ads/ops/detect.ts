@@ -23,6 +23,7 @@ import { MANUAL_BID_STRATEGIES } from "./keyword-bids.js";
 import { liveTarget } from "./bid-targets.js";
 import { planExperiment, BID_EXPERIMENT_TYPE } from "./bid-experiment.js";
 import { trackingReading } from "../rules.js";
+import { audienceFindings, structureFindings } from "./structure-findings.js";
 import { decideBidTarget, TARGET_STEP } from "./bid-decision.js";
 import { TARGET_MIN_CONVERSIONS } from "../evidence-strength.js";
 import { adKey, keywordKey } from "../list-items.js";
@@ -567,11 +568,17 @@ export async function detectOps(a: DetectArgs): Promise<{ added: DerivedFinding[
   await step("bidding", () => biddingPayloads(a, bidding));
   await step("new ads", () => rsaPayloads(a));
   await step("bidding test", () => { added.push(...experimentFindings(a, bidding)); });
+  await step("structure", async () => { added.push(...await structureFindings(a)); });
+  await step("audiences", async () => { added.push(...await audienceFindings(a)); });
   const words: string[] = [];
   await step("phrase negatives", async () => { added.push(...await phraseFindings(a, words)); });
   const withPayload = [...a.findings, ...added].filter((f) => f.changePayload && f.changePayload.op !== "budgets" && f.changePayload.op !== "campaignNegatives").length;
   const unreadTypes = new Map<string, string>();
   if (failed.length || a.facts.leads == null || a.facts.services == null) unreadTypes.set(PHRASE_FINDING_TYPE, `could not read: ${failed.join("; ") || "leads, clicks or confirmed services"}`);
+  // A read that failed is not the finding clearing.
+  for (const [step, type] of [["structure", "ad_group_split"], ["audiences", "audience"]] as const) {
+    if (failed.some((f) => f.startsWith(step))) unreadTypes.set(type, `could not read: ${failed.join("; ")}`);
+  }
   // Our own bad keywords are dead_keyword rows too: one not judged this run is not one that cleared.
   if (ownUnjudged || failed.some((f) => f.startsWith("our own keywords"))) unreadTypes.set("dead_keyword", "could not judge the keywords this system added");
   // The organic-search row is a keyword_gap row: a read it depends on failing is not the gap closing.

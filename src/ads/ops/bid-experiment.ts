@@ -134,17 +134,21 @@ export const BID_EXPERIMENT_TYPE = "bid_experiment";
 /** The one switch for writing to the platform. Off: only the validate_only request is ever sent. */
 export const EXPERIMENT_SEND = false;
 
+/** Every finding type that can hold an open test. A step with no `test` changes nothing and holds no slot. */
+export const TEST_TYPES = [BID_EXPERIMENT_TYPE, "ad_group_split", "audience"];
+
 /** Tests running now, and earlier ones that did not win. THROWS on a failed read. */
 export async function readTests(c: pg.Client, clientId: string): Promise<{ open: Test[]; losses: Loss[] }> {
   const { rows } = await c.query(
-    `SELECT status, change_payload_json FROM ads_findings WHERE client_id = $1 AND finding_type = $2 AND applied_at IS NOT NULL`,
-    [clientId, BID_EXPERIMENT_TYPE]);
+    `SELECT status, change_payload_json FROM ads_findings WHERE client_id = $1 AND finding_type = ANY($2::text[]) AND applied_at IS NOT NULL`,
+    [clientId, TEST_TYPES]);
   const open: Test[] = [], losses: Loss[] = [];
   for (const r of rows as any[]) {
-    const e = (JSON.parse(r.change_payload_json).body as Experiment[])[0]!;
+    const e = (JSON.parse(r.change_payload_json).body as Partial<Experiment>[])[0]!;
+    if (!e.test) continue;
     if (r.status === "verifying" || r.status === "applied") open.push(e.test);
     // Nothing records what was learned yet, so a retry stays refused until a person writes it.
-    else if (r.status === "lost") losses.push({ changeKey: e.changeKey, hypothesis: e.hypothesis, conditions: e.conditions, learned: "" });
+    else if (r.status === "lost") losses.push({ changeKey: e.changeKey!, hypothesis: e.hypothesis!, conditions: e.conditions!, learned: "" });
   }
   return { open, losses };
 }

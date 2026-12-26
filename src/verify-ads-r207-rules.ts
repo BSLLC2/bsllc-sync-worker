@@ -208,6 +208,28 @@ async function database(x: Experiment | null) {
     const first = await send(), second = await send();
     ok("one bidding test per account at the apply step", first === null && /already running/.test(second ?? ""), `${first} ${second}`);
   }
+
+  // The added structure and audience steps go through the same lock and limits.
+  const adGroup = rn("adGroups", "55");
+  const split = { step: "create", test: { type: "keyword", entities: [adGroup], adGroups: [adGroup], monthlySpendCents: 100 } };
+  const open2 = () => limitedWrite(a, { clientId: "c", payload: { op: "splitAdGroup", body: [split] }, approvedBy: "u1", platform: "google_ads", customer: async () => null, now: NOW }, async () => {
+    await a.query(`INSERT INTO ads_findings (client_id, finding_type, status, change_payload_json, applied_at) VALUES ('c','ad_group_split','verifying',$1,$2)`, [JSON.stringify({ body: [split] }), day(0)]);
+  });
+  const one = await open2(), two = await open2();
+  ok("one open test per ad group at the apply step, for a split too", one === null && /ad group/.test(two ?? ""), `${one} ${two}`);
+  const bidStep = await proposalsOf({ clientId: "c", approvedBy: "u1", platform: "google_ads", customer: async () => null, now: NOW,
+    payload: { op: "audiences", body: [{ step: "bid", criterionResourceName: "k", from: 1, to: 1.15 }] } });
+  ok("an audience bid is a bid change under the limit", bidStep![0]!.kind === "audience_bid" && limitRefusal(bidStep![0]!, [], NOW) === null
+    && !!limitRefusal(bidStep![0]!, [{ entity: "k", kind: "audience_bid", before: 1, after: 1.1, at: day(-1), personEdit: false, measuredUntil: null, pace: null }], NOW));
+
+  // Automatic undo knows the new kinds: a lost split is asked for only while the new group is as we left it.
+  await a.query(`DELETE FROM ads_autonomy_switches`);
+  const group = rn("adGroups", "900");
+  await a.query(`INSERT INTO ads_findings (id, client_id, account_id, platform, finding_type, status, rollback_json, change_payload_json) VALUES ('f2','c',$1,'google_ads','ad_group_split','lost',$2,'{"body":[]}')`,
+    [CID, JSON.stringify([{ kind: "ad_group_created", resourceName: group, campaignId: "9", name: "n", oldAdGroup: adGroup, oldCriteria: [] }])]);
+  const at = (status: number) => ({ ...args, customerFor: async () => fakeCustomer({ ad_group: [{ ad_group: { resource_name: group, status } }], change_event: [] }).customer });
+  ok("a paused new group is not what we set, so it is left", await fileAutoUndos(a, at(3)) === 0);
+  ok("a live one is asked to be removed", await fileAutoUndos(a, at(2)) === 1);
   await a.end(); await b.end();
 }
 

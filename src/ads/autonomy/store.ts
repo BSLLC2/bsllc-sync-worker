@@ -28,6 +28,8 @@ export const ADDED_OPERATION_KEYS: Record<string, string> = {
   phraseNegatives: "phrase_negative",
   addKeywords: "add_keyword",
   bidExperiment: "bid_experiment",
+  splitAdGroup: "ad_group_split",
+  audiences: "audience",
 };
 
 const kindOf = (evidenceJson?: string | null): unknown => {

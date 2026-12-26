@@ -69,6 +69,13 @@ async function liveItems(customer: any, rollback: PriorValue[], body: any[]): Pr
       await push(p.kind, p.resourceName, p.to, status(p.resourceName));
     } else if (p.kind === "keywords_added" || p.kind === "ads_created") {
       for (const n of p.resourceNames) await push(p.kind, n, "ENABLED", status(n));
+    } else if (p.kind === "ad_group_created") {
+      await push(p.kind, p.resourceName, "ENABLED", status(p.resourceName));
+    } else if (p.kind === "audiences_observed") {
+      for (const n of p.resourceNames) await push(p.kind, n, "present", async () => ((await row(customer, n, "type")) ? "present" : "gone"));
+    } else if (p.kind === "audience_bid") {
+      undoRaises ||= (p.prior ?? 1) > p.next;
+      await push(p.kind, p.resourceName, p.next, async () => Number((await row(customer, p.resourceName, "bid_modifier"))?.bid_modifier));
     } else if (p.kind === "negatives_added") {
       undoRaises = true;
       for (const n of p.resourceNames) await push(p.kind, n, "present", async () => ((await row(customer, n, "negative")) ? "present" : "gone"));

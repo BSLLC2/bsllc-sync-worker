@@ -3,7 +3,7 @@
  * default, and not wired. The undo itself is the existing rollback path
  * (`rollback_requested`, apply-ads-changes.ts).
  */
-export const REVERSIBLE = new Set(["budget", "keyword_bid", "bid_target", "entity_status", "negatives_added", "keywords_added", "ads_created"]);
+export const REVERSIBLE = new Set(["budget", "keyword_bid", "bid_target", "entity_status", "negatives_added", "keywords_added", "ads_created", "ad_group_created", "audiences_observed", "audience_bid"]);
 
 export interface UndoItem {
   kind: string;

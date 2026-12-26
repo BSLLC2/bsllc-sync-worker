@@ -19,7 +19,7 @@ export const POLICY_PERSON_DAYS = 7;
 export const PERSON_LEFT_ALONE_DAYS = Math.max(POLICY_PERSON_DAYS, HISTORY_DAYS);
 const CENT_MICROS = 10_000;
 
-export type ChangeKind = "budget" | "cpc_bid" | "target_cpa" | "target_roas" | "state";
+export type ChangeKind = "budget" | "cpc_bid" | "target_cpa" | "target_roas" | "state" | "audience_bid";
 export interface Applied {
   entity: string; kind: ChangeKind;
   /** For `state`, 1 = on and 0 = off. */
@@ -159,6 +159,7 @@ export function historyFrom(rows: readonly AppliedRow[]): Applied[] {
         const set = body.find((x) => x?.campaign === p.campaign);
         add(p.budgetResourceName, "budget", p.amountMicros, Math.round(Number(set?.newDailyUsd) * 1_000_000));
       } else if (p?.kind === "keyword_bid") add(p.resourceName, "cpc_bid", p.priorEffectiveMicros, p.newCpcMicros);
+      else if (p?.kind === "audience_bid") add(p.resourceName, "audience_bid", p.prior ?? 1, p.next);
       else if (p?.kind === "bid_target") add(p.resourceName, p.leaf === "target_roas" ? "target_roas" : "target_cpa", p.prior, p.next);
       else if (p?.kind === "entity_status") add(p.resourceName, "state", p.from === "ENABLED" ? 1 : 0, p.to === "ENABLED" ? 1 : 0);
       // Meta budgets are recorded without a kind, in minor units.
