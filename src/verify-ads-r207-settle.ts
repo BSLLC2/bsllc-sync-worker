@@ -54,6 +54,17 @@ const CASES: Case[] = [
     land: (t) => { t.campaign_criterion![0].campaign_criterion.bid_modifier = 1.15; return [rn("campaignCriteria", "9~7")]; }, other: (t) => { t.campaign_criterion![0].campaign_criterion.bid_modifier = 1.4; } },
   { op: "bidExperiment", name: "a bidding test", body: [{ campaignResourceName: C, startDate: "2026-12-22" }], tables: () => ({}), kind: "bid_experiment",
     land: added("experiment", { experiment: { resource_name: rn("experiments", "1"), name: "x" } }) },
+  { op: "removeCampaignNegatives", name: "removing a negative", body: [{ campaign: "S", keywords: ["free roof"] }], kind: "negatives_removed",
+    tables: () => ({ campaign: campaign(), campaign_criterion: [{ campaign: { id: 9 }, campaign_criterion: { resource_name: rn("campaignCriteria", "9~6"), keyword: { text: "free roof", match_type: 2 } } }] }),
+    land: (t) => { t.campaign_criterion!.length = 0; return [rn("campaignCriteria", "9~6")]; } },
+  { op: "keywordFinalUrls", name: "a keyword page", body: [{ map: [{ keyword: "roof repair", url: "https://example.com/new" }] }], tables: () => ({ ad_group_criterion: keyword() }), kind: "keyword_final_urls",
+    land: (t) => { t.ad_group_criterion![0].ad_group_criterion.final_urls = ["https://example.com/new"]; return [KW]; },
+    other: (t) => { t.ad_group_criterion![0].ad_group_criterion.final_urls = ["https://example.com/other"]; } },
+  { op: "removeAssets", name: "detaching an asset", body: [{ assetId: "77", label: "a" }], kind: "asset_detached",
+    tables: () => ({ campaign_asset: [{ campaign_asset: { resource_name: rn("campaignAssets", "9~77~X"), asset: rn("assets", "77") } }], ad_group_asset: [], customer_asset: [] }),
+    land: (t) => { t.campaign_asset!.length = 0; return [rn("campaignAssets", "9~77~X")]; } },
+  { op: "dataExclusions", name: "a data exclusion", body: [{ name: "x", startDateTime: "2026-12-01 00:00:00", endDateTime: "2026-12-02 00:00:00" }], tables: () => ({}), kind: "data_exclusion_created",
+    land: added("bidding_data_exclusion", { bidding_data_exclusion: { resource_name: rn("biddingDataExclusions", "1"), name: "x" } }) },
 ];
 
 async function main() {
@@ -71,7 +82,7 @@ async function main() {
     ok(`${c.name}, not landed: cleared`, (await run(() => {})).kind === "unchanged");
     ok(`${c.name}, landed but by a person: held`, (await run(c.land, "2")).kind === "hold");
     if (c.other) ok(`${c.name}, something else there: held`, (await run(c.other)).kind === "hold");
-    else if (!["splitAdGroup", "entityStatus"].includes(c.op) || c.kind === "ad_group_created") {
+    else if (["phraseNegatives", "campaignNegatives", "addKeywords", "createRsa", "audiences", "bidExperiment", "dataExclusions"].includes(c.op) || c.kind === "ad_group_created") {
       const twice = await run((t) => {
         const names = c.land(t);
         const table = Object.keys(t).find((k) => k !== "change_event" && t[k]!.some((r) => r[k]?.resource_name === names[0]))!;
@@ -87,7 +98,7 @@ async function main() {
   const before = await observe(f.customer, "budgets", CASES[0]!.body);
   const dark = fakeCustomer({ campaign: campaign() }, ["campaign"]);
   ok("an unread account throws, so it is held", await judge(dark.customer, "budgets", CASES[0]!.body, before, since, NOW).then(() => false, () => true));
-  ok("an operation that cannot be read back is held", (await judge(f.customer, "dataExclusions", [{}], null, since, NOW)).kind === "hold" && (await observe(f.customer, "dataExclusions", [{}])) === null);
+  ok("an operation that cannot be read back is held", (await judge(f.customer, "somethingElse", [{}], null, since, NOW)).kind === "hold" && (await observe(f.customer, "somethingElse", [{}])) === null);
   finish("R207 settle");
 }
 main().catch((e) => { console.error(e); process.exit(1); });
