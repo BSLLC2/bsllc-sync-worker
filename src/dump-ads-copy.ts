@@ -20,6 +20,10 @@ import { loadConfig, digitsOnly } from "./config.js";
  *
  *   npm run dump-ads-copy -- --client=ohio-community-health
  *   npm run dump-ads-copy -- --client=ohio-community-health --probe=brixadi,medicare
+ *
+ * `--probe=history` prints what the account bought in past years instead,
+ * paused and removed campaigns included: cost by campaign and year, then the
+ * keywords and searches that took the money.
  */
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -33,6 +37,40 @@ const DEFAULT_PROBES = [
 ];
 
 const MATCH: Record<string, string> = { "2": "EXACT", "3": "PHRASE", "4": "BROAD" };
+
+/** Google keeps metrics for paused and removed items, so past years stay readable. */
+async function printHistory(customer: any) {
+  const today = new Date().toISOString().slice(0, 10);
+  const range = `segments.date BETWEEN '2018-01-01' AND '${today}'`;
+  const line = (m: any) =>
+    `${usd(m?.cost_micros)} · ${m?.clicks ?? 0} clicks · ${m?.impressions ?? 0} shown · ${Number(m?.conversions ?? 0).toFixed(1)} conv`;
+  const read = async (title: string, gaql: string, label: (r: any) => string) => {
+    try {
+      const rows = await customer.query(gaql);
+      console.log(`\n── ${title} (${rows.length}) ──`);
+      for (const r of rows) console.log(`  ${line(r.metrics)} · ${label(r)}`);
+    } catch (e: any) {
+      console.log(`\n── ${title}: could not read (${e?.errors?.[0]?.message ?? e?.message ?? e}) ──`);
+    }
+  };
+  const M = "metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions";
+  await read("Campaigns by year", `
+    SELECT segments.year, campaign.name, campaign.status, campaign.advertising_channel_type, ${M}
+      FROM campaign WHERE ${range} AND metrics.impressions > 0 ORDER BY segments.year, metrics.cost_micros DESC`,
+    (r) => `${r.segments?.year} · ${r.campaign?.name} · channel ${r.campaign?.advertising_channel_type}`);
+  await read("Conversions by campaign and action", `
+    SELECT campaign.name, segments.conversion_action_name, metrics.all_conversions
+      FROM campaign WHERE ${range} AND metrics.all_conversions > 0 ORDER BY metrics.all_conversions DESC LIMIT 60`,
+    (r) => `${Number(r.metrics?.all_conversions ?? 0).toFixed(1)} · ${r.segments?.conversion_action_name} · ${r.campaign?.name}`);
+  await read("Keywords by cost", `
+    SELECT campaign.name, ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type, ${M}
+      FROM keyword_view WHERE ${range} AND metrics.clicks > 0 ORDER BY metrics.cost_micros DESC LIMIT 90`,
+    (r) => `[${MATCH[String(r.ad_group_criterion?.keyword?.match_type)] ?? "?"}] ${r.ad_group_criterion?.keyword?.text} · ${r.campaign?.name}`);
+  await read("Searches by cost", `
+    SELECT campaign.name, ad_group.name, search_term_view.search_term, ${M}
+      FROM search_term_view WHERE ${range} AND metrics.clicks > 0 ORDER BY metrics.cost_micros DESC LIMIT 140`,
+    (r) => `"${r.search_term_view?.search_term}" · ${r.campaign?.name} › ${r.ad_group?.name}`);
+}
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -66,6 +104,8 @@ async function main() {
     customer = api.Customer({ customer_id: customerId, refresh_token: cfg.refreshToken });
   }
   console.log(`\n${clientName} [${customerId}] — READ ONLY\n${"═".repeat(72)}`);
+
+  if (probeList.length === 1 && probeList[0] === "history") { await printHistory(customer); return; }
 
   // ── Live ads: what the account claims, and where it sends people ────────
   const ads = await customer.query(`
